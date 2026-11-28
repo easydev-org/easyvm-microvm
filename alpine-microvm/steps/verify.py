@@ -36,7 +36,7 @@ NEEDS = ['alpine.iso', 'alpine-vmlinuz', 'alpine-initramfs']
 # THE DISK, AND THE ARGV. `microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=on` - the machine string the walk measured.
 DISK = 'alpine.qcow2'
 BOOT_TIMEOUT = 300
-ARGS = ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-device', 'isa-vga,vgamem_mb=16', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'alpine-vmlinuz', '-initrd', 'alpine-initramfs', '-append', 'console=ttyS0']   # relative names; made absolute below
+ARGS = ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-device', 'virtio-vga,xres=1024,yres=768', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'alpine-vmlinuz', '-initrd', 'alpine-initramfs', '-append', 'console=ttyS0']   # relative names; made absolute below
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = [('Linux version', 180), ('login', 180)]
