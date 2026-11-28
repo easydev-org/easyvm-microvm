@@ -1,0 +1,169 @@
+name: minimal-microvms
+
+# EVERY MINIMAL MICROVM: PREPARE BUILDS AND PUBLISHES, INSTALL BOOTS WHAT WAS PUBLISHED.
+#
+# = THE TWO HALVES, AND WHY THEY ARE JOBS IN ONE FILE ==================================
+#
+#   prepare   upstream -> ghcr.  Builds the kernel, the initramfs and the disk for each distribution
+#             and pushes EACH FILE TO ITS OWN TAG. This is the ONLY half that talks to a vendor URL.
+#             No daemon, no /dev/kvm: the build is chroot + a package manager + mke2fs on a DIRECTORY.
+#
+#   install   ghcr -> the guest.  Pulls those tags and boots them. NO FALLBACK to upstream, so a
+#             leg's bytes are what this organisation published rather than whatever a mirror served.
+#
+# THE INSTALL JOB `needs:` THE PREPARE JOB, so a leg cannot run against a tag this run has not
+# written. That is the same reasoning `ubuntu-ssh.yml` records for its chain, with one difference:
+# there the disk comes from a previous dispatch, and here it comes from this one.
+#
+# = ONE TAG PER FILE, AND THE OLD `.tar` IS GONE =======================================
+#
+# A tag used to be ONE `.tar` holding one file, because `oras` was invoked per FILE. That is deleted
+# rather than supported: `rootfs-<distro>-<kind>` is now the file itself, and `pull_many` fetches the
+# three of a microvm AT ONCE. The old tags were removed from the package on 2026-11-28 so no leg can
+# accidentally run against one.
+#
+# = THE MATRIX IS THE LIST OF LEGS =====================================================
+#
+# One row per distribution, and the row names the tag suffix its prepare publishes. The three FILE
+# names are derived in the caller - `arch-vmlinuz`, `arch-initramfs`, `arch.qcow2` - because they are
+# the same shape for every distribution and writing them out seven times is seven chances to typo a
+# path qemu will refuse.
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "prepare, install, or both"
+        default: "both"
+      distro:
+        description: "one distribution (alpine, arch, debian, fedora, leap, netbsd, ubuntu), or empty for all"
+        default: ""
+
+concurrency:
+  group: minimal-microvms
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+env:
+  # WHAT A LEG'S `assets` MAP IS BUILT FROM, so the tag naming lives in ONE place.
+  PACKAGE: easydev-org/easyvm-microvm
+
+jobs:
+  # = PREPARE ==========================================================================
+  prepare:
+    if: inputs.only != 'install'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --cap-add NET_RAW
+    strategy:
+      fail-fast: false
+      matrix:
+        # ONE ROW PER DISTRIBUTION, AND A DISTRIBUTION CAN BE NAMED. `distro:` filters by skipping
+        # rows rather than by a job `if:` - a job-level `if:` is evaluated before the matrix expands
+        # and sees `matrix` as null, which is the failure `artifacts-publish.yml` records.
+        include:
+          - distro: alpine
+          - distro: arch
+          - distro: debian
+          - distro: fedora
+          - distro: leap
+          - distro: netbsd
+          - distro: ubuntu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      # THE BUILD SCRIPTS ARE IN `src`, AND THE WALKTHROUGHS ARE TOO; the prepare script reads its
+      # own `steps/prepare.py` from there. Nothing is copied: `--work` is the mounted workspace and
+      # the script is run from the checkout.
+      - name: skip a distribution that was not asked for
+        id: wanted
+        run: |
+          set -eu
+          want='${{ inputs.distro }}'
+          if [ -n "$want" ] && [ "$want" != "${{ matrix.distro }}" ]; then
+            echo "run=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: prepare - build this distribution's files and publish each to its own tag
+        if: steps.wanted.outputs.run == 'yes'
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: microvm-${{ matrix.distro }}-prepare
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            script="$GITHUB_WORKSPACE/src/${{ matrix.distro }}-microvm/steps/prepare.py"
+            [ -f "$script" ] || { echo "::error::no prepare script at $script"; exit 1; }
+            # THE BUILD SCRIPT LOOKS FOR ITSELF UNDER `<work>/.github/`, so the checkout is the work
+            # directory: `.github/alpine-rootfs.sh` then resolves without a copy.
+            cd "$GITHUB_WORKSPACE/src"
+            PYTHONUNBUFFERED=1 python3 "$script" --work "$GITHUB_WORKSPACE/src"
+
+  # = INSTALL ==========================================================================
+  install:
+    needs: prepare
+    if: |
+      always() && inputs.only != 'prepare' &&
+      (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: alpine
+            script: alpine-microvm/steps/console.py
+            assets: {"alpine-vmlinuz": "rootfs-alpine-vmlinuz", "alpine-initramfs": "rootfs-alpine-initramfs", "alpine.qcow2": "rootfs-alpine-disk"}
+          - distro: arch
+            script: arch-microvm/steps/console.py
+            assets: {"arch-vmlinuz": "rootfs-arch-vmlinuz", "arch-initramfs": "rootfs-arch-initramfs", "arch.qcow2": "rootfs-arch-disk"}
+          - distro: debian
+            script: debian-microvm/steps/console.py
+            assets: {"debian-vmlinuz": "rootfs-debian-vmlinuz", "debian-initramfs": "rootfs-debian-initramfs", "debian.qcow2": "rootfs-debian-disk"}
+          - distro: fedora
+            script: fedora-microvm/steps/console.py
+            assets: {"fedora-vmlinuz": "rootfs-fedora-vmlinuz", "fedora-initramfs": "rootfs-fedora-initramfs", "fedora.qcow2": "rootfs-fedora-disk"}
+          - distro: leap
+            script: leap-microvm/steps/console.py
+            assets: {"leap-vmlinuz": "rootfs-leap-vmlinuz", "leap-initramfs": "rootfs-leap-initramfs", "leap.qcow2": "rootfs-leap-disk"}
+          - distro: netbsd
+            script: netbsd-microvm/steps/console.py
+            assets: {"netbsd-MICROVM": "rootfs-netbsd-MICROVM", "netbsd.qcow2": "rootfs-netbsd-disk"}
+          - distro: ubuntu
+            script: ubuntu-microvm/steps/console.py
+            assets: {"ubuntu-vmlinuz": "rootfs-ubuntu-vmlinuz", "ubuntu-initramfs": "rootfs-ubuntu-initramfs", "ubuntu.qcow2": "rootfs-ubuntu-disk"}
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5
+      group: microvm-${{ matrix.distro }}
+      disks_repository: easydev-org/easyvm-microvm
+      disk_gb: "10"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "microvm-${{ matrix.distro }}",
+            "script": "${{ matrix.script }}",
+            "assets": ${{ toJSON(matrix.assets) }},
+            "pull": "",
+            "out": "",
+            "publish": "",
+            "seed": "",
+            "timeout": 30
+          }
+        ]

@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""alpine-microvm — the shortest walkthrough in the tree, as coroutines.
+"""alpine — the console walk, as coroutines.
 
-PURE ASYNC, AND THE WAITS ARE THE REASON. A microvm has no display, so the sensor is the serial
-console on disk; a wait written as `while ...: time.sleep(1)` bounds only the pause, and a
-`read_text` on a file that a hung qemu never writes would still be a loop that cannot be stopped from
-outside except by its count. `budget(...)` gives each phase one real deadline, and the runner stops
-the machine and the recording whatever way the phase ends.
+GENERATED FROM `alpine-microvm/steps/console.walk` BY `.github/walk-to-python.py`, AND THEN OWNED BY A PERSON.
 
-WHAT IT REPLACES
+    The qemu argv below is PARSED OUT OF THAT WALK, not re-typed: every value in it was measured on
+    a real guest (`-m`, `microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off`), and a transcription that got one wrong would boot a
+    machine and wait 180s for a prompt that cannot come.
 
-    `alpine-microvm/steps/console.walk`: needs three files, boot them, wait for `vda`, wait for the
-    prompt, sit at it, stop.
+WHAT IT DOES
 
-THE CONSOLE IS READ AS A FILE. In this arrangement `<work>` is mounted in both containers, so the
-wait costs no round trip. `-serial file:` is in the argv because `launch` takes a verbatim argv.
+    needs   alpine-vmlinuz, alpine-initramfs, alpine.qcow2
+    boot    a microvm from a kernel and an initramfs over a disk that is already a system
+    wait    the console reaches 2 point(s), each with its own budget
+    sit     20 seconds at the prompt, so the recording is a machine that stayed up
+    stop    the machine, which releases /dev/kvm for the next leg
+
+THE CONSOLE IS READ AS A FILE, because a microvm has no display: `<work>/console.log` is the
+machine's whole output and the two containers share that directory. `-serial file:` is in the argv
+for the same reason - `launch` takes a verbatim argv, so the engine adds only its own sockets.
 """
 
 from __future__ import annotations
@@ -23,42 +27,37 @@ import os
 import pathlib
 
 from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.progress import step as log_step
 
-# A HEADLESS MICROVM'S qemu ARGV. `-serial file:` IS THE ONLY SENSOR - there is no adapter, so a
-# guest that fails to boot leaves its reason in this file and nowhere else.
-#
-# THE PATHS ARE `{work}`-FORMATTED WITH THE DAEMON'S SPELLING, because this vector goes to qemu.
-def microvm_args(work_daemon: str) -> list[str]:
-    return [
-        "-machine", "microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off",
-        "-cpu", "Skylake-Client-v4",
-        "-smp", "4",
-        "-m", "768",
-        "-display", "none",
-        "-serial", "file:" + work_daemon + "/console.log",
-        "-chardev", "socket,id=qga0,path=" + work_daemon + "/qga.sock,server=on,wait=off",
-        "-device", "isa-serial,chardev=qga0",
-        "-drive", "file=" + work_daemon + "/alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target",
-        "-device", "virtio-blk-device,drive=target",
-        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
-        "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
-        "-kernel", work_daemon + "/alpine-vmlinuz",
-        "-initrd", work_daemon + "/alpine-initramfs",
-        "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
-    ]
+# THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
+# ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
+NEEDS = ['alpine-vmlinuz', 'alpine-initramfs', 'alpine.qcow2']
 
+# THE DISK, AND THE ARGV. `microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off` - the machine string the walk measured.
+DISK = 'alpine.qcow2'
+BOOT_TIMEOUT = 180
+ARGS = ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'alpine-vmlinuz', '-initrd', 'alpine-initramfs', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']   # relative names; made absolute below
 
-# EACH PHASE'S BUDGET. A microvm under KVM reaches a shell in seconds; 180 s is the walk's own
-# number and is a TCG budget, so a runner without /dev/kvm still passes.
-BOOT_BUDGET = 180
-CONSOLE_BUDGET = 180
+# EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
+WAITS = [('vda', 180), ('localhost:~$', 180)]
+
 SETTLE_SECONDS = 20
+DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr
+
+
+def _create_disk(path: pathlib.Path, gigabytes: int) -> None:
+    """An empty qcow2, made HOST-SIDE because it is a file and not a machine."""
+    import subprocess
+    r = subprocess.run(["qemu-img", "create", "-f", "qcow2", str(path), "%dG" % gigabytes],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("qemu-img create: %s" % (r.stderr or r.stdout))
 
 
 async def wait_console(step, console: pathlib.Path, wanted: str, poll: float = 1.0) -> None:
     """Wait for `wanted` in the console log, INSIDE the step's budget.
 
-    THE TAIL IS THE MESSAGE. A microvm that does not reach a prompt leaves a kernel panic, a
+    THE TAIL IS THE MESSAGE. A guest that does not reach a prompt leaves a kernel panic, a
     `mount: /dev/vda: No such device`, or an emergency shell - a sentence in this file. `step.note`
     keeps the tail so a timeout names it instead of sending the next reader to qemu's argv.
     """
@@ -68,56 +67,87 @@ async def wait_console(step, console: pathlib.Path, wanted: str, poll: float = 1
         except FileNotFoundError:
             text = ""
         if wanted in text:
+            log_step("console said %r" % wanted)
             return
-        tail = text[-400:].replace("\n", " | ") if text else "(no console yet)"
+        tail = text[-300:].replace("\n", " | ") if text else "(no console yet)"
         step.note("waiting for %r; console tail: %s" % (wanted, tail))
         await step.sleep(poll)
+
+
+def _bare_to_abs(name: str, daemon_work: str) -> str:
+    """`arch.qcow2` -> `/work/arch.qcow2`; an absolute path is left alone."""
+    return name if name.startswith("/") else daemon_work.rstrip("/") + "/" + name
+
+
+def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
+    """The argv with the files it names made absolute for the DAEMON.
+
+    THE WALK NAMES FILES WITHOUT A DIRECTORY - `file=arch.qcow2`, and `arch-vmlinuz` as the value
+    after `-kernel` - because qemu ran in the work directory. `launch` takes a verbatim argv and
+    resolves nothing, so every path in it is joined to the daemon's own work path here, and the
+    client's `remote_path` translation then leaves them alone (they are already `/work`).
+
+    THREE PLACES A PATH APPEARS, and each is handled by name rather than by a guess at the string:
+        -drive  ...,file=<path>,if=none,...        the `file=` field of a comma list
+        -kernel <path>                              the NEXT argv element
+        -initrd <path>                              the NEXT argv element
+    """
+    out = list(args)
+    for i, a in enumerate(out):
+        if a.startswith("file="):
+            field = a[len("file="):]
+            name, sep, rest = field.partition(",")
+            out[i] = "file=" + _bare_to_abs(name, daemon_work) + sep + rest
+        elif a in ("-kernel", "-initrd") and i + 1 < len(out):
+            out[i + 1] = _bare_to_abs(out[i + 1], daemon_work)
+    return out
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
     console = work / "console.log"
 
-    for name in ("alpine.qcow2", "alpine-vmlinuz", "alpine-initramfs"):
+    for name in NEEDS:
         if not (work / name).exists():
-            raise SystemExit("no %s in %s - the rootfs pull step must run first" % (name, work))
+            raise SystemExit("no %s in %s - the assets pull step must run first" % (name, work))
 
     # A CONSOLE FROM A PREVIOUS RUN WOULD MAKE THE FIRST WAIT PASS INSTANTLY on a machine that has
-    # not booted. The daemon truncates it when qemu opens `-serial file:`, but the stale file is
-    # here between the pull and the boot.
+    # not booted, so it is removed before the launch.
     try:
         console.unlink()
     except FileNotFoundError:
         pass
 
-    print("booting a microvm: kernel + initramfs + a disk that is already a system")
-    async with budget(BOOT_BUDGET, "boot the microvm") as step:
-        await vm.launch(disk=str(work / "alpine.qcow2"),
-                        args=microvm_args(daemon_work),
-                        overlay=False, timeout_sec=BOOT_BUDGET)
+    # A DISK THE WALK CREATES IS ONE THE GUEST IS NOT ALREADY ON, so it is made here: a 1 GiB empty
+    # qcow2, host-side, because `qemu-img create` is a file operation and the daemon drives a
+    # machine. A walk that only NAMES its disk skips this line entirely.
+    if DISK_SIZE:
+        if not (work / DISK).exists():
+            log_step("create the disk", "%s, %d GiB" % (DISK, DISK_SIZE))
+            await asyncio.to_thread(_create_disk, work / DISK, DISK_SIZE)
+
+    log_step("boot the microvm", "%s + kernel over %s" % (daemon_work, DISK))
+    async with budget(BOOT_TIMEOUT, "boot the microvm") as step:
+        await vm.launch(disk=str(work / DISK),
+                        # THE ARGV NAMES FILES RELATIVELY, because qemu runs in the daemon's work
+                        # directory. `launch` translates every path it is given, so the vector is
+                        # built with the DAEMON's spelling here - the one place the two names meet.
+                        args=_daemon_paths(ARGS, daemon_work),
+                        overlay=False, timeout_sec=BOOT_TIMEOUT)
         step.note("qemu answered")
 
-    # THE FIRST FACT: THE KERNEL CLAIMED THE DISK.
-    async with budget(CONSOLE_BUDGET, "the console says vda") as step:
-        await wait_console(step, console, "vda")
-    print("the kernel claimed /dev/vda")
+    for wanted, seconds in WAITS:
+        async with budget(seconds, "the console says %r" % wanted) as step:
+            await wait_console(step, console, wanted)
 
-    # AND THE SECOND: USERSPACE FINISHED AND A SHELL IS WAITING. The root filesystem autologs
-    # vmuser from inittab, so there is never a `login:` prompt - the prompt is the user's own.
-    async with budget(CONSOLE_BUDGET, "the console says the prompt") as step:
-        await wait_console(step, console, "localhost:~$")
-    print("the guest reached a shell as vmuser")
-
-    # TWENTY SECONDS AT A PROMPT, so the recording is a machine that stayed up rather than a boot
-    # log that scrolled past. `budget` makes the nap itself bounded, which a plain `sleep` is not.
-    async with budget(SETTLE_SECONDS + 5, "sit at the prompt") as step:
+    # A GUEST AT A PROMPT FOR A WHILE, so the recording is a machine that stayed up rather than a
+    # boot log that scrolled past.
+    async with budget(SETTLE_SECONDS + 5, "sit at the console") as step:
         await step.sleep(SETTLE_SECONDS)
 
+    # NO SCREEN CHECK: this guest has no display adapter, so the console is the sensor.
     text = console.read_text(errors="replace")
-    assert "localhost:~$" in text, "the prompt vanished"
-    print("console: %d bytes, ends with %r" % (len(text), text.strip().splitlines()[-1]))
+    log_step("console", "%d bytes, ends with %r" % (len(text), text.strip().splitlines()[-1]))
 
-    # THE MACHINE IS STOPPED BY THIS SIGNATURE TOO, BUT `stop` IS THE RUNNER'S ON ANY EXIT, so this
-    # is belt: the runner stops the machine in its own `finally`, which is what frees /dev/kvm.
     await vm.stop()
-    print("alpine microvm: booted, logged in, and stopped")
+    log_step("microvm: booted, reached its console, and stopped")
