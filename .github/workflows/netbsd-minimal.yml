@@ -52,6 +52,17 @@ jobs:
           max_bytes: "60000"
           command: |
             set -eu
+            # THE TOKEN AND THE PACKAGE GO IN EXPLICITLY, AND LEAVING THEM OUT COST A RUN.
+            #
+            # MEASURED (run 46179720566): the build finished - `done: alpine-vmlinuz, ...` with
+            # 12/10/74 MiB - and every one of the three pushes answered
+            #
+            #     a push needs a token; set GITHUB_TOKEN or pass token=
+            #
+            # because a `uses:` step does not inherit the job's `env:`, and the token was never
+            # exported into the shell the action runs.
+            export GITHUB_TOKEN="${{ github.token }}"
+            export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
             # THE BUILD SCRIPT RESOLVES ITSELF UNDER `<work>/.github/`, so the checkout IS the work
             # directory: `.github/netbsd.py` then needs no copy.
             cd "$GITHUB_WORKSPACE"
