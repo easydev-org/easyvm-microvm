@@ -1,37 +1,25 @@
 name: alpine-microvm
 
-# THE SHORTEST WALKTHROUGH IN THE TREE, RUN THROUGH THE v0.0.5 PYTHON PATH.
+# THE TWO-STAGE FLOW, AND IT IS THE SAME FILE FOR BOTH HALVES.
 #
-# ---------------------------------------------------------------------------------------------------
-# WHY THIS LEG EXISTS BEFORE THE OTHERS
+#	prepare   upstream -> ghcr.  Builds the kernel, the initramfs and the disk, and pushes each to
+#	          ITS OWN TAG. This is the only half that touches dl-cdn.alpinelinux.org.
+#	install   ghcr -> the guest.  Pulls the three tags and boots them. NO FALLBACK to upstream.
 #
-# A microvm boots a kernel, an initramfs and a disk THAT IS ALREADY A SYSTEM: no installer, no
-# firmware, no desktop, no ssh. The guest reaches a shell in seconds and the only sensor is the
-# serial console. That is the fewest moving parts the engine has, so a failure here is a failure of
-# the ENGINE rather than of a click that landed on the wrong pane - which makes it the right thing
-# to prove first, and the right thing to point at when a longer leg fails.
+# WHY ONE WORKFLOW RATHER THAN TWO: the halves run in the same commit and the second consumes what
+# the first just published at the same tag, so a single dispatch is one coherent thing. `--python`
+# legs of the other distributions keep prepare and install in separate workflows because their
+# install leg continues from a disk a previous stage published days ago.
 #
-# ---------------------------------------------------------------------------------------------------
-# WHAT IT PROVES
-#
-#	the two-container arrangement      daemon in `services:` with /dev/kvm, steps in easyvm-client
-#	`launch` from a Python script      a verbatim qemu argv, kernel + initrd + a qcow2
-#	the console is a real sensor       `vda` then `localhost:~$`, read from the shared `work`
-#	`stop` releases the machine        the job ends with no qemu holding /dev/kvm
-#
-# WHAT IT DOES NOT PROVE
-#
-#	TUN egress. The old `.walk` workflow (`alpine-microvm.yml` in easyvm-absorb) proves the tun
-#	device, its address and the policy rule, with a socks5 echo as the upstream. That needs the
-#	daemon's own namespace and is not what this leg is for; this one is the engine and the guest.
-#
-# ---------------------------------------------------------------------------------------------------
-# IT REPLACES NOTHING YET. `alpine-microvm/steps/console.walk` still runs through `stage.yml`; this
-# runs `console.py` through `stage-python.yml`. Deleting the walk is the last step of v0.0.5, after
-# this leg has a green run and the two are compared.
+# THE MICROVM IS THE FASTEST LEG IN THE TREE - 29 seconds from launch to a shell - so it is the one
+# to run when the question is "is the engine working" rather than "did the installer paint".
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "prepare, install, or both"
+        default: "both"
 
 concurrency:
   group: alpine-microvm-python
@@ -43,18 +31,67 @@ permissions:
   checks: write
 
 jobs:
-  microvm:
+  # = PREPARE ==========================================================================
+  #
+  # A CONTAINER JOB WITH NO DAEMON. The build needs `mke2fs`, `chroot` and root; it does not need
+  # qemu, /dev/kvm, or a guest. So there is no `services:` here at all.
+  prepare:
+    if: inputs.only != 'install'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --cap-add NET_RAW
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: build the three files and push each to its own tag
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EASYVM_WORK: ${{ github.workspace }}
+          EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -eu
+          # THE BUILD SCRIPT IS THE CALLER'S OWN, which is why it is checked for here rather than
+          # assumed: this repository owns the rootfs knowledge, not the engine.
+          [ -f .github/alpine-rootfs.sh ] || {
+            echo "::error::this repository has no .github/alpine-rootfs.sh"
+            exit 1
+          }
+          python3 alpine-microvm/steps/prepare.py --work "$GITHUB_WORKSPACE"
+
+      - name: what it published
+        if: always()
+        run: |
+          set -u
+          ls -l "$GITHUB_WORKSPACE"/*vmlinuz* "$GITHUB_WORKSPACE"/*initramfs* \
+                "$GITHUB_WORKSPACE"/*.qcow2 2>/dev/null || true
+
+  # = INSTALL ==========================================================================
+  #
+  # THE TWO-CONTAINER ARRANGEMENT: the daemon in `services:` with /dev/kvm, the steps in the client
+  # image. `assets` names the three tags, and the stage pulls them AT ONCE and from ghcr only.
+  install:
+    needs: prepare
+    # A JOB THAT `needs:` A SKIPPED ONE IS SKIPPED TOO, which is what `only: prepare` wants. The
+    # `always()` is what lets that be a decision rather than a cascade: the expression runs even when
+    # `prepare` was skipped, and then reads its result.
+    if: |
+      always() && inputs.only != 'prepare' &&
+      (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
     uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
     secrets: inherit
     with:
       daemon_image_tag: v0.0.5-rc
       client_image_tag: v0.0.5
       group: alpine-microvm-python
-      # THE ROOTFS IS IN THIS REPOSITORY'S OWN PACKAGE, not easyvm-linux's.
-      disks_repository: easydev-org/easyvm-microvm
+      # THE THREE FILES COME FROM THIS REPOSITORY'S OWN PACKAGE.
+      disks_repository: ${{ github.repository }}
+      publish_repository: ${{ github.repository }}
       disk_gb: "10"
-      # A MICROVM HAS NO ACCOUNT TO LOG IN WITH - no ssh at all - so the credential inputs are
-      # unused here. They are passed because the workflow shares them with every other stage.
       user: vmuser
       password: admin1
       stages: |
@@ -62,7 +99,11 @@ jobs:
           {
             "name": "alpine-microvm-python",
             "script": "alpine-microvm/steps/console.py",
-            "rootfs": "rootfs-alpine-minimal",
+            "assets": {
+              "alpine-vmlinuz":   "rootfs-alpine-vmlinuz",
+              "alpine-initramfs": "rootfs-alpine-initramfs",
+              "alpine.qcow2":     "rootfs-alpine-disk"
+            },
             "pull": "",
             "out": "",
             "publish": "",
