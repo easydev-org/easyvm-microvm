@@ -93,6 +93,24 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # `A start job is running for…` and gives up.
     device_nodes(root)
 
+    # A CHROOT NEEDS A RESOLVER OR PACMAN CANNOT REACH A MIRROR.
+    #
+    # MEASURED on run 46186108392 (arch-gnome prepare):
+    #
+    #     error: failed retrieving file 'core.db' from fastly.mirror.pkgbuild.com :
+    #            Could not resolve host
+    #     error: failed to synchronize all databases
+    #
+    # The container has a resolver; the chroot does not inherit one, because the image ships
+    # `/etc/resolv.conf` as a SYMLINK to a systemd stub that does not exist in a tree unpacked from an
+    # image. A REAL FILE is written - the guest gets its own at boot.
+    resolv = root / "etc/resolv.conf"
+    resolv.unlink(missing_ok=True)
+    resolv.parent.mkdir(parents=True, exist_ok=True)
+    if pathlib.Path("/etc/resolv.conf").exists():
+        resolv.write_text(pathlib.Path("/etc/resolv.conf").read_text())
+        log("resolv.conf written: %s" % resolv.read_text().strip().replace("\n", " ")[:80])
+
     # --- 2. the packages ----------------------------------------------------------------
     packages = ["linux", "openssh", "e2fsprogs"] + DESKTOP_PACKAGES[desktop]
     chroot(root, ["pacman", "-Sy", "--noconfirm", "--quiet"], step="pacman sync")

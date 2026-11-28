@@ -46,6 +46,19 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     unpack_image(image, root)
     device_nodes(root)
 
+    # A CHROOT NEEDS A RESOLVER OR APT CANNOT REACH A MIRROR.
+    #
+    # The image ships `/etc/resolv.conf` as a SYMLINK to a systemd stub that does not exist in a tree
+    # unpacked from an image, so a chroot sees no nameserver at all and apt answers every mirror with
+    # "Temporary failure resolving". MEASURED on the alpine build first, and arch's run 46186108392
+    # failed on exactly it (`Could not resolve host`). A REAL FILE is written; the guest gets its own
+    # at boot.
+    resolv = root / "etc/resolv.conf"
+    resolv.unlink(missing_ok=True)
+    resolv.parent.mkdir(parents=True, exist_ok=True)
+    if pathlib.Path("/etc/resolv.conf").exists():
+        resolv.write_text(pathlib.Path("/etc/resolv.conf").read_text())
+
     # --- 2. the kernel and the initramfs tooling ----------------------------------------
     chroot(root, ["apt-get", "update", "-qq"], step="apt-get update")
     packages = ["linux-image-amd64", "initramfs-tools", "udev", "systemd-sysv",
