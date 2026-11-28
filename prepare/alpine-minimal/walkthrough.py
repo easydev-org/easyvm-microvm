@@ -49,10 +49,23 @@ NEEDS = ['alpine-vmlinuz', 'alpine-initramfs', 'alpine.qcow2']
 # adds nothing, so THIS FILE MUST CARRY IT. Without it qemu picked its default machine, no
 # accelerator, and a boot that never reached a QMP socket within the budget.
 MACHINE = 'microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off'
+
+# THE CONSOLE THE WAITS READ, named once and ABOVE the vector that uses it.
+SERIAL_LOG = "/work/console.log"
 DISK = 'alpine.qcow2'
 BOOT_TIMEOUT = 180
 # THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
-ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'alpine-vmlinuz', '-initrd', 'alpine-initramfs', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
+#
+# `-serial file:` IS ALSO NOT IN `args:`, AND ITS ABSENCE IS THE SAME KIND OF BUG. MEASURED on run
+# 46183493382, the first run with KVM working: qemu started, ran 186 seconds, and the wait for `vda`
+# expired with `console tail: (no console yet)` - because this stage reads `<work>/console.log` and
+# NOTHING WAS WRITING IT. The walk's `-chardev socket,id=qga0` + `-device isa-serial,chardev=qga0` is
+# the GUEST AGENT's serial port; the console a step polls is `-serial file:`, which a walkthrough
+# engine contributed and a verbatim `launch` does not.
+#
+# THE PATH IS THE DAEMON'S, because qemu opens it: `_daemon_paths` rewrites `file=` and the kernel,
+# and this one is added already absolute.
+ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'alpine-vmlinuz', '-initrd', 'alpine-initramfs', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4'] + ["-serial", "file:" + SERIAL_LOG]
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = [('vda', 180), ('localhost:~$', 180)]

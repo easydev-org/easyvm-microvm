@@ -318,10 +318,23 @@ NEEDS = {needs!r}
 # adds nothing, so THIS FILE MUST CARRY IT. Without it qemu picked its default machine, no
 # accelerator, and a boot that never reached a QMP socket within the budget.
 MACHINE = {machine!r}
+
+# THE CONSOLE THE WAITS READ, named once and ABOVE the vector that uses it.
+SERIAL_LOG = "/work/console.log"
 DISK = {disk!r}
 BOOT_TIMEOUT = {boot_timeout}
 # THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
-ARGS = ["-machine", MACHINE] + {args!r}
+#
+# `-serial file:` IS ALSO NOT IN `args:`, AND ITS ABSENCE IS THE SAME KIND OF BUG. MEASURED on run
+# 46183493382, the first run with KVM working: qemu started, ran 186 seconds, and the wait for `vda`
+# expired with `console tail: (no console yet)` - because this stage reads `<work>/console.log` and
+# NOTHING WAS WRITING IT. The walk's `-chardev socket,id=qga0` + `-device isa-serial,chardev=qga0` is
+# the GUEST AGENT's serial port; the console a step polls is `-serial file:`, which a walkthrough
+# engine contributed and a verbatim `launch` does not.
+#
+# THE PATH IS THE DAEMON'S, because qemu opens it: `_daemon_paths` rewrites `file=` and the kernel,
+# and this one is added already absolute.
+ARGS = ["-machine", MACHINE] + {args!r} + ["-serial", "file:" + SERIAL_LOG]
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = {waits!r}
