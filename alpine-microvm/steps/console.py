@@ -1,65 +1,40 @@
 #!/usr/bin/env python3
-"""alpine-microvm — the shortest walkthrough in the tree, and the first to go green.
+"""alpine-microvm — the shortest walkthrough in the tree, as coroutines.
 
-WHY MICROVM FIRST
-
-    A microvm boots a kernel with an initramfs and a disk THAT IS ALREADY A SYSTEM. Nothing installs
-    anything, no firmware reads a boot sector, and there is no desktop: the guest reaches a shell in
-    seconds, and the only place to read it is the serial console. That is the fewest moving parts
-    this engine has, so it is the thing to make green before a stage that spends forty minutes in an
-    Ubuntu installer.
+PURE ASYNC, AND THE WAITS ARE THE REASON. A microvm has no display, so the sensor is the serial
+console on disk; a wait written as `while ...: time.sleep(1)` bounds only the pause, and a
+`read_text` on a file that a hung qemu never writes would still be a loop that cannot be stopped from
+outside except by its count. `budget(...)` gives each phase one real deadline, and the runner stops
+the machine and the recording whatever way the phase ends.
 
 WHAT IT REPLACES
 
-    `alpine-microvm/steps/console.walk` did this in YAML:
+    `alpine-microvm/steps/console.walk`: needs three files, boot them, wait for `vda`, wait for the
+    prompt, sit at it, stop.
 
-        needs [alpine-vmlinuz, alpine-initramfs, alpine.qcow2]
-        disk alpine.qcow2
-        boot ... -kernel ... -initrd ... -append "console=ttyS0 root=/dev/vda ..."
-        until vda from console
-        until localhost:~$ from console
-        settle 20
-        stop kill
-
-    The same six things are here, and the two waits are a `for` loop with a deadline that reports
-    what the console last said when it runs out - because a `until:` that silently stops is a test
-    that silently passes.
-
-THE CONSOLE IS THE ONLY SENSOR, AND IT IS READ FROM THE SHARED DIRECTORY
-
-    A microvm has no display, so there is no screenshot to compare. The daemon writes the guest's
-    serial output to `<work>/console.log`, and in this job `<work>` is a directory BOTH containers
-    see (`/work` for the daemon, the workspace for this process). So the wait reads a FILE, not the
-    API - which is exactly why it is fast: no round trip, no QMP.
-
-    THE `-serial` ARGUMENT IS IN THIS FILE AND NOT ADDED BY THE DAEMON. `launch` takes a VERBATIM
-    argv, so the engine contributes only `-qmp` and `-vnc`; everything else, including where the
-    console log goes, is the caller's. A script that forgot `-serial` would wait forever on a file
-    nobody writes.
+THE CONSOLE IS READ AS A FILE. In this arrangement `<work>` is mounted in both containers, so the
+wait costs no round trip. `-serial file:` is in the argv because `launch` takes a verbatim argv.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import pathlib
-import time
 
-from easyvm import EasyVMError
+from easyvm.asyncvm import AsyncEasyVM, budget
 
-
+# A HEADLESS MICROVM'S qemu ARGV. `-serial file:` IS THE ONLY SENSOR - there is no adapter, so a
+# guest that fails to boot leaves its reason in this file and nowhere else.
+#
+# THE PATHS ARE `{work}`-FORMATTED WITH THE DAEMON'S SPELLING, because this vector goes to qemu.
 def microvm_args(work_daemon: str) -> list[str]:
-    """The qemu argv for a headless alpine microvm, with the console file named.
-
-    `work_daemon` is the directory AS THE DAEMON SEES IT (`/work`), because this string goes into
-    the argv the daemon hands to qemu.
-    """
     return [
         "-machine", "microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off",
         "-cpu", "Skylake-Client-v4",
         "-smp", "4",
         "-m", "768",
         "-display", "none",
-        # THE ONE SENSOR. A microvm has no adapter, so this file is the machine's whole output.
         "-serial", "file:" + work_daemon + "/console.log",
         "-chardev", "socket,id=qga0,path=" + work_daemon + "/qga.sock,server=on,wait=off",
         "-device", "isa-serial,chardev=qga0",
@@ -73,33 +48,33 @@ def microvm_args(work_daemon: str) -> list[str]:
     ]
 
 
-def wait_console(console: pathlib.Path, wanted: str, timeout: float, poll: float = 1.0) -> None:
-    """Block until `wanted` appears in the console log, or raise with the tail of what it had.
+# EACH PHASE'S BUDGET. A microvm under KVM reaches a shell in seconds; 180 s is the walk's own
+# number and is a TCG budget, so a runner without /dev/kvm still passes.
+BOOT_BUDGET = 180
+CONSOLE_BUDGET = 180
+SETTLE_SECONDS = 20
 
-    THE TAIL IS THE MESSAGE. A microvm that does not reach a prompt leaves either a kernel panic, a
-    `mount: /dev/vda: No such device`, or an emergency shell - and every one of those is a sentence
-    in this file. A timeout that said only "timed out" would send the next reader to qemu's argv.
+
+async def wait_console(step, console: pathlib.Path, wanted: str, poll: float = 1.0) -> None:
+    """Wait for `wanted` in the console log, INSIDE the step's budget.
+
+    THE TAIL IS THE MESSAGE. A microvm that does not reach a prompt leaves a kernel panic, a
+    `mount: /dev/vda: No such device`, or an emergency shell - a sentence in this file. `step.note`
+    keeps the tail so a timeout names it instead of sending the next reader to qemu's argv.
     """
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while True:
         try:
             text = console.read_text(errors="replace")
         except FileNotFoundError:
             text = ""
         if wanted in text:
             return
-        time.sleep(poll)
-    try:
-        tail = console.read_text(errors="replace")[-2000:]
-    except FileNotFoundError:
-        tail = "(the console log was never created - does the argv name -serial?)"
-    raise EasyVMError("the console never said %r within %.0fs. Last output:\n%s"
-                      % (wanted, timeout, tail))
+        tail = text[-400:].replace("\n", " | ") if text else "(no console yet)"
+        step.note("waiting for %r; console tail: %s" % (wanted, tail))
+        await step.sleep(poll)
 
 
-def run(vm, work: pathlib.Path) -> None:
-    # THE TWO NAMES, from the runner: `work` is this side's path, `/work` is the daemon's. The
-    # client translates request payloads; the console is read HERE, so it uses the local name.
+async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
     console = work / "console.log"
 
@@ -107,43 +82,42 @@ def run(vm, work: pathlib.Path) -> None:
         if not (work / name).exists():
             raise SystemExit("no %s in %s - the rootfs pull step must run first" % (name, work))
 
-    # A CONSOLE FROM A PREVIOUS RUN WOULD MAKE THE FIRST WAIT PASS INSTANTLY ON A MACHINE THAT HAS
-    # NOT BOOTED. The daemon truncates it when qemu opens `-serial file:`, but a stale file is still
-    # here between the pull and the boot, so it is removed first.
+    # A CONSOLE FROM A PREVIOUS RUN WOULD MAKE THE FIRST WAIT PASS INSTANTLY on a machine that has
+    # not booted. The daemon truncates it when qemu opens `-serial file:`, but the stale file is
+    # here between the pull and the boot.
     try:
         console.unlink()
     except FileNotFoundError:
         pass
 
     print("booting a microvm: kernel + initramfs + a disk that is already a system")
-    vm.launch(disk=str(work / "alpine.qcow2"),
-              args=microvm_args(daemon_work),
-              overlay=False,
-              timeout_sec=180)
+    async with budget(BOOT_BUDGET, "boot the microvm") as step:
+        await vm.launch(disk=str(work / "alpine.qcow2"),
+                        args=microvm_args(daemon_work),
+                        overlay=False, timeout_sec=BOOT_BUDGET)
+        step.note("qemu answered")
 
-    try:
-        # THE FIRST FACT: THE KERNEL CLAIMED THE DISK. An MMIO disk that is not found leaves the
-        # guest in `Begin: Running /scripts/local-block ...` until it gives up, so `vda` is the
-        # difference between a boot and a wait.
-        wait_console(console, "vda", timeout=180)
-        print("the kernel claimed /dev/vda")
+    # THE FIRST FACT: THE KERNEL CLAIMED THE DISK.
+    async with budget(CONSOLE_BUDGET, "the console says vda") as step:
+        await wait_console(step, console, "vda")
+    print("the kernel claimed /dev/vda")
 
-        # AND THE SECOND: USERSPACE FINISHED AND A SHELL IS WAITING. The root filesystem autologs
-        # vmuser from inittab, so there is never a `login:` prompt - the prompt is the user's own.
-        wait_console(console, "localhost:~$", timeout=180)
-        print("the guest reached a shell as vmuser")
+    # AND THE SECOND: USERSPACE FINISHED AND A SHELL IS WAITING. The root filesystem autologs
+    # vmuser from inittab, so there is never a `login:` prompt - the prompt is the user's own.
+    async with budget(CONSOLE_BUDGET, "the console says the prompt") as step:
+        await wait_console(step, console, "localhost:~$")
+    print("the guest reached a shell as vmuser")
 
-        # TWENTY SECONDS AT A PROMPT, so the recording is a machine that stayed up rather than a
-        # boot log that scrolled past. A microvm at a prompt changes nothing, so this is a sleep
-        # and not a wait for a screen to settle.
-        time.sleep(20)
+    # TWENTY SECONDS AT A PROMPT, so the recording is a machine that stayed up rather than a boot
+    # log that scrolled past. `budget` makes the nap itself bounded, which a plain `sleep` is not.
+    async with budget(SETTLE_SECONDS + 5, "sit at the prompt") as step:
+        await step.sleep(SETTLE_SECONDS)
 
-        text = console.read_text(errors="replace")
-        assert "localhost:~$" in text, "the prompt vanished"
-        print("console: %d bytes, ends with %r" % (len(text), text.strip().splitlines()[-1]))
-    finally:
-        # `stop` on a `launch` machine closes the slot and waits for the teardown, so /dev/kvm is
-        # free for the next leg. A microvm that outlived its script would hold it.
-        vm.stop()
+    text = console.read_text(errors="replace")
+    assert "localhost:~$" in text, "the prompt vanished"
+    print("console: %d bytes, ends with %r" % (len(text), text.strip().splitlines()[-1]))
 
+    # THE MACHINE IS STOPPED BY THIS SIGNATURE TOO, BUT `stop` IS THE RUNNER'S ON ANY EXIT, so this
+    # is belt: the runner stops the machine in its own `finally`, which is what frees /dev/kvm.
+    await vm.stop()
     print("alpine microvm: booted, logged in, and stopped")
