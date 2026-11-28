@@ -1,0 +1,87 @@
+name: arch-lxqt
+
+# arch-lxqt: PREPARE publishes it, INSTALL boots it.
+#
+# ONE WORKFLOW PER RUNNABLE ARTIFACT, because each is ONE BUILD OF ONE THING:
+#
+#     prepare   .github/arch.py .github/arch.py lxqt
+#     install   boots the three files and asserts on the desktop it painted
+#
+# A MATRIX IN ONE FILE COULD NOT EXPRESS THIS. The rows would carry a different build command AND a
+# different assertion, and the first attempt - one `arch` row that shipped the bare root filesystem
+# while 24 desktop rows asked for tags nothing produced - was a consumer with no producer.
+#
+# THE TWO CONTAINERS: the daemon in `services:` (the easyvm image's own CMD is `serve`), the steps in
+# easyvm-client. NO FALLBACK TO UPSTREAM in the install half: a missing tag fails and names itself.
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "prepare, install, or both"
+        default: "both"
+
+concurrency:
+  group: arch-lxqt
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  prepare:
+    if: inputs.only != 'install'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --cap-add NET_RAW
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and publish
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: arch-lxqt-prepare
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            # THE BUILD SCRIPT RESOLVES ITSELF UNDER `<work>/.github/`, so the checkout IS the work
+            # directory: `.github/arch.py` then needs no copy.
+            cd "$GITHUB_WORKSPACE"
+            PYTHONUNBUFFERED=1 python3 prepare/arch-lxqt/prepare.py --work "$GITHUB_WORKSPACE"
+
+  install:
+    needs: prepare
+    if: |
+      always() && inputs.only != 'prepare' &&
+      (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5
+      group: arch-lxqt
+      disks_repository: easydev-org/easyvm-microvm
+      disk_gb: "12"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "arch-lxqt",
+            "script": "prepare/arch-lxqt/walkthrough.py",
+            "assets": {"arch-vmlinuz": "rootfs-arch-lxqt-vmlinuz", "arch-initramfs": "rootfs-arch-lxqt-initramfs", "arch.qcow2": "rootfs-arch-lxqt-disk"},
+            "pull": "",
+            "out": "",
+            "publish": "",
+            "seed": "",
+            "timeout": 45
+          }
+        ]

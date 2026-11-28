@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""One directory, one prepare.py, one workflow PER RUNNABLE ARTIFACT.
+
+= THE RULE ============================================================================
+
+    AN ARTIFACT IS ONE BUILD OF ONE THING. `arch-rootfs.sh DESKTOP=gnome` and
+    `arch-rootfs.sh DESKTOP=sway` are two artifacts even though they write the same three filenames,
+    because the bytes differ and each is tagged separately (`rootfs-arch-gnome-*`, `rootfs-arch-sway-*`).
+
+    SO THERE IS ONE `prepare/` DIRECTORY PER ARTIFACT, holding:
+
+        prepare/<distro>[-<variant>]/prepare.py    builds it, pushes its three tags
+        prepare/<distro>[-<variant>]/walkthrough.py boots it, asserts on it
+
+    AND ONE WORKFLOW PER ARTIFACT that runs the pair. A matrix in one file cannot express this: the
+    matrix's rows would have to carry a different build command AND a different assertion, and the
+    first `arch` row that shipped the bare root file system while the desktop rows asked for
+    `rootfs-arch-gnome-*` was the proof - a consumer with no producer.
+
+= WHAT WAS WRONG WITH THE FIRST ATTEMPT ==============================================
+
+    `minimal-microvms-python.yml` put seven distributions in one matrix and built `arch` ONCE. The
+    24 arch desktop legs then pulled `rootfs-arch-<session>-*`, which nothing produced. The tags had
+    existed because `arch-desktops.yml` used to build them; deleting the tars deleted the producers
+    with the format.
+
+= WHAT A BUILD NEEDS =================================================================
+
+    Every rootfs script takes the OUTPUT DIRECTORY as `$1` and the VARIANT in the environment:
+
+        arch-rootfs.sh      <out>        DESKTOP=gnome|sway|0|...
+        debian-rootfs.sh    <out>        DESKTOP=1|0
+        alpine-rootfs.sh    <out>        (no variant)
+        ...
+
+    So a prepare.py sets the variable, runs the script, and pushes what it wrote.
+
+Usage:
+    python3 .github/make-artifacts.py --all
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+
+# AN ARTIFACT: (directory name, distribution, the build script, its variant env, the variant value,
+# the file names it produces, the walkthrough shape).
+#
+# THE FILE NAMES COME FROM THE SCRIPT'S OWN `ls` LINE, not from a guess: `arch-rootfs.sh` ends with
+# `ls -l "$OUT/arch-vmlinuz" "$OUT/arch-initramfs" "$OUT/arch.qcow2"`, and that is the truth.
+
+MINIMAL_FILES = {
+    "alpine": ["alpine-vmlinuz", "alpine-initramfs", "alpine.qcow2"],
+    "arch": ["arch-vmlinuz", "arch-initramfs", "arch.qcow2"],
+    "debian": ["debian-vmlinuz", "debian-initramfs", "debian.qcow2"],
+    "fedora": ["fedora-vmlinuz", "fedora-initramfs", "fedora.qcow2"],
+    "leap": ["leap-vmlinuz", "leap-initramfs", "leap.qcow2"],
+    "netbsd": ["netbsd-MICROVM", "netbsd.qcow2"],
+    "ubuntu": ["ubuntu-vmlinuz", "ubuntu-initramfs", "ubuntu.qcow2"],
+}
+
+# EVERY BUILDER IS PYTHON NOW. Three modules cover seven distributions, because the five steps are
+# the same and only the package manager, the image and the file names differ:
+#
+#   .github/arch.py       arch, and the session comes from DESKTOP
+#   .github/debuntu.py    debian and ubuntu, DISTRO=debian|ubuntu
+#   .github/pkgdistro.py  alpine, fedora, leap, DISTRO=alpine|fedora|leap
+#   .github/netbsd.py     netbsd, which is release sets rather than a container image
+#
+# THERE IS NO `.sh` LEFT. The three measured shell bugs - a `printf '%s\n'` that became a newline, a
+# `for d in */` that copied a directory onto itself, a `#` in a backslash continuation that ate the
+# next argument - cannot happen in a list passed to `subprocess`.
+BUILDERS = {
+    "alpine": (".github/pkgdistro.py", "DISTRO", "alpine"),
+    "arch": (".github/arch.py", "DESKTOP", "0"),
+    "debian": (".github/debuntu.py", "DISTRO", "debian"),
+    "fedora": (".github/pkgdistro.py", "DISTRO", "fedora"),
+    "leap": (".github/pkgdistro.py", "DISTRO", "leap"),
+    "netbsd": (".github/netbsd.py", None, None),
+    "ubuntu": (".github/debuntu.py", "DISTRO", "ubuntu"),
+}
+
+# THE ARCH SESSIONS, from `arch-rootfs.sh`'s own list. Each is its own artifact.
+ARCH_SESSIONS = [
+    "budgie", "cinnamon", "cinnamon-wayland", "deepin", "enlightenment", "flashback", "gnome",
+    "hyprland", "i3", "labwc", "lxqt", "lxqt-wayland", "mangowm", "mate", "phosh", "plasma",
+    "plasma-bigscreen", "plasma-mobile", "qtile", "qtile-wayland", "sway", "wayfire", "xfce",
+    "xfce-wayland",
+]
+
+PREPARE = '''#!/usr/bin/env python3
+"""{artifact} — PREPARE: build it, and publish each file to its own tag.
+
+= WHAT THIS IS ========================================================================
+
+    UPSTREAM -> ghcr, and nothing else. The ONLY stage that talks to a vendor URL. The install stage
+    pulls from ghcr and NEVER falls back, so a leg's bytes are what this organisation published.
+
+    NO MACHINE IS NEEDED. The build is `chroot`, a package manager and `mke2fs -d` on a DIRECTORY, so
+    this is a plain `python3 prepare.py` rather than an `easyvm-run-async` leg: a daemon that started
+    a qemu here would be a machine nothing uses.
+
+    IT DOES NEED ROOT AND THE TOOLCHAIN (e2fsprogs, util-linux, qemu-utils). In the client image both
+    hold: the process is root and those packages are installed for `seed-ssh.sh`.
+
+= THE BUILD ===========================================================================
+
+    {build_script} {build_line}
+
+= THE TAGS ============================================================================
+
+{tag_lines}
+
+    ONE TAG PER FILE. They are independent downloads - the disk is the big one - and a re-push of an
+    unchanged kernel transfers nothing because the registry already has that digest.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import pathlib
+import subprocess
+
+from easyvm.assets import push_many
+from easyvm.oci import Registry
+
+# THE FILES THIS ARTIFACT PRODUCES, and the tag each one publishes to.
+OUTPUTS = {outputs!r}
+
+BUILD_SCRIPT = {build_script!r}
+# THE VARIABLE THE SCRIPT READS FOR ITS VARIANT, and the value: `DESKTOP=gnome`, `DESKTOP=1`, or
+# nothing at all for a distribution with one build.
+BUILD_ENV = {build_env!r}
+
+
+def _run_build(work: pathlib.Path) -> None:
+    """Run the distribution's own rootfs script - not a reimplementation of it.
+
+    THE BUILDER IS PYTHON AND IS RUN BY THE SAME INTERPRETER: it writes into the directory it is given and
+    reads its variant from `BUILD_ENV`. Passing the variant as an argument instead would build the
+    default (`DESKTOP=0`), which for a desktop artifact is a guest with no screen.
+    """
+    script = work / BUILD_SCRIPT
+    if not script.exists():
+        raise SystemExit("no %s in %s - the repository's own rootfs script is missing"
+                         % (BUILD_SCRIPT, work))
+    os.chmod(script, 0o755)
+    env = dict(os.environ)
+    env.update(BUILD_ENV)
+    print("=== building %s %s" % (BUILD_SCRIPT, BUILD_ENV or ""))
+    # A PYTHON BUILDER, RUN BY THE SAME INTERPRETER. It is `python3 <builder> <out>`, with the
+    # variant in the environment - the contract the shell had, without the shell.
+    r = subprocess.run([sys.executable, str(script), str(work)], cwd=str(work), env=env)
+    if r.returncode != 0:
+        raise SystemExit("the build failed (exit %d)" % r.returncode)
+
+
+async def prepare(work: pathlib.Path) -> None:
+    """Build the files, then push each to its own tag - all the pushes AT ONCE."""
+    work = pathlib.Path(work)
+
+    # THE BUILD IS SYNCHRONOUS AND IT IS THE SLOW PART (ten to forty minutes of packages). It runs in
+    # a thread so the loop is free, though nothing can overlap it: the pushes need its files.
+    await asyncio.to_thread(_run_build, work)
+
+    missing = [name for _, name in OUTPUTS
+               if not (work / name).exists() or (work / name).stat().st_size == 0]
+    if missing:
+        raise SystemExit("the build did not produce %s" % ", ".join(missing))
+    for _, name in OUTPUTS:
+        print("  %s: %d MiB" % (name, (work / name).stat().st_size >> 20))
+
+    repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", "{repo}")
+    registry = Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", ""))
+
+    print("=== pushing %d tags to %s, at once" % (len(OUTPUTS), repo))
+    digests = await push_many(registry, [(tag, work / name) for tag, name in OUTPUTS])
+    for tag, digest in digests.items():
+        print("  %s -> %s" % (tag, digest))
+
+
+# `python3 prepare.py --work /work`, with NO daemon: this stage builds files and publishes them.
+if __name__ == "__main__":
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="prepare.py")
+    ap.add_argument("--work", default=os.environ.get("EASYVM_WORK", "/work"))
+    a = ap.parse_args()
+    asyncio.run(prepare(pathlib.Path(a.work)))
+'''
+
+WORKFLOW = '''name: {artifact}
+
+# {artifact}: PREPARE publishes it, INSTALL boots it.
+#
+# ONE WORKFLOW PER RUNNABLE ARTIFACT, because each is ONE BUILD OF ONE THING:
+#
+#     prepare   {build_line}
+#     install   boots the three files and asserts on {assert_what}
+#
+# A MATRIX IN ONE FILE COULD NOT EXPRESS THIS. The rows would carry a different build command AND a
+# different assertion, and the first attempt - one `arch` row that shipped the bare root filesystem
+# while 24 desktop rows asked for tags nothing produced - was a consumer with no producer.
+#
+# THE TWO CONTAINERS: the daemon in `services:` (the easyvm image's own CMD is `serve`), the steps in
+# easyvm-client. NO FALLBACK TO UPSTREAM in the install half: a missing tag fails and names itself.
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "prepare, install, or both"
+        default: "both"
+
+concurrency:
+  group: {artifact}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  prepare:
+    if: inputs.only != 'install'
+    runs-on: ubuntu-24.04
+    timeout-minutes: {build_timeout}
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{{{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}}}
+      credentials:
+        username: ${{{{ github.actor }}}}
+        password: ${{{{ secrets.GITHUB_TOKEN }}}}
+      options: --cap-add NET_RAW
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and publish
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{{{ github.token }}}}
+          name: {artifact}-prepare
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            # THE BUILD SCRIPT RESOLVES ITSELF UNDER `<work>/.github/`, so the checkout IS the work
+            # directory: `.github/{build_script}` then needs no copy.
+            cd "$GITHUB_WORKSPACE"
+            PYTHONUNBUFFERED=1 python3 prepare/{artifact}/prepare.py --work "$GITHUB_WORKSPACE"
+
+  install:
+    needs: prepare
+    if: |
+      always() && inputs.only != 'prepare' &&
+      (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5
+      group: {artifact}
+      disks_repository: easydev-org/easyvm-microvm
+      disk_gb: "{disk_gb}"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {{
+            "name": "{artifact}",
+            "script": "prepare/{artifact}/walkthrough.py",
+            "assets": {assets},
+            "pull": "",
+            "out": "",
+            "publish": "",
+            "seed": "",
+            "timeout": {install_timeout}
+          }}
+        ]
+'''
+
+
+def tag_for(artifact: str, filename: str) -> str:
+    """`rootfs-arch-gnome-vmlinuz`, and a disk is `-disk` rather than `-qcow2`."""
+    if filename.endswith(".qcow2"):
+        return "rootfs-%s-disk" % artifact
+    return "rootfs-%s-%s" % (artifact, filename.split("-", 1)[-1])
+
+
+def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
+         files: list[str], walk_shape: str, build_script: str) -> None:
+    out = pathlib.Path("prepare") / artifact
+    out.mkdir(parents=True, exist_ok=True)
+    outputs = [(tag_for(artifact, f), f) for f in files]
+    build_env = {variant[0]: variant[1]} if variant else {}
+    build_line = ("`%s=%s`" % (variant[0], variant[1])) if variant else "no variant"
+    if variant:
+        build_line = "%s %s" % (build_script, variant[1])
+
+    (out / "prepare.py").write_text(PREPARE.format(
+        artifact=artifact, build_script=build_script,
+        build_line=build_line.replace("`", ""),
+        outputs=outputs, build_env=build_env,
+        tag_lines="\n    ".join("%-34s %s" % (f, t) for t, f in outputs),
+        repo="easydev-org/easyvm-microvm",
+    ))
+
+    assets = ", ".join('"%s": "%s"' % (f, t) for t, f in outputs)
+    (pathlib.Path(".github/workflows") / (artifact + ".yml")).write_text(WORKFLOW.format(
+        artifact=artifact, build_line=("%s %s" % (build_script, build_line.replace("`", ""))).strip(),
+        assert_what=walk_shape, build_timeout=60, install_timeout=45,
+        disk_gb="12", build_script=pathlib.Path(build_script).name,
+        assets="{" + assets + "}",
+    ))
+    print("WROTE prepare/%-28s %d file(s) -> %d tag(s)" % (artifact, len(files), len(outputs)))
+
+
+def make_walkthrough(artifact: str, distro: str, files: list[str], session: str | None) -> None:
+    """The boot side: the generated console or desktop script, pointed at this artifact's files.
+
+    THE FILE NAMES ARE THE SAME FOR EVERY SESSION of one distribution - `arch-vmlinuz` three times
+    over - so the walkthrough is the DISTRIBUTION's generated script, and only the TAGS differ. That
+    is why the script is copied rather than generated again: the argv is identical, and a second copy
+    would be a second place to get `-m 1536` wrong.
+    """
+    if session:
+        src = pathlib.Path("%s-microvm/steps/desktop.py" % ("arch-" + session))
+    else:
+        src = pathlib.Path("%s-microvm/steps/console.py" % distro)
+    if not src.exists():
+        raise SystemExit("no %s to copy" % src)
+    body = src.read_text()
+    # THE HEADER SAYS WHICH ARTIFACT THIS IS, because the body is shared with the distribution's own
+    # generated script and a reader needs to know which tags it reads.
+    body = body.replace('"""', '"""', 1)
+    body = ("# THIS ARTIFACT: %s\n# The body is %s's generated script, copied so each artifact has its\n"
+            "# own three tags and its own workflow; only the tags in `assets` differ.\n"
+            % (artifact, src.as_posix())) + body
+    (pathlib.Path("prepare") / artifact / "walkthrough.py").write_text(body)
+
+
+def main() -> int:
+    import ast
+
+    # 1. THE MINIMAL ARTIFACTS: one per distribution, no variant.
+    for distro, files in MINIMAL_FILES.items():
+        script, var, val = BUILDERS[distro]
+        variant = (var, val) if var else None
+        emit("%s-minimal" % distro, distro, variant, files, "its console", script)
+        make_walkthrough("%s-minimal" % distro, distro, files, None)
+
+    # 2. THE ARCH DESKTOPS: 24 artifacts, each `arch-rootfs.sh` with its own DESKTOP.
+    for session in ARCH_SESSIONS:
+        emit("arch-%s" % session, "arch", ("DESKTOP", session), MINIMAL_FILES["arch"],
+             "the desktop it painted", BUILDERS["arch"][0])
+        make_walkthrough("arch-%s" % session, "arch", MINIMAL_FILES["arch"], session)
+
+    # 3. DEBIAN'S DESKTOP: the same script with DESKTOP=1.
+    emit("debian-xfce", "debian", ("DESKTOP", "1"), MINIMAL_FILES["debian"],
+         "the xfce session", BUILDERS["debian"][0])
+    make_walkthrough("debian-xfce", "debian", MINIMAL_FILES["debian"], None)
+
+    print("\nartifacts:", len(list(pathlib.Path("prepare").glob("*/prepare.py"))))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

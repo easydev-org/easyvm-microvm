@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""debian and ubuntu root filesystems, in Python — one builder, two distributions.
+
+= WHY THEY SHARE A FILE ===============================================================
+
+    `debian-rootfs.sh` and `ubuntu-rootfs.sh` do the same five things with the same package manager
+    and the same `initramfs-tools`: unpack an apt-based image, install a kernel and the initramfs
+    tooling, add the modules a virtio-gpu guest needs, build the initramfs, write the disk. What
+    differs is the IMAGE and the FILE NAMES, and those are arguments.
+
+    THEY ARE STILL TWO ARTIFACTS. `prepare/debian-minimal/` and `prepare/ubuntu-minimal/` each call
+    this with their own image and their own output prefix, so each has its own tags; a shared
+    BUILDER is not a shared artifact.
+
+= THE ONE MEASURED THING THAT MATTERS MOST ===========================================
+
+    `initramfs-tools` BUILDS ITS OWN INITRAMFS and it will not carry virtio-gpu unless the module is
+    named in `/etc/initramfs-tools/modules`. Without it a DESKTOP boots to a black frame and a
+    console boots fine - the same silent split the arch build records, in a different package
+    manager's spelling.
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import sys
+
+from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
+                           need_files, pull_image, run, to_qcow2, unpack_image)
+
+# THE MODULES A virtio MICROVM NEEDS IN ITS INITRAMFS. `virtio_gpu` is the one that is missing by
+# default and the one whose absence is silent: a console guest does not care, and a desktop shows a
+# black frame that qemu reports as a perfectly good 0.72 mean brightness.
+MODULES = ["virtio_blk", "virtio_pci", "virtio_net", "virtio_gpu", "virtio_console", "ext4"]
+
+
+def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> None:
+    work = pathlib.Path(work)
+    root = work / "root"
+
+    # --- 1. the root tree ---------------------------------------------------------------
+    image = work / "rootfs.tar"
+    if not image.exists():
+        pull_image(image_ref, image)
+    unpack_image(image, root)
+    device_nodes(root)
+
+    # --- 2. the kernel and the initramfs tooling ----------------------------------------
+    chroot(root, ["apt-get", "update", "-qq"], step="apt-get update")
+    packages = ["linux-image-amd64", "initramfs-tools", "udev", "systemd-sysv",
+                "e2fsprogs", "openssh-server"]
+    if desktop:
+        # THE SESSION'S OWN PACKAGES ARE THE CALLER'S, and for debian that is one list: xfce.
+        packages += ["xfce4", "xfce4-terminal", "lightdm"]
+    chroot(root, ["apt-get", "install", "-y", "-qq", "--no-install-recommends"] + packages,
+           step="apt-get install", capture=True)
+
+    # --- 3. the modules the initramfs must carry ----------------------------------------
+    #
+    # THIS IS THE LINE WHOSE ABSENCE IS INVISIBLE. `initramfs-tools` writes an initramfs with the
+    # modules the running system had at build time - and this is a CHROOT, so it had none. The
+    # module list is therefore stated, not discovered.
+    modules_file = root / "etc/initramfs-tools/modules"
+    modules_file.parent.mkdir(parents=True, exist_ok=True)
+    existing = modules_file.read_text() if modules_file.exists() else ""
+    missing = [m for m in MODULES if m not in existing.split()]
+    if missing:
+        modules_file.write_text(existing + "\n".join(missing) + "\n")
+
+    # --- 4. the kernel and its initramfs ------------------------------------------------
+    kver = ""
+    modules_dir = root / "lib/modules"
+    for d in sorted(modules_dir.iterdir()) if modules_dir.exists() else []:
+        kver = d.name
+    if not kver:
+        raise BuildError("kernel", "no /lib/modules/* - linux-image-amd64 did not install")
+    log("kernel %s" % kver)
+
+    chroot(root, ["update-initramfs", "-c", "-k", kver], step="update-initramfs")
+    initramfs = root / "boot" / ("initrd.img-" + kver)
+    if not initramfs.exists():
+        raise BuildError("update-initramfs", "no /boot/initrd.img-%s" % kver)
+
+    # --- 5. the disk and the three files ------------------------------------------------
+    raw = work / "rootfs.raw"
+    mke2fs_image(root, raw, size_mb=65536)
+    to_qcow2(raw, work / (prefix + ".qcow2"))
+    raw.unlink(missing_ok=True)
+
+    vmlinuz = root / "boot" / ("vmlinuz-" + kver)
+    if not vmlinuz.exists():
+        # A SYMLINK IS WHAT DEBIAN SHIPS, and `read_bytes` follows it - so a missing target here is a
+        # real absence rather than a link to a file that exists.
+        raise BuildError("kernel", "no /boot/vmlinuz-%s" % kver)
+    (work / (prefix + "-vmlinuz")).write_bytes(vmlinuz.read_bytes())
+    (work / (prefix + "-initramfs")).write_bytes(initramfs.read_bytes())
+
+    need_files(work, [prefix + "-vmlinuz", prefix + "-initramfs", prefix + ".qcow2"])
+
+
+DISTRIBUTIONS = {
+    # THE IMAGE AND THE OUTPUT PREFIX, which are the only two things that differ.
+    "debian": ("debian:trixie", "debian"),
+    "ubuntu": ("ubuntu:24.04", "ubuntu"),
+}
+
+
+if __name__ == "__main__":
+    out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+    which = os.environ.get("DISTRO", "")
+    if which not in DISTRIBUTIONS:
+        print("::error::DISTRO must be one of %s, got %r"
+              % (", ".join(DISTRIBUTIONS), which), file=sys.stderr)
+        sys.exit(1)
+    image_ref, prefix = DISTRIBUTIONS[which]
+    desktop = os.environ.get("DESKTOP", "0") not in ("0", "")
+    try:
+        build(out, image_ref, prefix, desktop=desktop)
+    except BuildError as e:
+        print("::error::%s" % e, file=sys.stderr)
+        sys.exit(1)
+    log("done: %s-vmlinuz, %s-initramfs, %s.qcow2" % (prefix, prefix, prefix))

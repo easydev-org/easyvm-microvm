@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""netbsd's root filesystem, in Python — the one distribution that is NOT a container image.
+
+= WHY IT IS NOT IN `pkgdistro.py` =====================================================
+
+    Every other microvm unpacks a registry image's filesystem. NetBSD publishes RELEASE SETS -
+    `base.tar.xz`, `etc.tar.xz` - and a kernel named `netbsd-MICROVM` beside them. So the first step
+    is three downloads from ftp.netbsd.org rather than one image pull, and the "packages" step is
+    "unpack the sets".
+
+    THAT ALSO MAKES IT THE ONLY ONE WITH NO PACKAGE MANAGER AT ALL. Nothing is installed: the sets
+    ARE a complete userland, and the guest's own `/etc/rc` starts sshd from the etc set. A build that
+    tried to `chroot ... pkgin` here would be installing a second copy of what it already has.
+
+= THE FILE NAMES ARE NOT THE PATTERN OF THE OTHERS ====================================
+
+    `netbsd-MICROVM` is the kernel and there is NO INITRAMFS - the kernel mounts the disk directly
+    and asks the console for a root device. That is why `console.walk`'s boot step has `-kernel` and
+    no `-initrd`, and why this build produces two files rather than three.
+"""
+
+from __future__ import annotations
+
+import lzma
+import os
+import pathlib
+import subprocess
+import sys
+import tarfile
+import urllib.request
+
+from easyvm.rootfs import (BuildError, log, mke2fs_image, need_files, to_qcow2)
+
+VERSION = os.environ.get("NETBSD_VERSION", "11.1")
+MIRROR = os.environ.get("NETBSD_MIRROR", "https://ftp.netbsd.org/pub/NetBSD")
+PREFIX = "netbsd"
+
+
+def fetch(url: str, dest: pathlib.Path, *, attempts: int = 3) -> pathlib.Path:
+    """Download one file, retrying, and never leave a truncated file under the final name."""
+    if dest.exists() and dest.stat().st_size > 0:
+        return dest
+    part = dest.with_suffix(dest.suffix + ".part")
+    for attempt in range(1, attempts + 1):
+        try:
+            log("fetch %s" % dest.name)
+            with urllib.request.urlopen(url, timeout=300) as r, open(part, "wb") as f:
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            part.replace(dest)
+            return dest
+        except Exception as e:
+            part.unlink(missing_ok=True)
+            if attempt == attempts:
+                raise BuildError("fetch %s" % dest.name, str(e)) from e
+            log("attempt %d/%d failed (%s)" % (attempt, attempts, e))
+    raise BuildError("fetch %s" % dest.name, "unreachable")
+
+
+def build(work: pathlib.Path) -> None:
+    work = pathlib.Path(work)
+    root = work / "root"
+    base = "%s/NetBSD-%s/amd64/binary" % (MIRROR, VERSION)
+
+    # 1. THE KERNEL. `netbsd-MICROVM` is in the same directory as GENERIC and ships with the
+    #    release, so nothing is compiled here.
+    kernel = work / "netbsd-MICROVM"
+    if not kernel.exists():
+        gz = fetch(base + "/kernel/netbsd-MICROVM.gz", work / "netbsd-MICROVM.gz")
+        kernel.write_bytes(lzma.decompress(gz.read_bytes()) if gz.suffix == ".xz"
+                           else _gunzip(gz))
+        gz.unlink(missing_ok=True)
+
+    # 2. THE SETS. base + etc is a complete userland: /sbin/init, /bin/sh, /etc/rc, sshd.
+    root.mkdir(parents=True, exist_ok=True)
+    for name in ("base", "etc"):
+        tar_xz = fetch("%s/sets/%s.tar.xz" % (base, name), work / (name + ".tar.xz"))
+        log("unpacking %s" % tar_xz.name)
+        with lzma.open(tar_xz) as xz, tarfile.open(fileobj=xz) as tf:
+            # `filter="fully_trusted"` BECAUSE THIS IS A RELEASE SET, not a caller's archive: it
+            # carries the owners and modes that ARE the system (`/sbin/init` is root:wheel).
+            tf.extractall(root, filter="fully_trusted")
+
+    # 3. THE DISK. NO INITRAMFS - the kernel mounts the disk directly, which is why this artifact
+    #    has two files rather than three.
+    raw = work / "rootfs.raw"
+    mke2fs_image(root, raw, size_mb=32768)
+    to_qcow2(raw, work / (PREFIX + ".qcow2"))
+    raw.unlink(missing_ok=True)
+
+    (work / kernel.name).write_bytes(kernel.read_bytes())
+    need_files(work, ["netbsd-MICROVM", "netbsd.qcow2"])
+
+
+def _gunzip(path: pathlib.Path) -> bytes:
+    """`gzip -dc` without a shell: the module is in the standard library."""
+    import gzip
+    return gzip.decompress(path.read_bytes())
+
+
+if __name__ == "__main__":
+    out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+    try:
+        build(out)
+    except BuildError as e:
+        print("::error::%s" % e, file=sys.stderr)
+        sys.exit(1)
+    log("done: netbsd-MICROVM, netbsd.qcow2")
