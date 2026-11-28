@@ -123,6 +123,7 @@ import asyncio
 import os
 import pathlib
 import subprocess
+import sys
 
 from easyvm.assets import push_many
 from easyvm.oci import Registry
