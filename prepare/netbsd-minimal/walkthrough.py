@@ -36,10 +36,23 @@ from easyvm.progress import step as log_step
 # ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
 NEEDS = ['netbsd-MICROVM', 'netbsd.qcow2']
 
-# THE DISK, AND THE ARGV. `microvm,accel=kvm,acpi=off,pic=off,rtc=on,pcie=off,graphics=off` - the machine string the walk measured.
+# THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
+# UNDER TCG.
+#
+# MEASURED on run 46182730862, the first leg with qemu's own stderr in the work directory:
+#
+#     qemu-system-x86_64: warning: TCG doesn't support requested feature: ...
+#
+# TCG IS SOFTWARE EMULATION. The walk writes the machine on the `boot:` step's OWN line -
+# `machine "microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off"` - and `args:` holds only
+# the devices. A walkthrough engine added the `-machine` itself; `launch` takes a VERBATIM argv and
+# adds nothing, so THIS FILE MUST CARRY IT. Without it qemu picked its default machine, no
+# accelerator, and a boot that never reached a QMP socket within the budget.
+MACHINE = 'microvm,accel=kvm,acpi=off,pic=off,rtc=on,pcie=off,graphics=off'
 DISK = 'netbsd.qcow2'
 BOOT_TIMEOUT = 180
-ARGS = ['-cpu', 'Skylake-Client-v4', '-smp', '2', '-m', '1024', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-drive', 'file=netbsd.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-global', 'virtio-mmio.force-legacy=false', '-kernel', 'netbsd-MICROVM', '-append', 'root=ld0a console=com rw -z']   # relative names; made absolute below
+# THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
+ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '2', '-m', '1024', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-drive', 'file=netbsd.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-global', 'virtio-mmio.force-legacy=false', '-kernel', 'netbsd-MICROVM', '-append', 'root=ld0a console=com rw -z']
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = [('NetBSD 11.1 (MICROVM)', 180), ('vmuser@netbsd$', 180)]
