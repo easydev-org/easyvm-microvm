@@ -1,0 +1,72 @@
+name: alpine-microvm
+
+# THE SHORTEST WALKTHROUGH IN THE TREE, RUN THROUGH THE v0.0.5 PYTHON PATH.
+#
+# ---------------------------------------------------------------------------------------------------
+# WHY THIS LEG EXISTS BEFORE THE OTHERS
+#
+# A microvm boots a kernel, an initramfs and a disk THAT IS ALREADY A SYSTEM: no installer, no
+# firmware, no desktop, no ssh. The guest reaches a shell in seconds and the only sensor is the
+# serial console. That is the fewest moving parts the engine has, so a failure here is a failure of
+# the ENGINE rather than of a click that landed on the wrong pane - which makes it the right thing
+# to prove first, and the right thing to point at when a longer leg fails.
+#
+# ---------------------------------------------------------------------------------------------------
+# WHAT IT PROVES
+#
+#	the two-container arrangement      daemon in `services:` with /dev/kvm, steps in easyvm-client
+#	`launch` from a Python script      a verbatim qemu argv, kernel + initrd + a qcow2
+#	the console is a real sensor       `vda` then `localhost:~$`, read from the shared `work`
+#	`stop` releases the machine        the job ends with no qemu holding /dev/kvm
+#
+# WHAT IT DOES NOT PROVE
+#
+#	TUN egress. The old `.walk` workflow (`alpine-microvm.yml` in easyvm-absorb) proves the tun
+#	device, its address and the policy rule, with a socks5 echo as the upstream. That needs the
+#	daemon's own namespace and is not what this leg is for; this one is the engine and the guest.
+#
+# ---------------------------------------------------------------------------------------------------
+# IT REPLACES NOTHING YET. `alpine-microvm/steps/console.walk` still runs through `stage.yml`; this
+# runs `console.py` through `stage-python.yml`. Deleting the walk is the last step of v0.0.5, after
+# this leg has a green run and the two are compared.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: alpine-microvm-python
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  microvm:
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5
+      group: alpine-microvm-python
+      # THE ROOTFS IS IN THIS REPOSITORY'S OWN PACKAGE, not easyvm-linux's.
+      disks_repository: easydev-org/easyvm-microvm
+      disk_gb: "10"
+      # A MICROVM HAS NO ACCOUNT TO LOG IN WITH - no ssh at all - so the credential inputs are
+      # unused here. They are passed because the workflow shares them with every other stage.
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "alpine-microvm-python",
+            "script": "alpine-microvm/steps/console.py",
+            "rootfs": "rootfs-alpine-minimal",
+            "pull": "",
+            "out": "",
+            "publish": "",
+            "seed": "",
+            "timeout": 20
+          }
+        ]
