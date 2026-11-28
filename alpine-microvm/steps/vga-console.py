@@ -4,7 +4,7 @@
 GENERATED FROM `alpine-microvm/steps/vga-console.walk` BY `.github/walk-to-python.py`, AND THEN OWNED BY A PERSON.
 
     The qemu argv below is PARSED OUT OF THAT WALK, not re-typed: every value in it was measured on
-    a real guest (`-m`, `microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=on`), and a transcription that got one wrong would boot a
+    a real guest (`-m`, `microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=on,graphics=on`), and a transcription that got one wrong would boot a
     machine and wait 180s for a prompt that cannot come.
 
 WHAT IT DOES
@@ -16,8 +16,9 @@ WHAT IT DOES
     stop    the machine, which releases /dev/kvm for the next leg
 
 THE CONSOLE IS READ AS A FILE, because a microvm has no display: `<work>/console.log` is the
-machine's whole output and the two containers share that directory. `-serial file:` is in the argv
-for the same reason - `launch` takes a verbatim argv, so the engine adds only its own sockets.
+machine's whole output and the two containers share that directory. THE ENGINE OPENS THAT FILE - it
+adds `-serial file:<work>/console.log` to a verbatim vector that has none, because `/api/state`
+promises it. This script only reads it.
 """
 
 from __future__ import annotations
@@ -33,10 +34,31 @@ from easyvm.progress import step as log_step
 # ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
 NEEDS = ['alpine-vmlinuz', 'alpine-initramfs', 'alpine.qcow2']
 
-# THE DISK, AND THE ARGV. `microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=on` - the machine string the walk measured.
+# THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
+# UNDER TCG.
+#
+# MEASURED on run 46182730862, the first leg with qemu's own stderr in the work directory:
+#
+#     qemu-system-x86_64: warning: TCG doesn't support requested feature: ...
+#
+# TCG IS SOFTWARE EMULATION. The walk writes the machine on the `boot:` step's OWN line -
+# `machine "microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off"` - and `args:` holds only
+# the devices. A walkthrough engine added the `-machine` itself; `launch` takes a VERBATIM argv and
+# adds nothing, so THIS FILE MUST CARRY IT. Without it qemu picked its default machine, no
+# accelerator, and a boot that never reached a QMP socket within the budget.
+MACHINE = 'microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=on,graphics=on'
+
 DISK = 'alpine.qcow2'
 BOOT_TIMEOUT = 180
-ARGS = ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-device', 'virtio-vga,xres=1024,yres=768', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'alpine-vmlinuz', '-initrd', 'alpine-initramfs', '-append', 'console=tty0 console=ttyS0 root=/dev/vda rw rootfstype=ext4']   # relative names; made absolute below
+# THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
+#
+# `-serial` IS NOT HERE, BECAUSE IT IS THE DAEMON'S, NOT THE CALLER'S.
+#
+# `/api/state` promises that `<work>/console.log` holds the guest's serial output, and the engine now
+# adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
+# `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
+# daemon already owns, and the two would drift.
+ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-device', 'virtio-vga,xres=1024,yres=768', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'alpine-vmlinuz', '-initrd', 'alpine-initramfs', '-append', 'console=tty0 console=ttyS0 root=/dev/vda rw rootfstype=ext4']
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = [('login', 180)]
