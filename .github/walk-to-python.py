@@ -288,8 +288,9 @@ WHAT IT DOES
     stop    the machine, which releases /dev/kvm for the next leg
 
 THE CONSOLE IS READ AS A FILE, because a microvm has no display: `<work>/console.log` is the
-machine's whole output and the two containers share that directory. `-serial file:` is in the argv
-for the same reason - `launch` takes a verbatim argv, so the engine adds only its own sockets.
+machine's whole output and the two containers share that directory. THE ENGINE OPENS THAT FILE - it
+adds `-serial file:<work>/console.log` to a verbatim vector that has none, because `/api/state`
+promises it. This script only reads it.
 """
 
 from __future__ import annotations
@@ -319,22 +320,17 @@ NEEDS = {needs!r}
 # accelerator, and a boot that never reached a QMP socket within the budget.
 MACHINE = {machine!r}
 
-# THE CONSOLE THE WAITS READ, named once and ABOVE the vector that uses it.
-SERIAL_LOG = "/work/console.log"
 DISK = {disk!r}
 BOOT_TIMEOUT = {boot_timeout}
 # THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
 #
-# `-serial file:` IS ALSO NOT IN `args:`, AND ITS ABSENCE IS THE SAME KIND OF BUG. MEASURED on run
-# 46183493382, the first run with KVM working: qemu started, ran 186 seconds, and the wait for `vda`
-# expired with `console tail: (no console yet)` - because this stage reads `<work>/console.log` and
-# NOTHING WAS WRITING IT. The walk's `-chardev socket,id=qga0` + `-device isa-serial,chardev=qga0` is
-# the GUEST AGENT's serial port; the console a step polls is `-serial file:`, which a walkthrough
-# engine contributed and a verbatim `launch` does not.
+# `-serial` IS NOT HERE, BECAUSE IT IS THE DAEMON'S, NOT THE CALLER'S.
 #
-# THE PATH IS THE DAEMON'S, because qemu opens it: `_daemon_paths` rewrites `file=` and the kernel,
-# and this one is added already absolute.
-ARGS = ["-machine", MACHINE] + {args!r} + ["-serial", "file:" + SERIAL_LOG]
+# `/api/state` promises that `<work>/console.log` holds the guest's serial output, and the engine now
+# adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
+# `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
+# daemon already owns, and the two would drift.
+ARGS = ["-machine", MACHINE] + {args!r}
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = {waits!r}

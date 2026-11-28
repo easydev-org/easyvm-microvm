@@ -114,6 +114,108 @@ def fetch_tarball(url: str, dest: pathlib.Path, *, attempts: int = 3) -> pathlib
     raise BuildError("fetch %s" % dest.name, "unreachable")
 
 
+# THE FILES AN ALPINE GUEST NEEDS THAT `apk add` DOES NOT WRITE, AND EACH ONE IS A MEASURED FAILURE.
+INITTAB = """::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r
+# BUSYBOX GETTY'S `-n -l LOGIN` IS AUTOLOGIN, AND `-a` IS NOT.
+#
+# MEASURED on the first CI run of this rootfs: `/sbin/getty: unrecognized option: a` - `-a` is
+# util-linux's agetty, Alpine's getty is busybox. getty printed its usage and exited, respawn
+# restarted it, and the console filled with that block every few seconds. A wait for `login:` was
+# waiting for a prompt that could never exist.
+#
+# THE SESSION BELONGS TO vmuser BECAUSE THE DESKTOP DOES: PipeWire refuses root, so a root console
+# cannot start a Wayland session.
+tty1::respawn:/sbin/getty -L -n -l /sbin/autologin tty1 38400 vt100
+ttyS0::respawn:/sbin/getty -L -n -l /sbin/autologin ttyS0 115200 vt100
+"""
+
+# BUSYBOX SHIPS NO `/sbin/autologin`, so the inittab above names one this build writes. `exec` SO THE
+# SHELL IS THIS PROCESS rather than its child: getty respawns what it started.
+AUTOLOGIN = """#!/bin/sh
+exec /bin/su - vmuser
+"""
+
+# A GUEST WITH NO INTERFACES GETS NO ADDRESS. `alpine-base` brings `networking` and `udhcpc` and
+# configures nothing - a container gets its interface from its runtime, a VM has a bare tap and
+# SOMETHING INSIDE must ask for a lease. MEASURED on the Debian guest: the bridge's ARP table showed
+# `172.30.0.2 FAILED` with dnsmasq running and the tap up, because nothing sent a DHCPREQUEST.
+INTERFACES = """auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+"""
+
+GROWFS = """#!/bin/sh
+# Grow / into the disk once. A disk that was never enlarged makes resize2fs fail, and that is fine.
+[ -f /var/lib/growfs-done ] && exit 0
+resize2fs /dev/vda 2>/dev/null || true
+touch /var/lib/growfs-done
+"""
+
+
+def _alpine_guest_config(root: pathlib.Path) -> None:
+    """Everything an alpine guest needs that a package manager does not write.
+
+    EACH IS A MEASURED FAILURE FROM THE SCRIPT THIS REPLACES, and together they are the difference
+    between "the kernel booted" and "a shell is waiting": a console with no getty prints OpenRC's
+    startup banner and then nothing, forever.
+    """
+    from easyvm.rootfs import chroot, log, run
+
+    (root / "etc").mkdir(parents=True, exist_ok=True)
+    (root / "etc/inittab").write_text(INITTAB)
+    (root / "sbin/autologin").write_text(AUTOLOGIN)
+    (root / "sbin/autologin").chmod(0o755)
+
+    # THE RESOLVER THE BRIDGE RUNS. `net.BridgeIP` is 172.30.0.1 and is a constant in easyvm: one
+    # guest per container, fixed addressing, nothing to allocate.
+    (root / "etc/resolv.conf").unlink(missing_ok=True)
+    (root / "etc/resolv.conf").write_text("nameserver 172.30.0.1\n")
+
+    (root / "etc/network").mkdir(parents=True, exist_ok=True)
+    (root / "etc/network/interfaces").write_text(INTERFACES)
+    boot = root / "etc/runlevels/boot"
+    boot.mkdir(parents=True, exist_ok=True)
+    (boot / "networking").unlink(missing_ok=True)
+    (boot / "networking").symlink_to("/etc/init.d/networking")
+
+    # THE ACCOUNT AND THE DAEMON. The disk was built with `vmuser`/`admin1` and this image had NO
+    # sshd at all, so `/api/state` would answer `ssh_ready: false` forever on a healthy guest.
+    chroot(root, ["/bin/sh", "-c", (
+        "set -e\n"
+        "id vmuser >/dev/null 2>&1 || adduser -D -s /bin/ash vmuser\n"
+        # THE PASSWORD IS THE ONE EVERY DISK IN THIS TREE USES; `--password` overrides it at run time
+        # and a mismatch is "unable to authenticate" on a guest whose sshd is listening.
+        "echo 'vmuser:admin1' | chpasswd\n"
+        "mkdir -p /etc/ssh/sshd_config.d\n"
+        "printf 'PasswordAuthentication yes\\nPermitRootLogin no\\n' > /etc/ssh/sshd_config.d/10-easyvm.conf\n"
+    )], step="the guest account")
+    # HOST KEYS AT BUILD TIME, NOT FIRST BOOT: sshd refuses to start without them and a microvm's
+    # entropy-less RNG makes `ssh-keygen -A` a boot that can hang.
+    # A GUEST WHOSE RNG IS SLOW CAN FAIL `ssh-keygen -A`; that is not a reason to lose the build,
+    # and the keys are regenerated on the next boot if they are missing.
+    try:
+        chroot(root, ["ssh-keygen", "-A"], step="host keys")
+    except Exception as e:
+        log("host keys: %s (sshd will generate them on first boot)" % e)
+    default = root / "etc/runlevels/default"
+    default.mkdir(parents=True, exist_ok=True)
+    for svc in ("sshd", "local"):
+        link = default / svc
+        link.unlink(missing_ok=True)
+        link.symlink_to("/etc/init.d/" + svc)
+
+    (root / "etc/local.d").mkdir(parents=True, exist_ok=True)
+    (root / "etc/local.d/growfs.start").write_text(GROWFS)
+    (root / "etc/local.d/growfs.start").chmod(0o755)
+    log("alpine guest configured: inittab, autologin, network, account, sshd, growfs")
+
+
 def build(work: pathlib.Path, distro: str) -> None:
     work = pathlib.Path(work)
     spec = DISTRIBUTIONS[distro]
@@ -231,6 +333,9 @@ def build(work: pathlib.Path, distro: str) -> None:
 
     if not initramfs.exists() or initramfs.stat().st_size == 0:
         raise BuildError("initramfs", "%s is missing or empty" % initramfs)
+
+    if distro == "alpine":
+        _alpine_guest_config(root)
 
     raw = work / "rootfs.raw"
     mke2fs_image(root, raw, size_mb=65536)
