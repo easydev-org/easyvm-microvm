@@ -352,7 +352,10 @@ def build(work: pathlib.Path, distro: str) -> None:
     if distro == "alpine":
         _alpine_guest_config(root)
 
-    family = "alpine" if distro == "alpine" else "systemd"
+    # THE FAMILY IS THE DISTRIBUTION'S OWN NAME, and `guestcfg` maps it to an init system. MEASURED
+    # by reading its branches: passing the generic word "systemd" fell through every `family ==`
+    # test and took the apt path, which on fedora runs `apt-get` on a machine that has `dnf`.
+    family = "alpine" if distro == "alpine" else distro  # fedora | leap | alpine
     configure_guest(root, family=family, distro=prefix, session="0")
 
     raw = work / "rootfs.raw"
