@@ -84,7 +84,18 @@ BOOT_TIMEOUT = 180
 # `virtserialport` device, and the console is `-serial file:console.log` - the exact spelling the
 # daemon would have used itself, and the file whose byte count `/api/state` reports.
 ARGS = ["-machine", MACHINE] + [
-    '-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768',
+    # = `-cpu host`, WHICH IS WHAT A MICROVM IS FOR ==============================
+    #
+    # MEASURED on run 46706996599: qemu EXITED 1 BEFORE ITS QMP SOCKET APPEARED, with
+    # `-cpu Skylake-Client-v4`. The same argv runs here under TCG (only CPUID warnings), so the
+    # failure is specific to KVM - and `Skylake-Client-v4` is a MODELLED cpu, which is the right
+    # choice when the host's own CPU is unknown or must be hidden.
+    #
+    # A MICROVM IS THE OPPOSITE CASE: it exists to run on THIS host's KVM, at full speed, and its
+    # configuration is a stripped kernel with virtio and nothing to hide. NetBSD's own MICROVM
+    # documentation uses `-cpu host,+invtsc` in its sample qemu line, and `host` is what removes the
+    # whole class of "this model is not available on this KVM" failure.
+    '-cpu', 'host', '-smp', '4', '-m', '768',
     # the guest agent's own port
     '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off',
     '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
