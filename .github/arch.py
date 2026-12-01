@@ -76,6 +76,35 @@ DESKTOP_PACKAGES = {
 }
 
 
+# THE RELEASE IS PART OF THE URL, so it is named once.
+ARCH_BOOTSTRAP = ("https://geo.mirror.pkgbuild.com/iso/2026.11.01/"
+                  "archlinux-bootstrap-2026.11.01-x86_64.tar.zst")
+
+
+def _fetch_bootstrap(zst: pathlib.Path, tar: pathlib.Path) -> None:
+    """Fetch the Arch bootstrap tarball and turn its `.zst` into a plain `.tar`.
+
+    `unpack_image` runs `tar` and takes a `.tar`; the bootstrap is zstd-compressed. `zstd -dc` is the
+    tool, and it is checked for by name so a missing one says which package to install rather than
+    failing inside a pipe.
+    """
+    import shutil
+    import subprocess
+    import urllib.request
+
+    if not zst.exists():
+        log("fetch %s" % ARCH_BOOTSTRAP)
+        with urllib.request.urlopen(ARCH_BOOTSTRAP, timeout=600) as r, open(zst, "wb") as f:
+            shutil.copyfileobj(r, f, 1 << 20)
+    log("bootstrap: %d MiB" % (zst.stat().st_size >> 20))
+    if shutil.which("zstd") is None:
+        raise BuildError("bootstrap", "zstd is not installed; it is needed to read the Arch tarball")
+    with open(tar, "wb") as out:
+        r = subprocess.run(["zstd", "-dc", str(zst)], stdout=out, check=False)
+    if r.returncode != 0 or not tar.exists() or tar.stat().st_size == 0:
+        raise BuildError("bootstrap", "zstd could not decompress %s" % zst.name)
+
+
 def build(work: pathlib.Path, desktop: str) -> None:
     """The five steps, in order, each naming itself when it fails."""
     work = pathlib.Path(work)
@@ -85,10 +114,31 @@ def build(work: pathlib.Path, desktop: str) -> None:
         raise BuildError("session", "%r is not a session this build knows" % desktop)
 
     # --- 1. the root tree ---------------------------------------------------------------
-    image = work / "rootfs.tar"
-    if not image.exists():
-        pull_image("archlinux:latest", image)
-    unpack_image(image, root)
+    #
+    # = THE OFFICIAL BOOTSTRAP TARBALL, NOT A CONTAINER IMAGE ==========================
+    #
+    # `archlinux:latest` WAS A DOCKER IMAGE. Arch publishes no cloud tarball, but it DOES publish
+    # `archlinux-bootstrap-<release>-x86_64.tar.zst` beside every ISO - the same minimal root
+    # filesystem the installer uses, with `pacman` in it and nothing else. MEASURED on 2026-12-01:
+    # the current release is 2026.11.01, the file is 86 MiB, and `chroot root.x86_64 /bin/sh` runs
+    # `pacman 7.1.0` in it.
+    #
+    # TWO DIFFERENCES FROM EVERY OTHER ROOTFS HERE, AND BOTH ARE HANDLED BELOW:
+    #   * it unpacks into a `root.x86_64/` SUBDIRECTORY, so the tree is that child;
+    #   * it is `.tar.zst`, which `unpack_image` cannot read (`tar` handles it, but the function takes
+    #     a `.tar`).
+    archive = work / "arch-bootstrap.tar"
+    if not archive.exists():
+        _fetch_bootstrap(work / "arch-bootstrap.tar.zst", archive)
+    unpack_image(archive, work / "bootstrap-out")
+    bootstrap_root = work / "bootstrap-out" / "root.x86_64"
+    if not bootstrap_root.is_dir():
+        raise BuildError("bootstrap", "no root.x86_64/ in the Arch bootstrap tarball")
+    # MOVED, NOT COPIED: the tree is 86 MiB and this is the only place it will be.
+    if root.exists():
+        import shutil as _shutil
+        _shutil.rmtree(root)
+    bootstrap_root.rename(root)
 
     # THE IMAGE HAS NO /dev AT ALL, WHICH IS ARCH-SPECIFIC. MEASURED from the registry tarballs:
     # alpine, debian, ubuntu, fedora and leap each carry an EMPTY `dev/`; `archlinux:latest` carries

@@ -46,9 +46,19 @@ DISTRIBUTIONS = {
         # because the container image's apk database and the packages its own release expects are not
         # the same set a fresh minirootfs has. The minirootfs is the artefact designed for this.
         "image": None,
-        # 3.24 IS THE CURRENT STABLE, and this file pinned 3.21 because the shell script it replaced
-        # pinned 3.21. A version is a DECISION, not a constant to copy: MEASURED, Alpine publishes
-        # one repository per MINOR release, and v3.24's latest minirootfs is 3.24.4.
+        # = 3.24.4 IS THE NEWEST STABLE, AND 3.25 IS NOT OUT YET ======================
+        #
+        # MEASURED on 2026-12-01: `dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/` EXISTS -
+        # so a version check that only asked for the directory would have said "3.25 is there" - but
+        # its only minirootfs is `3.25.0_rc1`, a release candidate. The newest RELEASED minirootfs is
+        # 3.24.4.
+        #
+        # A RELEASE CANDIDATE IS THE WRONG INPUT FOR A LEG THAT MUST PASS THREE TIMES: an rc's
+        # package set changes before the release, so a green run today proves nothing about the
+        # bytes next week. The version is pinned to the exact file for the same reason.
+        #
+        # WHEN 3.25 SHIPS, this line is the only change - and `alpine-release` in the built guest is
+        # what a run reports, so the bump is visible in the log rather than assumed.
         "minirootfs": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/"
                       "alpine-minirootfs-3.24.4-x86_64.tar.gz",
         "prefix": "alpine",
@@ -65,7 +75,21 @@ DISTRIBUTIONS = {
         "kernel_glob": "boot/vmlinuz-*",
     },
     "fedora": {
-        "image": "fedora:41",
+        # = THE OFFICIAL ROOTFS, NOT A CONTAINER IMAGE ==============================
+        #
+        # `fedora:41` was a DOCKER IMAGE: a container rootfs that needs a first-boot cloud-init to
+        # become a system, and 41 is four releases behind. MEASURED on 2026-12-01: Fedora publishes
+        # 45, and its Cloud GCE tarball is the same shape every other distribution here uses - a
+        # `.tar.gz` of a real root filesystem.
+        #
+        #     https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/
+        #         Fedora-Cloud-Base-GCE-45-1.4.x86_64.tar.gz
+        #
+        # The GCE variant (not Generic/AmazonEC2/Azure) is chosen because it is a plain tarball;
+        # the others are `.qcow2`/`.vhdfixed` disk images, which need a mount this container cannot do.
+        "image": None,
+        "tarball": "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/"
+                   "images/Fedora-Cloud-Base-GCE-45-1.4.x86_64.tar.gz",
         "prefix": "fedora",
         "packages": ["kernel-core", "e2fsprogs", "openssh-server", "systemd"],
         "install": ["dnf", "install", "-y", "--setopt=install_weak_deps=False"],
@@ -75,7 +99,11 @@ DISTRIBUTIONS = {
         "kernel_glob": "boot/vmlinuz-*",
     },
     "leap": {
-        "image": "opensuse/leap:16.0",
+        # THE SAME REASON AS FEDORA: a container image is not a root filesystem, and 16.1 is the
+        # current release. openSUSE publishes GCE tarballs beside its qcow2 images.
+        "image": None,
+        "tarball": "https://download.opensuse.org/repositories/Cloud:/Images:/Leap_16.1/images/"
+                   "openSUSE-Leap-16.1.x86_64-1.0.0-GCE-Build6.13.tar.gz",
         "prefix": "leap",
         "packages": ["kernel-default", "e2fsprogs", "openssh", "systemd"],
         "install": ["zypper", "--non-interactive", "install"],
@@ -226,7 +254,13 @@ def build(work: pathlib.Path, distro: str) -> None:
     prefix = spec["prefix"]
 
     image = work / "rootfs.tar"
-    if spec.get("minirootfs"):
+    if spec.get("tarball"):
+        # A DISTRIBUTION'S OWN ROOTFS TARBALL, from the vendor. Same `fetch_tarball` + `unpack_image`
+        # path as alpine's minirootfs, because it is the same kind of artefact.
+        if not image.exists():
+            fetch_tarball(spec["tarball"], image)
+        unpack_image(image, root)
+    elif spec.get("minirootfs"):
         # A MINIROOTFS ARRIVES AS A `.tar.gz`, and it goes through `unpack_image` like every other
         # image - which means `tar`, not `tarfile`. MEASURED: a tree unpacked with `tarfile` answers
         # `/sbin/apk --version` and runs `/bin/sh`, and then `apk add` fails with

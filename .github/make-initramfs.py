@@ -232,13 +232,30 @@ def main():
     wanted = []
     skipped = []
     for name in args.module:
-        src = index.get(name)
+        # THE MODULE FILE MAY SPELL THE NAME WITH AN UNDERSCORE OR A HYPHEN. The kernel's driver names
+        # use `_` in code (`virtio_blk`) and the FILE is named after the module, which is the same -
+        # but a distro that builds `virtio-blk` as an alias, or renames one, would make a name-based
+        # lookup miss a module that IS on disk. Both spellings are tried, with the exact one first.
+        src = index.get(name) or index.get(name.replace("_", "-")) or index.get(name.replace("-", "_"))
         if not src:
             skipped.append(name)
             continue
         wanted.append((name, src))
     if skipped:
-        print("  built into the kernel (no .ko to copy): %s" % " ".join(skipped))
+        # = A SKIP MUST SHOW WHAT WAS SEARCHED, OR IT IS GUESSWORK =====================
+        #
+        # MEASURED (arch-minimal and fedora-minimal, run a5adaf5): both printed "built into the kernel
+        # (no .ko to copy)" for virtio_blk and virtio_pci, and the guest then answered
+        #
+        #     initramfs: /dev/vda never appeared; the virtio modules did not bind
+        #
+        # - so they were NOT built into the kernel, they were not found. Printing the directory that
+        # was searched and a few of the module names it DOES hold turns the next run into an answer
+        # instead of another guess.
+        print("  not found under %s: %s" % (args.modules_dir, " ".join(skipped)))
+        found = sorted(index)[:8]
+        print("  the directory holds %d module(s), e.g. %s"
+              % (len(index), " ".join(found) if found else "(none - is the path right?)"))
     if not wanted:
         print("  every named module is built in; the archive needs only busybox and the init script")
 

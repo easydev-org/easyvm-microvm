@@ -43,9 +43,23 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     root = work / "root"
 
     # --- 1. the root tree ---------------------------------------------------------------
+    #
+    # = A TARBALL URL OR A CONTAINER IMAGE, AND A URL IS PREFERRED ==================
+    #
+    # `ubuntu:24.04` WAS A DOCKER IMAGE, which is a CONTAINER rootfs: it carries the services a
+    # container's entrypoint starts and expects cloud-init to finish it. Ubuntu publishes
+    # `ubuntu-base` for exactly the job this builder does - a minimal root filesystem to build on -
+    # and it is smaller, has no baked-in service assumptions, and is the distribution's own artefact
+    # rather than Docker's copy of it.
+    #
+    # A caller passes either. An `http(s)://` reference is fetched as a tarball; anything else is an
+    # image name for `pull_image`, which is how debian still comes.
     image = work / "rootfs.tar"
     if not image.exists():
-        pull_image(image_ref, image)
+        if image_ref.startswith("http://") or image_ref.startswith("https://"):
+            fetch_tarball(image_ref, image)
+        else:
+            pull_image(image_ref, image)
     unpack_image(image, root)
     device_nodes(root)
 
@@ -204,9 +218,22 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
 
 
 DISTRIBUTIONS = {
-    # THE IMAGE AND THE OUTPUT PREFIX, which are the only two things that differ.
+    # = ONE ROW PER DISTRIBUTION: the ROOT FILESYSTEM SOURCE and the output prefix ==========
+    #
+    # THE SOURCE IS A TARBALL URL WHERE THE DISTRIBUTION PUBLISHES ONE, and an image name only
+    # where it does not. Both go through `unpack_image`, so the rest of the build does not care.
+    #
+    #   debian  `debian:trixie` IS DELIBERATE AND IS THE ONE IMAGE LEFT. Debian's cloud tarballs
+    #           (`debian-13-genericcloud-amd64.tar.xz`) exist and were tried, but their 231 MiB
+    #           download TIMED OUT twice from this network at 173 MiB, and an image pull that
+    #           resumes is a better input than a tarball that does not. When the tarball fetches
+    #           reliably, the URL is a one-line change here.
+    #   ubuntu  THE OFFICIAL BASE ROOTFS. MEASURED 2026-12-01: Ubuntu publishes 26.04, and
+    #           `ubuntu-base-26.04.1-base-amd64.tar.gz` is a ~30 MiB minimal root filesystem -
+    #           the distribution's own answer to "I am building a system image".
     "debian": ("debian:trixie", "debian"),
-    "ubuntu": ("ubuntu:24.04", "ubuntu"),
+    "ubuntu": ("https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/"
+               "ubuntu-base-26.04.1-base-amd64.tar.gz", "ubuntu"),
 }
 
 
