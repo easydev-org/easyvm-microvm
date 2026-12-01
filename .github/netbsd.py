@@ -115,37 +115,36 @@ def build(work: pathlib.Path) -> None:
 
     # 3. THE DISK. NO INITRAMFS - the kernel mounts the disk directly, which is why this artifact
     #    has two files rather than three.
-    # = NETBSD'S ext2fs TAKES FOUR INCOMPAT FEATURES, AND `mke2fs -t ext4` SETS MORE ===
+    # = THE DISK IS FFS, WHICH IS NETBSD'S OWN FILESYSTEM =============================
     #
-    # MEASURED on the first NetBSD guest booted from these sets:
+    # THE FIRST GUEST BOOTED FROM AN ext4 IMAGE AND NETBSD REFUSED IT:
     #
     #     ext2fs: unsupported incompat features: 0x2000<INCOMPAT_CSUM_SEED>
     #     no file system for ld0 (dev 0x1300)
     #     cannot mount root, error = 79
     #
-    # NetBSD's ext2fs does not list `metadata_csum_seed` in `EXT2F_INCOMPAT_SUPP`, which is exactly
-    # four bits:
+    # AND THAT WAS THE CLUE THAT THE FILESYSTEM WAS THE WRONG ONE. The MICROVM kernel's own boot log
+    # says what it can mount:
     #
-    #     EXT2F_INCOMPAT_SUPP = FTYPE | EXTENTS | FLEX_BG | 64BIT
+    #     Supported file systems: mfs ffs ext2fs procfs kernfs tmpfs puffs ptyfs msdos
     #
-    # so a `mke2fs -t ext4` image - valid everywhere on Linux - is refused WHOLE over one optional
-    # checksum seed. The feature set is named instead, and `^` before a name DISABLES a default.
+    # `ffs` is FIRST and it is NetBSD's native filesystem. `ext2fs` is there as a compatibility
+    # driver, and a compatibility driver accepts only a subset: its `EXT2F_INCOMPAT_SUPP` is exactly
+    # four bits (FTYPE | EXTENTS | FLEX_BG | 64BIT), so `mke2fs -t ext4` - which sets metadata
+    # checksums by default - is refused WHOLE over one optional seed.
     #
-    # = `mke2fs` IS CALLED DIRECTLY, NOT THROUGH `mke2fs_image` ======================
+    # BUILDING A LOWER-FEATURE ext4 WOULD HAVE WORKED AND WOULD HAVE BEEN THE WRONG ANSWER: it means
+    # tuning a foreign filesystem until a compatibility driver stops complaining, and every future
+    # `mke2fs` default is a chance to break it again.
     #
-    # `easyvm.rootfs.mke2fs_image` gained a `features` parameter for this, and THE PUBLISHED CLIENT
-    # IMAGE DOES NOT HAVE IT YET - MEASURED on run 46711900910:
-    #
-    #     TypeError: mke2fs_image() got an unexpected keyword argument 'features'
-    #
-    # The image is rebuilt on its own schedule, and a builder that needs a newer client is a builder
-    # that cannot run until it is. The command is one line, so it is written here; the library
-    # parameter stays for the next image and for any caller that has it.
+    # `makefs -t ffs` IS NETBSD'S OWN TOOL, ported to Debian as the `makefs` package, and it writes a
+    # NATIVE FFS image from a directory with NO MOUNT - the same property `mke2fs -d` has.
     raw = work / "rootfs.raw"
-    run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(root), "-b", "4096",
-         "-O", "extent,flex_bg,64bit,filetype,^metadata_csum,^metadata_csum_seed,"
-               "^has_journal,^huge_file,^dir_nlink,^extra_isize",
-         str(raw), "32768M"], step="mke2fs (ext2fs-compatible features)")
+    if shutil.which("makefs") is None:
+        raise BuildError("makefs", "makefs is not installed; it is Debian's package for NetBSD's "
+                                   "filesystem builder and it is what writes a native FFS image")
+    run(["makefs", "-t", "ffs", "-s", "32768m", "-o", "version=2",
+         str(raw), str(root)], step="makefs (native FFS)")
     to_qcow2(raw, work / (PREFIX + ".qcow2"))
     raw.unlink(missing_ok=True)
 
