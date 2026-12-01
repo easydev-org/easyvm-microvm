@@ -31,8 +31,6 @@ BUILDERS = {
     "alpine": ".github/alpine-rootfs.sh",
     "arch": ".github/arch-rootfs.sh",
     "debian": ".github/debian-rootfs.sh",
-    "fedora": ".github/fedora-rootfs.sh",
-    "leap": ".github/leap-rootfs.sh",
     "netbsd": ".github/netbsd-rootfs.sh",
     "nixos": None,          # built by a nix flake in its own workflow, not a shell script here
     "ubuntu": ".github/ubuntu-rootfs.sh",

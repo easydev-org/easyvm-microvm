@@ -55,8 +55,6 @@ MINIMAL_FILES = {
     "alpine": ["alpine-vmlinuz", "alpine-initramfs", "alpine.qcow2"],
     "arch": ["arch-vmlinuz", "arch-initramfs", "arch.qcow2"],
     "debian": ["debian-vmlinuz", "debian-initramfs", "debian.qcow2"],
-    "fedora": ["fedora-vmlinuz", "fedora-initramfs", "fedora.qcow2"],
-    "leap": ["leap-vmlinuz", "leap-initramfs", "leap.qcow2"],
     "netbsd": ["netbsd-MICROVM", "netbsd.qcow2"],
     "ubuntu": ["ubuntu-vmlinuz", "ubuntu-initramfs", "ubuntu.qcow2"],
 }
@@ -66,7 +64,7 @@ MINIMAL_FILES = {
 #
 #   .github/arch.py       arch, and the session comes from DESKTOP
 #   .github/debuntu.py    debian and ubuntu, DISTRO=debian|ubuntu
-#   .github/pkgdistro.py  alpine, fedora, leap, DISTRO=alpine|fedora|leap
+#   .github/pkgdistro.py  alpine, DISTRO=alpine
 #   .github/netbsd.py     netbsd, which is release sets rather than a container image
 #
 # THERE IS NO `.sh` LEFT. The three measured shell bugs - a `printf '%s\n'` that became a newline, a
@@ -76,8 +74,6 @@ BUILDERS = {
     "alpine": (".github/pkgdistro.py", "DISTRO", "alpine"),
     "arch": (".github/arch.py", "DESKTOP", "0"),
     "debian": (".github/debuntu.py", "DISTRO", "debian"),
-    "fedora": (".github/pkgdistro.py", "DISTRO", "fedora"),
-    "leap": (".github/pkgdistro.py", "DISTRO", "leap"),
     "netbsd": (".github/netbsd.py", None, None),
     "ubuntu": (".github/debuntu.py", "DISTRO", "ubuntu"),
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""alpine, fedora and leap root filesystems, in Python — one builder, three package managers.
+"""alpine's root filesystem, in Python — the one distribution this builder still owns.
 
 = THE THREE ARE ONE SHAPE ============================================================
 
@@ -72,56 +72,6 @@ DISTRIBUTIONS = {
         "initramfs": ["/sbin/mkinitfs", "-o", "/boot/initramfs-ext4"],
         "initramfs_features": "ext4 virtio_blk virtio_pci ata_piix sd_mod",
         "initramfs_file": "/boot/initramfs-ext4",
-        "kernel_glob": "boot/vmlinuz-*",
-    },
-    "fedora": {
-        # = THE IMAGE IS THE ONLY ROOTFS FEDORA PUBLISHES, AND THE VERSION IS NOW CURRENT =====
-        #
-        # A TARBALL WAS TRIED AND MEASURED, and it does not work: Fedora's Cloud images are all
-        # `Fedora-Cloud-Base-*.tar.gz` NAMES OVER A DISK.
-        #
-        #     $ tar tzf Fedora-Cloud-Base-GCE-45-1.4.x86_64.tar.gz
-        #     disk.raw
-        #     $ file disk.raw
-        #     DOS/MBR boot sector, extended partition table (last)     - 10 GiB
-        #
-        # A root filesystem is a tree of `bin/ usr/ etc/`; this is a partition table, and reading it
-        # needs a MOUNT, which this container cannot do (no CAP_SYS_ADMIN). The other Cloud variants
-        # are `.qcow2` and `.raw.xz`, which have the same problem.
-        #
-        # SO THE CONTAINER IMAGE STAYS, AND ONLY ITS VERSION CHANGES: 41 was four releases behind.
-        # It is a rootfs tree, `dnf` is in it, and `chroot` works - which is exactly what this builder
-        # needs, and Fedora does not publish anything with those properties that is newer.
-        "image": "fedora:45",
-        "prefix": "fedora",
-        "packages": ["kernel-core", "e2fsprogs", "openssh-server", "systemd"],
-        "install": ["dnf", "install", "-y", "--setopt=install_weak_deps=False"],
-        # make-initramfs.py writes it from the modules on disk; dracut wants a running system.
-        "initramfs": None,
-        "initramfs_file": None,
-        "kernel_glob": "boot/vmlinuz-*",
-    },
-    "leap": {
-        # THE SAME MEASUREMENT AS FEDORA: openSUSE's `-GCE-` tarball is a disk image inside a tar,
-        # not a root filesystem, so the container image is the only usable input. 16.0 -> 16.1 is the
-        # version bump; the shape does not change.
-        "image": "opensuse/leap:16.1",
-        "prefix": "leap",
-        "packages": ["kernel-default", "e2fsprogs", "openssh", "systemd"],
-        # = AN INTERACTIVE CONFLICT IS NOT AN ERROR IN THE INPUT; IT IS A DECISION =======
-        #
-        # MEASURED on run 46681561553 (leap-minimal): zypper found a dependency conflict between
-        # `openssh` and `pattern-base-fips` in the 16.1 image and asked
-        #
-        #     Choose from above solutions by number or cancel [1/2/3/4/c/d/?] (c):
-        #
-        # and cancelled, because `--non-interactive` refuses to choose. `--force-resolution` is the
-        # switch that says "pick the solution that keeps the packages I asked for", which for a
-        # build image is always the right one - the fips pattern is not something a microvm guest
-        # needs, and dropping it is cheaper than dropping `openssh`.
-        "install": ["zypper", "--non-interactive", "--force-resolution", "install"],
-        "initramfs": None,
-        "initramfs_file": None,
         "kernel_glob": "boot/vmlinuz-*",
     },
 }
@@ -337,9 +287,6 @@ def build(work: pathlib.Path, distro: str) -> None:
         # `/etc/resolv.conf` as a SYMLINK to a systemd stub that does not exist in a tree dumped out
         # of an image, so apk answers `temporary failure in name resolution` and installs nothing.
         # A REAL FILE is written - the guest gets its own at boot.
-    elif distro == "leap":
-        chroot(root, ["zypper", "--non-interactive", "--gpg-auto-import-keys", "refresh"],
-               step="zypper refresh")
 
     install = chroot(root, spec["install"] + spec["packages"],
                      step="%s install" % spec["install"][0], capture=True)
