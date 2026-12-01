@@ -297,11 +297,30 @@ def build(work: pathlib.Path, distro: str) -> None:
     install = chroot(root, spec["install"] + spec["packages"],
                      step="%s install" % spec["install"][0], capture=True)
 
-    kernels = sorted(root.glob(spec["kernel_glob"]))
+    # = A KERNEL'S FILE IS IN ONE OF TWO PLACES DEPENDING ON THE PACKAGE ================
+    #
+    # MEASURED on run 46671641059 (fedora-minimal): dnf installed 37 packages SUCCESSFULLY and the
+    # build then answered
+    #
+    #     dnf install: no kernel under boot/vmlinuz-*
+    #
+    # because Fedora's `kernel-core` puts the image at `/usr/lib/modules/<ver>/vmlinuz`, not in
+    # `/boot`. Debian and alpine put it in `/boot`. A builder that names ONE path is wrong for the
+    # other family, and this is the second time this file has had to learn that (leap's `/lib/modules`
+    # note is the first).
+    #
+    # SO THE SEARCH IS BY SHAPE, not by one literal: `/boot/vmlinuz-*`, then `usr/lib/modules/*/vmlinuz`,
+    # then `boot/vmlinuz-*`. The first list that is non-empty wins.
+    kernels = []
+    for pattern in (spec["kernel_glob"], "usr/lib/modules/*/vmlinuz", "lib/modules/*/vmlinuz"):
+        kernels = sorted(root.glob(pattern))
+        if kernels:
+            break
     if not kernels:
         log("package manager output:\n%s" % (install.stdout or install.stderr or "")[-2500:])
         raise BuildError("%s install" % spec["install"][0],
-                         "no kernel under %s" % spec["kernel_glob"])
+                         "no kernel under %s, usr/lib/modules/*/vmlinuz or lib/modules/*/vmlinuz"
+                         % spec["kernel_glob"])
 
     # = THE KERNEL VERSION IS FOUND ONCE, BEFORE EITHER INITRAMFS BRANCH ================
     #
