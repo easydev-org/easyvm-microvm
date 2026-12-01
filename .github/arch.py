@@ -140,6 +140,28 @@ def build(work: pathlib.Path, desktop: str) -> None:
         _shutil.rmtree(root)
     bootstrap_root.rename(root)
 
+    # = THE BOOTSTRAP'S MIRRORLIST IS A FILE OF COMMENTS ==============================
+    #
+    # MEASURED on run 46679873120 (arch-minimal): after switching to the official bootstrap tarball,
+    #
+    #     chroot .../root pacman -Sy --noconfirm --quiet
+    #     error: failed to synchronize all databases (no servers configured for repository)
+    #
+    # `etc/pacman.d/mirrorlist` in the bootstrap is the DISTRIBUTION'S TEMPLATE - every line begins
+    # with `#Server =` - and `pacman.conf` includes it. So the bootstrap has a package manager and no
+    # repository, which is not a broken file: it is a file meant for the installer to fill in.
+    #
+    # ONE MIRROR IS ENOUGH AND `geo.mirror.pkgbuild.com` IS THE ONE THIS REPOSITORY ALREADY USES for
+    # the bootstrap itself, so it is known reachable from CI. `$repo`/`$arch` are pacman's own
+    # substitutions and must be left as written.
+    mirrorlist = root / "etc/pacman.d/mirrorlist"
+    if mirrorlist.parent.is_dir():
+        mirrorlist.write_text(
+            "## written by arch.py: the bootstrap ships only comments\n"
+            "Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n"
+            "Server = https://fastly.mirror.pkgbuild.com/$repo/os/$arch\n")
+        log("pacman mirrorlist written (%d bytes)" % mirrorlist.stat().st_size)
+
     # THE IMAGE HAS NO /dev AT ALL, WHICH IS ARCH-SPECIFIC. MEASURED from the registry tarballs:
     # alpine, debian, ubuntu, fedora and leap each carry an EMPTY `dev/`; `archlinux:latest` carries
     # none. A minimal guest tolerates it; a desktop stalls three minutes on

@@ -75,21 +75,24 @@ DISTRIBUTIONS = {
         "kernel_glob": "boot/vmlinuz-*",
     },
     "fedora": {
-        # = THE OFFICIAL ROOTFS, NOT A CONTAINER IMAGE ==============================
+        # = THE IMAGE IS THE ONLY ROOTFS FEDORA PUBLISHES, AND THE VERSION IS NOW CURRENT =====
         #
-        # `fedora:41` was a DOCKER IMAGE: a container rootfs that needs a first-boot cloud-init to
-        # become a system, and 41 is four releases behind. MEASURED on 2026-12-01: Fedora publishes
-        # 45, and its Cloud GCE tarball is the same shape every other distribution here uses - a
-        # `.tar.gz` of a real root filesystem.
+        # A TARBALL WAS TRIED AND MEASURED, and it does not work: Fedora's Cloud images are all
+        # `Fedora-Cloud-Base-*.tar.gz` NAMES OVER A DISK.
         #
-        #     https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/
-        #         Fedora-Cloud-Base-GCE-45-1.4.x86_64.tar.gz
+        #     $ tar tzf Fedora-Cloud-Base-GCE-45-1.4.x86_64.tar.gz
+        #     disk.raw
+        #     $ file disk.raw
+        #     DOS/MBR boot sector, extended partition table (last)     - 10 GiB
         #
-        # The GCE variant (not Generic/AmazonEC2/Azure) is chosen because it is a plain tarball;
-        # the others are `.qcow2`/`.vhdfixed` disk images, which need a mount this container cannot do.
-        "image": None,
-        "tarball": "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/"
-                   "images/Fedora-Cloud-Base-GCE-45-1.4.x86_64.tar.gz",
+        # A root filesystem is a tree of `bin/ usr/ etc/`; this is a partition table, and reading it
+        # needs a MOUNT, which this container cannot do (no CAP_SYS_ADMIN). The other Cloud variants
+        # are `.qcow2` and `.raw.xz`, which have the same problem.
+        #
+        # SO THE CONTAINER IMAGE STAYS, AND ONLY ITS VERSION CHANGES: 41 was four releases behind.
+        # It is a rootfs tree, `dnf` is in it, and `chroot` works - which is exactly what this builder
+        # needs, and Fedora does not publish anything with those properties that is newer.
+        "image": "fedora:45",
         "prefix": "fedora",
         "packages": ["kernel-core", "e2fsprogs", "openssh-server", "systemd"],
         "install": ["dnf", "install", "-y", "--setopt=install_weak_deps=False"],
@@ -99,11 +102,10 @@ DISTRIBUTIONS = {
         "kernel_glob": "boot/vmlinuz-*",
     },
     "leap": {
-        # THE SAME REASON AS FEDORA: a container image is not a root filesystem, and 16.1 is the
-        # current release. openSUSE publishes GCE tarballs beside its qcow2 images.
-        "image": None,
-        "tarball": "https://download.opensuse.org/repositories/Cloud:/Images:/Leap_16.1/images/"
-                   "openSUSE-Leap-16.1.x86_64-1.0.0-GCE-Build6.13.tar.gz",
+        # THE SAME MEASUREMENT AS FEDORA: openSUSE's `-GCE-` tarball is a disk image inside a tar,
+        # not a root filesystem, so the container image is the only usable input. 16.0 -> 16.1 is the
+        # version bump; the shape does not change.
+        "image": "opensuse/leap:16.1",
         "prefix": "leap",
         "packages": ["kernel-default", "e2fsprogs", "openssh", "systemd"],
         "install": ["zypper", "--non-interactive", "install"],
