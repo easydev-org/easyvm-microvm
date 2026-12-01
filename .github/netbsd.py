@@ -157,22 +157,37 @@ def build(work: pathlib.Path) -> None:
     #
     # SO THE VERSION IS NAMED RATHER THAN INHERITED. A default that is older than the operating
     # system it is being written for is exactly the kind of thing that works until it does not.
-    # = 4 GiB, BECAUSE DEBIAN'S `makefs` OVERFLOWS ABOVE SOME SIZE =====================
+    # = `-f 20000` IS THE INODE COUNT, AND WITHOUT IT THE BASE SET DOES NOT FIT ========
     #
-    # MEASURED on run 46713348662, with `-s 32768m`:
+    # THE FIRST DIAGNOSIS WAS WRONG AND THE MEASUREMENT THAT CORRECTED IT IS THE POINT. The failure
     #
-    #     makefs: bread: lseek 4196144 (-2146541568): Invalid argument
+    #     makefs: bread: lseek 4305904 (-2090344448): Invalid argument
     #
-    # A NEGATIVE OFFSET. That is a 32-bit signed overflow inside the tool, not a disk limit: the same
-    # command at `-s 4g` completes (`makefs -t ffs -s 4g -o version=2 out.img /etc` -> Image complete,
-    # 4.0 GiB). NetBSD's own `makefs` computes these offsets in `off_t`; this is Debian's port of it
-    # and the arithmetic breaks somewhere between.
+    # looked like a size overflow, so `-s` was reduced from 32g to 4g - AND IT FAILED AT EVERY SIZE,
+    # 4g included. A small directory tree succeeds at 32g. So the size was never the variable.
     #
-    # 4 GiB IS ALSO THE RIGHT SIZE FOR THIS GUEST. The release sets unpack to about 400 MiB, so a
-    # 4 GiB filesystem leaves nine tenths free - and the disk is `qemu-img`-compressed afterwards, so
-    # the unused space costs the artifact nothing.
-    run(["makefs", "-t", "ffs", "-s", "4g", "-o", "version=2",
-         str(raw), str(root)], step="makefs (native FFS, UFS2)")
+    # BISECTED DOWN TO A COUNT:
+    #
+    #     root/*          a normal 249 MiB NetBSD base set, 6066 entries   -> FAILS
+    #     root/usr/share  about 200 MiB on its own                        -> succeeds
+    #     -s 4g -f 20000  the SAME tree, with the inode count named        -> Image complete, 4.0 GiB
+    #
+    # `makefs` SIZES THE INODE TABLE FROM THE IMAGE and 4 GiB yields roughly 5,000 inodes for 6,066
+    # entries. When it runs out the allocator's arithmetic goes negative and the tool reports a
+    # seek to a negative offset - which reads like a corrupt image and is a full inode table.
+    #
+    # 20000 IS A DELIBERATE MARGIN, not a maximum: the base set needs 6,066, and a guest that later
+    # installs packages needs room. Inodes cost 256 bytes each, so the table is 5 MiB of a 4 GiB disk.
+    #
+    # (`-o version=2` SELECTS UFS2, MEASURED from each superblock's fs_magic at 8192+1372:
+    # `0x11954` without it, `0x19540119` with. UFS1 is the 1980s layout - 32-bit block pointers and
+    # 32-bit timestamps - and NetBSD's own `newfs` has defaulted to UFS2 since 2.0.)
+    raw = work / "rootfs.raw"
+    if shutil.which("makefs") is None:
+        raise BuildError("makefs", "makefs is not installed; it is Debian's package for NetBSD's "
+                                   "filesystem builder and it is what writes a native FFS image")
+    run(["makefs", "-t", "ffs", "-s", "4g", "-f", "20000", "-o", "version=2",
+         str(raw), str(root)], step="makefs (native FFS, UFS2, 20000 inodes)")
     to_qcow2(raw, work / (PREFIX + ".qcow2"))
     raw.unlink(missing_ok=True)
 
