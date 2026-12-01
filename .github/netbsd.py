@@ -30,8 +30,8 @@ import sys
 import tarfile
 import urllib.request
 
-from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image, need_files,
-                           to_qcow2)
+from easyvm.rootfs import (BuildError, chroot, device_nodes, log, need_files,
+                           run, to_qcow2)
 
 from guestcfg import configure_guest
 
