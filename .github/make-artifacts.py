@@ -52,7 +52,12 @@ import sys
 # `ls -l "$OUT/arch-vmlinuz" "$OUT/arch-initramfs" "$OUT/arch.qcow2"`, and that is the truth.
 
 MINIMAL_FILES = {
-    "alpine": ["alpine-vmlinuz", "alpine-initramfs", "alpine.qcow2"],
+    # = ALPINE'S KERNEL IS SHARED, NOT BUILT HERE ======================================
+    #
+    # `microvm-bzImage` is built ONCE by `.github/kernel.py` (Linux 7.3.7 + Firecracker's microvm
+    # config, `=m: 0`) and pulled by every distribution. Alpine contributes only its root filesystem,
+    # so this list has NO vmlinuz and NO initramfs - the kernel mounts the disk directly.
+    "alpine": ["microvm-bzImage", "alpine.qcow2"],
     "arch": ["arch-vmlinuz", "arch-initramfs", "arch.qcow2"],
     "netbsd": ["netbsd-MICROVM", "netbsd.qcow2"],
     "ubuntu": ["ubuntu-vmlinuz", "ubuntu-initramfs", "ubuntu.qcow2"],
@@ -289,7 +294,14 @@ jobs:
 
 
 def tag_for(artifact: str, filename: str) -> str:
-    """`rootfs-arch-gnome-vmlinuz`, and a disk is `-disk` rather than `-qcow2`."""
+    """`rootfs-arch-gnome-vmlinuz`, and a disk is `-disk` rather than `-qcow2`.
+
+    THE SHARED KERNEL IS THE ONE FILE WHOSE TAG IS ITS OWN NAME. Every other file is produced by the
+    artifact's own build and is prefixed with it (`rootfs-alpine-minimal-...`); `microvm-bzImage` is
+    built once for all of them, so prefixing it would make twenty-five copies of one kernel.
+    """
+    if filename == "microvm-bzImage":
+        return "microvm-bzImage"
     if filename.endswith(".qcow2"):
         return "rootfs-%s-disk" % artifact
     return "rootfs-%s-%s" % (artifact, filename.split("-", 1)[-1])

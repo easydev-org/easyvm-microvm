@@ -62,17 +62,27 @@ DISTRIBUTIONS = {
         "minirootfs": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/"
                       "alpine-minirootfs-3.24.4-x86_64.tar.gz",
         "prefix": "alpine",
-        "packages": ["alpine-base", "linux-virt", "mkinitfs", "e2fsprogs", "openssh"],
+        # = NO `linux-virt`, AND NO INITRAMFS, BECAUSE THE KERNEL IS OURS =================
+        #
+        # THE KERNEL PACKAGE USED TO BE HERE. `linux-virt` is 13 MiB and carries
+        # `CONFIG_VIRTIO_BLK=m` - a MODULE - so the guest needed an INITRAMFS (built by `mkinitfs`,
+        # with `initramfs_features` naming virtio_blk or the guest never found /dev/vda).
+        #
+        # THE KERNEL IS NOW BUILT BY `.github/kernel.py` FROM Linux 7.3.7 WITH FIRECRACKER'S MICROVM
+        # CONFIG, and MEASURED on that build:
+        #
+        #     CONFIG_VIRTIO_BLK=y   CONFIG_VIRTIO_MMIO=y   =m: 0
+        #
+        # ZERO MODULES AND VIRTIO BUILT IN means NO INITRAMFS AT ALL: the kernel mounts its own root
+        # filesystem. So `mkinitfs`, `initramfs_features` and `initramfs_file` are all gone, and
+        # `kernel_glob` is gone with them - this builder no longer produces a kernel, it produces a
+        # ROOT FILESYSTEM and nothing else.
+        #
+        # `kmod` STAYS IN THE PACKAGES because userspace tools (`modprobe`, `lsmod`) are part of a
+        # normal Alpine system even when the running kernel has no modules.
+        "packages": ["alpine-base", "kmod", "e2fsprogs", "openssh"],
         "install": ["/sbin/apk", "add", "--no-cache"],
-        # THE FEATURES ARE EDITED INTO `/etc/mkinitfs/mkinitfs.conf`, WHICH IS WHAT THE SCRIPT THIS
-        # REPLACES DID. `-F ext4` ADDS a feature to the default list; it does not REMOVE the
-        # default's gaps, and `CONFIG_VIRTIO_BLK=m` means virtio_blk is a MODULE that must be named
-        # or the guest never finds /dev/vda. MEASURED: `-F ext4` alone produced an initramfs whose
-        # only modules were ext4, jbd2, mbcache and three crc32s - no virtio_blk, no virtio_pci.
-        "initramfs": ["/sbin/mkinitfs", "-o", "/boot/initramfs-ext4"],
-        "initramfs_features": "ext4 virtio_blk virtio_pci ata_piix sd_mod",
-        "initramfs_file": "/boot/initramfs-ext4",
-        "kernel_glob": "boot/vmlinuz-*",
+        "kernel_glob": None,
     },
 }
 
@@ -298,54 +308,58 @@ def build(work: pathlib.Path, distro: str) -> None:
     # FILENAME: MEASURED on Alpine 3.24, `boot/vmlinuz-virt` is the FILE and `lib/modules/6.18.65-0-virt`
     # is the VERSION, and `mkinitfs` wants the second - stripping `vmlinuz-` off the first gave
     # `virt`, and mkinitfs answered `/lib/modules/virt does not exist or is not a directory`.
-    kvers = sorted(d.name for d in (root / "lib/modules").iterdir() if d.is_dir()) \
-        if (root / "lib/modules").exists() else []
-    if not kvers:
-        raise BuildError("kernel", "no /lib/modules/* - the kernel package did not install")
-    kver = kvers[0]
-    log("kernel %s" % kver)
+    # = A KERNEL IS OPTIONAL HERE NOW, AND FOR ALPINE IT IS ABSENT =====================
+    #
+    # `kernel_glob: None` MEANS "this builder does not produce a kernel". Alpine's kernel comes from
+    # `.github/kernel.py` - one shared microvm bzImage - so this build makes a ROOT FILESYSTEM and
+    # stops there. The `lib/modules` check below is skipped for the same reason: there is no kernel
+    # package to install modules.
+    #
+    # WHEN THERE IS A KERNEL GLOB, the old path is unchanged: find the version under `/lib/modules`
+    # (NOT from the kernel's filename - MEASURED on Alpine 3.24, `boot/vmlinuz-virt` is the FILE and
+    # `lib/modules/6.18.65-0-virt` is the VERSION), then build an initramfs from it.
+    kver = ""
+    initramfs = None
+    if spec.get("kernel_glob"):
+        kvers = sorted(d.name for d in (root / "lib/modules").iterdir() if d.is_dir()) \
+            if (root / "lib/modules").exists() else []
+        if not kvers:
+            raise BuildError("kernel", "no /lib/modules/* - the kernel package did not install")
+        kver = kvers[0]
+        log("kernel %s" % kver)
 
-    if spec["initramfs"]:
-
-        if spec.get("initramfs_features"):
-            conf = root / "etc/mkinitfs/mkinitfs.conf"
-            if conf.exists():
-                text = conf.read_text()
-                import re as _re
-                m = _re.search(r'^features="([^"]*)"', text, _re.M)
-                if m:
-                    have = m.group(1).split()
-                    want = [f for f in spec["initramfs_features"].split() if f not in have]
-                    if want:
-                        conf.write_text(text.replace(m.group(0),
-                            'features="%s"' % " ".join(have + want)))
-                        log("initramfs features += %s" % " ".join(want))
-
-        chroot(root, spec["initramfs"] + [kver], step=spec["initramfs"][0])
-        initramfs = root / spec["initramfs_file"].lstrip("/")
+        if spec["initramfs"]:
+            if spec.get("initramfs_features"):
+                conf = root / "etc/mkinitfs/mkinitfs.conf"
+                if conf.exists():
+                    text = conf.read_text()
+                    import re as _re
+                    m = _re.search(r'^features="([^"]*)"', text, _re.M)
+                    if m:
+                        have = m.group(1).split()
+                        want = [f for f in spec["initramfs_features"].split() if f not in have]
+                        if want:
+                            conf.write_text(text.replace(m.group(0),
+                                'features="%s"' % " ".join(have + want)))
+                            log("initramfs features += %s" % " ".join(want))
+            chroot(root, spec["initramfs"] + [kver], step=spec["initramfs"][0])
+            initramfs = root / spec["initramfs_file"].lstrip("/")
+        else:
+            initramfs = work / "initramfs.img"
+            busybox = get_busybox(work / "busybox",
+                                  repository=os.environ.get("EASYVM_PACKAGE",
+                                                            "easydev-org/easyvm-microvm"),
+                                  token=os.environ.get("GITHUB_TOKEN", ""))
+            run([sys.executable, str(work / ".github/make-initramfs.py"),
+                 "--busybox", str(busybox), "--kver", kver,
+                 "--modules-dir", str(root / "lib/modules" / kver),
+                 "--out", str(initramfs), "--root", "/dev/vda", "--fstype", "ext4",
+                 "--module", "virtio_pci", "--module", "virtio_blk", "--module", "virtio_net",
+                 "--module", "ext4"], step="make-initramfs")
     else:
-        # THE REPOSITORY'S OWN SCRIPT, which builds a cpio from the modules on disk. It is Python,
-        # so this is a call rather than a shell pipeline.
-        # = THE ARGUMENTS WERE INCOMPLETE AND THIS CALL HAD NEVER RUN ==================
-        #
-        # `make-initramfs.py` REQUIRES five of them - `--out`, `--busybox`, `--kver`,
-        # `--modules-dir`, and the root device - and this call passed two. argparse exits 2 on the
-        # missing ones, so every fedora and leap build would have died here even after the resolver
-        # was fixed. The module list is the microvm set, named rather than discovered, for the reason
-        # the arch builder gives: the root device does not exist until virtio_blk claims it.
-        initramfs = work / "initramfs.img"
-        busybox = get_busybox(work / "busybox",
-                              repository=os.environ.get("EASYVM_PACKAGE",
-                                                        "easydev-org/easyvm-microvm"),
-                              token=os.environ.get("GITHUB_TOKEN", ""))
-        run([sys.executable, str(work / ".github/make-initramfs.py"),
-             "--busybox", str(busybox), "--kver", kver,
-             "--modules-dir", str(root / "lib/modules" / kver),
-             "--out", str(initramfs), "--root", "/dev/vda", "--fstype", "ext4",
-             "--module", "virtio_pci", "--module", "virtio_blk", "--module", "virtio_net",
-             "--module", "ext4"], step="make-initramfs")
+        log("no kernel package: this build produces a root filesystem only")
 
-    if not initramfs.exists() or initramfs.stat().st_size == 0:
+    if initramfs is not None and (not initramfs.exists() or initramfs.stat().st_size == 0):
         raise BuildError("initramfs", "%s is missing or empty" % initramfs)
 
     # = THE GUEST ITSELF, IN TWO HALVES THAT DO NOT OVERLAP ==============================
@@ -377,9 +391,17 @@ def build(work: pathlib.Path, distro: str) -> None:
     to_qcow2(raw, work / (prefix + ".qcow2"))
     raw.unlink(missing_ok=True)
 
-    (work / (prefix + "-vmlinuz")).write_bytes(kernels[0].read_bytes())
-    (work / (prefix + "-initramfs")).write_bytes(initramfs.read_bytes())
-    need_files(work, [prefix + "-vmlinuz", prefix + "-initramfs", prefix + ".qcow2"])
+    # = ONLY THE FILES THIS BUILD ACTUALLY MADE =========================================
+    #
+    # `need_files` is the check that a build produced what its workflow's `assets` map names. For
+    # alpine that is now the DISK ALONE - the kernel and initramfs come from the shared microvm build,
+    # so naming them here would fail a correct build for a file this stage never makes.
+    produced = [prefix + ".qcow2"]
+    if spec.get("kernel_glob"):
+        (work / (prefix + "-vmlinuz")).write_bytes(kernels[0].read_bytes())
+        (work / (prefix + "-initramfs")).write_bytes(initramfs.read_bytes())
+        produced += [prefix + "-vmlinuz", prefix + "-initramfs"]
+    need_files(work, produced)
 
 
 if __name__ == "__main__":

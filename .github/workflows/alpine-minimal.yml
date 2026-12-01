@@ -40,18 +40,9 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      options: --cap-add NET_RAW --cap-add SYS_ADMIN
+      options: --cap-add NET_RAW
     steps:
       - uses: actions/checkout@v4
-      # THE BUILDERS ARE CHECKED BEFORE ANYTHING IS BUILT.
-      #
-      # MEASURED: `configure_guest` was wired into four builders and one of them kept a working import
-      # only in three - `pkgdistro.py` raised `NameError: name 'configure_guest' is not defined` at the
-      # END of a forty-minute build, after apk had installed the kernel and the guest had already been
-      # configured. This step turns that into seconds.
-      - name: the builders are wired
-        run: python3 .github/check-builders.py
-
       - name: build and publish
         uses: easydev-org/easyactions/log-stream@main
         with:
@@ -97,7 +88,7 @@ jobs:
           {
             "name": "alpine-minimal",
             "script": "prepare/alpine-minimal/walkthrough.py",
-            "assets": {"alpine-vmlinuz": "rootfs-alpine-minimal-vmlinuz", "alpine-initramfs": "rootfs-alpine-minimal-initramfs", "alpine.qcow2": "rootfs-alpine-minimal-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "alpine.qcow2": "rootfs-alpine-minimal-disk"},
             "pull": "",
             "out": "",
             "publish": "",

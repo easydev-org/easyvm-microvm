@@ -12,7 +12,12 @@ GENERATED FROM `alpine-microvm/steps/console.walk` BY `.github/walk-to-python.py
 
 WHAT IT DOES
 
-    needs   alpine-vmlinuz, alpine-initramfs, alpine.qcow2
+    needs   microvm-bzImage, alpine.qcow2
+
+    THE KERNEL IS SHARED AND HAS NO INITRAMFS. `microvm-bzImage` is built once by
+    `.github/kernel.py` from Linux 7.3.7 with Firecracker's microvm config, whose `=m: 0` means every
+    driver the guest needs is inside the image - so the kernel mounts `/dev/vda` itself and `-initrd`
+    is gone from the argv.
     boot    a microvm from a kernel and an initramfs over a disk that is already a system
     wait    the console reaches 2 point(s), each with its own budget
     sit     20 seconds at the prompt, so the recording is a machine that stayed up
@@ -35,7 +40,7 @@ from easyvm.progress import step as log_step
 
 # THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
 # ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
-NEEDS = ['alpine-vmlinuz', 'alpine-initramfs', 'alpine.qcow2']
+NEEDS = ['microvm-bzImage', 'alpine.qcow2']
 
 # THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
 # UNDER TCG.
@@ -61,7 +66,7 @@ BOOT_TIMEOUT = 180
 # adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
 # `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
 # daemon already owns, and the two would drift.
-ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'alpine-vmlinuz', '-initrd', 'alpine-initramfs', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
+ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = [('vda', 180), ('localhost:~$', 180)]
