@@ -77,6 +77,49 @@ DISTRIBUTIONS = {
 }
 
 
+INITTAB = """::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r
+# BUSYBOX GETTY'S `-n -l LOGIN` IS AUTOLOGIN, AND `-a` IS NOT.
+#
+# MEASURED on the first CI run of this rootfs: `/sbin/getty: unrecognized option: a` - `-a` is
+# util-linux's agetty, Alpine's getty is busybox. getty printed its usage and exited, respawn
+# restarted it, and the console filled with that block every few seconds. A wait for `login:` was
+# waiting for a prompt that could never exist.
+#
+# THE SESSION BELONGS TO vmuser BECAUSE THE DESKTOP DOES: PipeWire refuses root, so a root console
+# cannot start a Wayland session.
+tty1::respawn:/sbin/getty -L -n -l /sbin/autologin tty1 38400 vt100
+ttyS0::respawn:/sbin/getty -L -n -l /sbin/autologin ttyS0 115200 vt100
+"""
+
+# BUSYBOX SHIPS NO `/sbin/autologin`, so the inittab above names one this build writes. `exec` SO THE
+# SHELL IS THIS PROCESS rather than its child: getty respawns what it started.
+AUTOLOGIN = """#!/bin/sh
+exec /bin/su - vmuser
+"""
+
+# A GUEST WITH NO INTERFACES GETS NO ADDRESS. `alpine-base` brings `networking` and `udhcpc` and
+# configures nothing - a container gets its interface from its runtime, a VM has a bare tap and
+# SOMETHING INSIDE must ask for a lease. MEASURED on the Debian guest: the bridge's ARP table showed
+# `172.30.0.2 FAILED` with dnsmasq running and the tap up, because nothing sent a DHCPREQUEST.
+INTERFACES = """auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+"""
+
+GROWFS = """#!/bin/sh
+# Grow / into the disk once. A disk that was never enlarged makes resize2fs fail, and that is fine.
+[ -f /var/lib/growfs-done ] && exit 0
+resize2fs /dev/vda 2>/dev/null || true
+touch /var/lib/growfs-done
+"""
+
+
 def _alpine_guest_config(root: pathlib.Path) -> None:
     """Everything an alpine guest needs that a package manager does not write.
 

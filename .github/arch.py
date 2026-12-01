@@ -224,6 +224,12 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # already occupied by a mount" would fail to read it. An EMPTY REGULAR FILE answers the same
     # question the same way for a chroot: nothing is mounted inside it, which is true.
     mtab = root / "etc/mtab"
+    # `etc/` MUST EXIST, AND AFTER THE BOOTSTRAP MOVE IT MAY NOT. MEASURED on run 46683754095:
+    # `mtab.write_text` raised FileNotFoundError because `root/etc` did not exist - the bootstrap
+    # tree was renamed into place and its `etc` is a real directory, so the cause is ordering: this
+    # runs before anything makes the directory this build assumes. Creating the parent here costs one
+    # line and removes the assumption.
+    mtab.parent.mkdir(parents=True, exist_ok=True)
     if not mtab.exists():
         mtab.write_text("")
         log("etc/mtab written empty (no /proc in this container to link it to)")
