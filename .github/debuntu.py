@@ -30,7 +30,7 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
-from guestcfg import build_resolver, configure_guest
+from guestcfg import build_resolver, configure_guest, fetch_tarball
 
 # THE MODULES A virtio MICROVM NEEDS IN ITS INITRAMFS. `virtio_gpu` is the one that is missing by
 # default and the one whose absence is silent: a console guest does not care, and a desktop shows a

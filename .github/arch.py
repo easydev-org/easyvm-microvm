@@ -199,6 +199,21 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # exactly this: build environments that run pacman as root with no such user.
     chroot(root, ["pacman", "-Sy", "--noconfirm", "--quiet", "--disable-sandbox"],
            step="pacman sync")
+    # = THE BOOTSTRAP'S OWN PACKAGES ARE OLDER THAN THE REPOSITORY'S ================
+    #
+    # MEASURED on run 46682586164:
+    #
+    #     :: installing openssl (4.1.0-1) breaks dependency 'libcrypto.so=3-64' required by pacman
+    #     error: failed to prepare transaction (could not satisfy dependencies)
+    #
+    # The bootstrap tarball is a snapshot, and its `pacman` links `libcrypto.so.3`; the repository now
+    # ships openssl 4, which `pacman -S` would install in the same transaction that breaks it. Arch's
+    # own answer is a FULL UPGRADE first (`-Syu`, not `-Sy`), which replaces the bootstrap's packages
+    # and the new ones together so the dependency graph is solved as a whole. `-Sy` followed by
+    # `-S <new package>` is the "partial upgrade" Arch explicitly does not support.
+    chroot(root, ["pacman", "-Syu", "--noconfirm", "--quiet", "--disable-sandbox",
+                  "--overwrite", "/etc/localtime"],
+           step="pacman -Syu (full upgrade)")
     install = chroot(root, ["pacman", "-S", "--noconfirm", "--quiet", "--disable-sandbox"]
                      + packages,
                      step="pacman install", capture=True)

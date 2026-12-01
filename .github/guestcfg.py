@@ -595,6 +595,82 @@ def _set_section(text: str, section: str, values: dict[str, str]) -> str:
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+def fetch_tarball(url: str, dest: pathlib.Path, *, attempts: int = 3) -> pathlib.Path:
+    """Download a plain file, resuming nothing and retrying everything.
+
+    A MINIROOTFS IS 3 MiB, so a resume buys nothing; what matters is that a truncated file is never
+    left under the final name, because the next run would unpack three quarters of a root filesystem
+    and fail in a way that names no cause.
+    """
+    import urllib.request
+    dest = pathlib.Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_suffix(dest.suffix + ".part")
+    for attempt in range(1, attempts + 1):
+        try:
+            log("fetch %s" % dest.name)
+            with urllib.request.urlopen(url, timeout=300) as r, open(part, "wb") as f:
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            part.replace(dest)
+            log("%s: %d MiB" % (dest.name, dest.stat().st_size >> 20))
+            return dest
+        except Exception as e:
+            part.unlink(missing_ok=True)
+            if attempt == attempts:
+                raise BuildError("fetch %s" % dest.name, str(e)) from e
+            log("attempt %d/%d failed (%s)" % (attempt, attempts, e))
+    raise BuildError("fetch %s" % dest.name, "unreachable")
+
+
+# THE FILES AN ALPINE GUEST NEEDS THAT `apk add` DOES NOT WRITE, AND EACH ONE IS A MEASURED FAILURE.
+INITTAB = """::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r
+# BUSYBOX GETTY'S `-n -l LOGIN` IS AUTOLOGIN, AND `-a` IS NOT.
+#
+# MEASURED on the first CI run of this rootfs: `/sbin/getty: unrecognized option: a` - `-a` is
+# util-linux's agetty, Alpine's getty is busybox. getty printed its usage and exited, respawn
+# restarted it, and the console filled with that block every few seconds. A wait for `login:` was
+# waiting for a prompt that could never exist.
+#
+# THE SESSION BELONGS TO vmuser BECAUSE THE DESKTOP DOES: PipeWire refuses root, so a root console
+# cannot start a Wayland session.
+tty1::respawn:/sbin/getty -L -n -l /sbin/autologin tty1 38400 vt100
+ttyS0::respawn:/sbin/getty -L -n -l /sbin/autologin ttyS0 115200 vt100
+"""
+
+# BUSYBOX SHIPS NO `/sbin/autologin`, so the inittab above names one this build writes. `exec` SO THE
+# SHELL IS THIS PROCESS rather than its child: getty respawns what it started.
+AUTOLOGIN = """#!/bin/sh
+exec /bin/su - vmuser
+"""
+
+# A GUEST WITH NO INTERFACES GETS NO ADDRESS. `alpine-base` brings `networking` and `udhcpc` and
+# configures nothing - a container gets its interface from its runtime, a VM has a bare tap and
+# SOMETHING INSIDE must ask for a lease. MEASURED on the Debian guest: the bridge's ARP table showed
+# `172.30.0.2 FAILED` with dnsmasq running and the tap up, because nothing sent a DHCPREQUEST.
+INTERFACES = """auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+"""
+
+GROWFS = """#!/bin/sh
+# Grow / into the disk once. A disk that was never enlarged makes resize2fs fail, and that is fine.
+[ -f /var/lib/growfs-done ] && exit 0
+resize2fs /dev/vda 2>/dev/null || true
+touch /var/lib/growfs-done
+"""
+
+
+
 def build_resolver(root: pathlib.Path) -> None:
     """A REAL `/etc/resolv.conf` in the tree, so a chroot's package manager can resolve a mirror.
 
