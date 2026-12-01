@@ -31,6 +31,8 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
+from guestcfg import configure_guest
+
 # ONE ROW PER DISTRIBUTION: the image, the output prefix, the kernel package, the initramfs tool.
 DISTRIBUTIONS = {
     "alpine": {
