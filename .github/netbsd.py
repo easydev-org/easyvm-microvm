@@ -130,11 +130,22 @@ def build(work: pathlib.Path) -> None:
     #
     # so a `mke2fs -t ext4` image - valid everywhere on Linux - is refused WHOLE over one optional
     # checksum seed. The feature set is named instead, and `^` before a name DISABLES a default.
+    #
+    # = `mke2fs` IS CALLED DIRECTLY, NOT THROUGH `mke2fs_image` ======================
+    #
+    # `easyvm.rootfs.mke2fs_image` gained a `features` parameter for this, and THE PUBLISHED CLIENT
+    # IMAGE DOES NOT HAVE IT YET - MEASURED on run 46711900910:
+    #
+    #     TypeError: mke2fs_image() got an unexpected keyword argument 'features'
+    #
+    # The image is rebuilt on its own schedule, and a builder that needs a newer client is a builder
+    # that cannot run until it is. The command is one line, so it is written here; the library
+    # parameter stays for the next image and for any caller that has it.
     raw = work / "rootfs.raw"
-    mke2fs_image(root, raw, size_mb=32768,
-                 features=["extent", "flex_bg", "64bit", "filetype",
-                           "^metadata_csum", "^metadata_csum_seed", "^has_journal",
-                           "^huge_file", "^dir_nlink", "^extra_isize"])
+    run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(root), "-b", "4096",
+         "-O", "extent,flex_bg,64bit,filetype,^metadata_csum,^metadata_csum_seed,"
+               "^has_journal,^huge_file,^dir_nlink,^extra_isize",
+         str(raw), "32768M"], step="mke2fs (ext2fs-compatible features)")
     to_qcow2(raw, work / (PREFIX + ".qcow2"))
     raw.unlink(missing_ok=True)
 
