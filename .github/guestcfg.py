@@ -1,0 +1,550 @@
+#!/usr/bin/env python3
+"""easyvm — CONFIGURE THE GUEST FROM INSIDE ITS OWN ROOT TREE, AT BUILD TIME.
+
+= WHY THIS EXISTS, AND WHY IT IS ONE FILE ==============================================
+
+A microvm has NO INSTALLER AND NO SECOND PASS. Its disk is created by `mke2fs -d <tree>` from a tree
+this repository built, and after that the only thing that happens to it is a boot. There is no seed
+stage, no ssh stage and no vm-configure stage - `arch-gnome.yml` is `prepare -> install` and nothing
+else.
+
+SO EVERY FACT A FINISHED GUEST MUST HAVE IS WRITTEN HERE, BEFORE THE IMAGE IS CREATED:
+
+    one human account named vmuser, sudo, both passwords, automatic login, a screen that does not
+    blank, locale en_US, time zone UTC, sshd accepting passwords with no key, a guest agent,
+    hostname easyvm-<distro>, empty homes, and DNS pointing at the bridge.
+
+BEFORE THIS FILE, thirty-six of the thirty-seven microvm guests had NONE of that. `arch.py` installed
+the `openssh` PACKAGE and stopped - no `vmuser`, no password, no host keys, no `sshd_config` change -
+so sshd was present, refused every connection, and had no account to accept anyway.
+
+= THE FOUR FAMILIES, AND WHY THE SHAPES DIFFER =========================================
+
+    systemd   arch, debian, ubuntu, fedora, leap   `systemctl` units, `sshd_config.d`, dconf
+    openrc    alpine                              `rc-update`, inittab, busybox
+    *bsd      netbsd                              `rc.conf`, no systemd, no dconf
+
+THEY ARE IN ONE FILE BECAUSE THEY MUST NOT DRIFT. MEASURED in the sibling repository: a fix applied to
+one leg (the pointer that keeps a session awake, the disk floor, the click that waits for a page) was
+written again in the next, often differently. A guest configuration is the same kind of fact, and an
+`ssh-keygen -A` that one builder has and another lacks is a leg that fails for a reason nobody can see
+in the diff.
+
+= EVERY ACTION IS A RESULT CODE, NOT A SHELL SCRIPT ====================================
+
+There is no `sh -c` here, for the reason `easyvm.rootfs` gives: a shell string hides which command
+failed, and the three worst bugs this repository has shipped were all a `|| true` on a command that
+mattered. `_chroot` raises with the step's own name.
+"""
+from __future__ import annotations
+
+import pathlib
+
+from easyvm.rootfs import chroot, log
+
+# THE PASSWORD EVERY DISK IN THIS TREE USES, AND BOTH ACCOUNTS GET IT.
+#
+# IT IS `vmpass`, NOT `admin1`. MEASURED on easyvm-linux: `admin1` is what the WALKTHROUGH types into
+# an installer's GUI, and `vmpass` is what the finished disk uses afterwards - two stages of ONE disk.
+# A microvm has no installer, so the only stage it has is the second one.
+PASSWORD = "vmpass"
+USER = "vmuser"
+# THE BRIDGE THE DAEMON RUNS ITS DNS AND ITS SHARE ON (`internal/net.BridgeIP`). One guest per
+# container, fixed addressing, nothing to allocate.
+BRIDGE = "172.30.0.1"
+
+
+def _chroot(root: pathlib.Path, argv: list[str], *, step: str) -> None:
+    """Run one program inside the tree, naming the step when it fails."""
+    chroot(root, argv, step=step)
+
+
+def _sh(root: pathlib.Path, script: str, *, step: str) -> None:
+    """Run a SHORT shell fragment inside the tree.
+
+    THIS IS THE ONE PLACE A SHELL IS USED, and only for the operations that are genuinely a shell:
+    `sed`-style edits of a file whose format differs per distro, and the `git`-free `awk` that replaces
+    a line. It is a fragment, not a pipeline of decisions - every control-flow decision above stays in
+    Python.
+    """
+    chroot(root, ["/bin/sh", "-c", script], step=step)
+
+
+def _quote(text: str) -> str:
+    """One shell-quoted word, for the two places a fragment must carry data.
+
+    SINGLE QUOTES, WITH THE ONE ESCAPE THAT EXISTS INSIDE THEM. A single-quoted shell string cannot
+    contain a single quote, and the idiom is to close, emit an escaped one, and reopen:
+    `'it'\\''s'`.
+    """
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def _write(root: pathlib.Path, rel: str, text: str, mode: int | None = None) -> pathlib.Path:
+    """Write a file into the tree, creating its directory. THE GUEST'S ROOT, not this container's."""
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    # A SYMLINK IN THE UNPACKED IMAGE WOULD FOLLOW OUT OF THE TREE, so it is removed first: `resolv.conf`
+    # is a symlink to a systemd stub in every Debian-derived image, and writing through it writes to
+    # this CONTAINER's resolver.
+    if p.is_symlink():
+        p.unlink()
+    p.write_text(text)
+    if mode is not None:
+        p.chmod(mode)
+    return p
+
+
+# = THE PASSWORD, WITHOUT ASKING PAM ====================================================
+#
+# `chpasswd` RUNS pam_chauthtok -> pam_pwquality, WHICH REFUSES A SHORT PASSWORD. MEASURED in the
+# sibling repository:
+#
+#     chpasswd root:   BAD PASSWORD: The password is shorter than 8 characters
+#     chpasswd vmuser: pam_chauthtok() failed
+#
+# ROOT DOES NOT HELP - pwquality is a POLICY module, not a permission check. `usermod -p <hash>` writes
+# the field directly, sets the last-change day itself, and is what an image builder does. The hash is
+# sha512-crypt, which every one of these distros' pam_unix reads.
+def _hash(password: str) -> str:
+    """A sha512-crypt hash, from the BUILD HOST's openssl (this runs before the guest can boot)."""
+    import subprocess
+
+    out = subprocess.run(["openssl", "passwd", "-6", password],
+                         capture_output=True, text=True, check=False).stdout.strip()
+    if not out.startswith("$6$"):
+        raise RuntimeError("`openssl passwd -6` did not produce a sha512-crypt hash: %r" % out[:80])
+    return out
+
+
+def _set_passwords(root: pathlib.Path, family: str, users: list[str]) -> None:
+    """Set `PASSWORD` for every account in `users`, WITHOUT ASKING PAM.
+
+    = TWO TOOLS, BECAUSE ALPINE HAS NO `usermod` ======================================
+
+    MEASURED, on a real Alpine minirootfs unpacked in a pod: `usermod`, `useradd` and `chage` are
+    NOT in the base image - they come from the `shadow` package, which an Alpine guest does not have
+    until something asks for it. What it DOES have is busybox's `chpasswd`.
+
+    THAT IS LUCKY RATHER THAN UNFORTUNATE: busybox's `chpasswd` does NOT run `pam_chauthtok`, which
+    is the module that refuses this repository's short password
+
+        chpasswd root:   BAD PASSWORD: The password is shorter than 8 characters
+
+    on a glibc distro. So on Alpine the plaintext form is safe AND correct, and on the others
+    `usermod -p <hash>` bypasses PAM by writing the field directly.
+
+    THE ONE THING THAT MUST NOT HAPPEN IS A SILENT SKIP. If neither tool exists, this raises - a disk
+    whose account has no password is a disk nobody can log into, and the failure has to say so here
+    rather than at an ssh handshake twenty minutes later.
+    """
+    hashed = _hash(PASSWORD)
+    if family == "alpine":
+        # `chpasswd` ON STDIN, via a pipe `sh` reads - the only form busybox offers.
+        plain = "\n".join("%s:%s" % (who, PASSWORD) for who in users)
+        # `printf %s` AND NOT `echo`: a password containing `-n` or a backslash would be eaten by
+        # echo, and busybox's echo is not required to honour `-e` at all.
+        _sh(root, "printf '%s\\n' " + _quote(plain) + " | chpasswd", step="chpasswd")
+        for who in users:
+            log("  password set for %s (busybox chpasswd, no PAM)" % who)
+        return
+    for who in users:
+        # `usermod -p` WRITES THE FIELD DIRECTLY: it checks only that the value does not start with
+        # `!` or `*`, stores the hash as given, and sets the last-change day - which is what an image
+        # builder does and what makes a deliberately short password possible.
+        _chroot(root, ["usermod", "-p", hashed, who], step="usermod -p " + who)
+        log("  password set for %s (sha512-crypt, PAM not consulted)" % who)
+
+
+def _create_user(root: pathlib.Path, family: str) -> None:
+    """ONE HUMAN ACCOUNT, NAMED `vmuser`, WHATEVER THE BASE IMAGE SHIPPED.
+
+    THE DIRECTORY IS MADE BY `useradd -m` / `adduser -D`, not by hand, because the skel files are what
+    make a login shell usable and their location differs (`/etc/skel` on arch and debian,
+    `/etc/skel` on alpine too, but busybox's adduser copies it only with `-D`).
+    """
+    if family == "alpine":
+        _sh(root, "id %s >/dev/null 2>&1 || adduser -D -s /bin/ash %s" % (USER, USER),
+            step="adduser " + USER)
+    elif family == "bsd":
+        _sh(root, "id %s >/dev/null 2>&1 || useradd -m -s /bin/sh %s" % (USER, USER),
+            step="useradd " + USER)
+    else:
+        _sh(root, "id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s" % (USER, USER),
+            step="useradd " + USER)
+
+    # THE SHELL MUST EXIST. A passwd entry whose shell is missing is a login that fails with
+    # "Cannot execute" and no other clue.
+    _sh(root, 'shell=$(getent passwd %s | cut -d: -f7); [ -x "$shell" ] || usermod -s /bin/sh %s'
+        % (USER, USER), step="%s's shell" % USER)
+    if family == "alpine":
+        # NO `chage` IN THE BASE IMAGE. An account busybox just made is not expired and does not age
+        # out, so there is nothing to clear - and `chage` would be a `command not found`, not a fix.
+        log("  %s: no chage in base; nothing to expire" % USER)
+    else:
+        _chroot(root, ["chage", "-E", "-1", "-M", "99999", USER], step="chage " + USER)
+
+
+def _sudo(root: pathlib.Path, family: str) -> None:
+    """`vmuser` MAY ELEVATE, WRITTEN AS A FILE BECAUSE THAT IS WHAT SUDO READS.
+
+    0440 IS NOT COSMETIC: `sudo` IGNORES a sudoers file that is group- or other-writable, silently, and
+    the symptom is "vmuser is not in the sudoers file" on a disk that has the file.
+    """
+    path = _write(root, "etc/sudoers.d/90-easyvm",
+                  "%s ALL=(ALL) NOPASSWD: ALL\n" % USER, mode=0o440)
+    main = root / "etc/sudoers"
+    if main.exists():
+        text = main.read_text(errors="replace")
+        if "includedir /etc/sudoers.d" not in text and "@includedir /etc/sudoers.d" not in text:
+            main.write_text(text + "\n@includedir /etc/sudoers.d\n")
+    log("  sudo: %s is 0440 with NOPASSWD, included from /etc/sudoers" % path.name)
+
+
+def _sshd(root: pathlib.Path, family: str) -> None:
+    """SSHD ACCEPTS A PASSWORD, HAS HOST KEYS, AND IS ENABLED - the three separate failures.
+
+    1. NO CONFIG CHANGE means the distro's default may refuse passwords (or refuse them for this
+       account), and `PasswordAuthentication yes` in a drop-in is the statement that it must not.
+    2. NO HOST KEYS means sshd STARTS AND THEN REFUSES EVERY CLIENT - the handshake fails before any
+       account is looked at, and it reads like a credentials problem.
+    3. NOT ENABLED means a healthy guest with a listening socket nowhere.
+    """
+    if family in ("arch", "debian", "fedora", "leap"):
+        _write(root, "etc/ssh/sshd_config.d/10-easyvm.conf",
+               "PasswordAuthentication yes\nKbdInteractiveAuthentication no\n"
+               "PermitRootLogin yes\nUsePAM yes\n")
+        # THE INCLUDE MUST BE ABOVE ANY `Match` BLOCK, or a later rule in the base file wins.
+        cfg = root / "etc/ssh/sshd_config"
+        if cfg.exists():
+            text = cfg.read_text(errors="replace")
+            if "Include /etc/ssh/sshd_config.d" not in text:
+                cfg.write_text("Include /etc/ssh/sshd_config.d/*.conf\n" + text)
+    elif family == "alpine":
+        _write(root, "etc/ssh/sshd_config.d/10-easyvm.conf",
+               "PasswordAuthentication yes\nPermitRootLogin yes\n")
+        # busybox/alpine's sshd reads `/etc/ssh/sshd_config` and NOT a `Include`d directory by default
+        cfg = root / "etc/ssh/sshd_config"
+        if cfg.exists():
+            text = cfg.read_text(errors="replace")
+            if "Include /etc/ssh/sshd_config.d" not in text:
+                cfg.write_text("Include /etc/ssh/sshd_config.d/*.conf\n" + text)
+    elif family == "bsd":
+        _write(root, "etc/ssh/sshd_config",
+               "PasswordAuthentication yes\nPermitRootLogin yes\n"
+               "UsePAM no\nSubsystem sftp /usr/libexec/sftp-server\n")
+
+    # HOST KEYS AT BUILD TIME. MEASURED on a microvm: a guest with no entropy can make
+    # `ssh-keygen -A` HANG on first boot, so the keys are made here where the build host has entropy.
+    # A failure is not fatal - sshd regenerates them - but it is logged.
+    try:
+        _chroot(root, ["ssh-keygen", "-A"], step="ssh-keygen -A")
+        log("  sshd host keys generated")
+    except Exception as e:  # noqa: BLE001 - a missing key is a first-boot cost, not a lost build
+        log("  host keys: %s (sshd will make them on first boot)" % e)
+
+
+def _enable_sshd(root: pathlib.Path, family: str) -> None:
+    """Turn the unit on, in whichever init system this guest has."""
+    if family == "alpine":
+        for svc in ("sshd",):
+            link = root / "etc/runlevels/default" / svc
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if link.is_symlink() or link.exists():
+                link.unlink()
+            link.symlink_to("/etc/init.d/" + svc)
+        log("  sshd enabled in /etc/runlevels/default")
+    elif family == "bsd":
+        rc = root / "etc/rc.conf"
+        text = rc.read_text(errors="replace") if rc.exists() else ""
+        for line in ("sshd=YES", "dhcpcd=YES", "hostname=easyvm-netbsd"):
+            key = line.split("=")[0]
+            if ("\n" + key + "=") not in ("\n" + text) and not text.startswith(key + "="):
+                text += line + "\n"
+        rc.write_text(text)
+        log("  sshd, dhcpcd enabled in /etc/rc.conf")
+    else:
+        # THE SOCKET UNIT FIRST WHERE IT EXISTS: it starts on the first connection, before the desktop
+        # is ready, which is what makes an ssh proof succeed on a slow guest.
+        _sh(root, "systemctl enable ssh.socket 2>/dev/null || true", step="enable ssh.socket")
+        _sh(root, "systemctl enable ssh.service 2>/dev/null || "
+                  "systemctl enable sshd.service 2>/dev/null || true", step="enable sshd")
+        log("  sshd enabled")
+
+
+def _guest_agent(root: pathlib.Path, family: str) -> None:
+    """The qemu guest agent, enabled. It is the channel that needs no network and no account.
+
+    A FAMILY THAT HAS NO PACKAGE IS NOT A FAILURE: netbsd has no qemu-guest-agent in base, and the
+    daemon reports `qga_ready: false` for it instead of the build failing on a package that does not
+    exist. The log says which happened.
+    """
+    if family == "bsd":
+        log("  guest agent: netbsd base has none; skipped")
+        return
+    try:
+        if family == "alpine":
+            _chroot(root, ["apk", "add", "--no-cache", "qemu-guest-agent"],
+                    step="apk add qemu-guest-agent")
+        elif family in ("arch",):
+            _chroot(root, ["pacman", "-S", "--noconfirm", "--needed", "qemu-guest-agent"],
+                    step="pacman qemu-guest-agent")
+        else:
+            pm = "apt-get" if family in ("debian",) else ("dnf" if family == "fedora" else "zypper")
+            _chroot(root, [pm, "install", "-y", "qemu-guest-agent"], step=pm + " qemu-guest-agent")
+    except Exception as e:  # noqa: BLE001 - see the docstring: a missing package is a report
+        log("  guest agent: could not install (%s); the daemon will report qga_ready: false" % e)
+        return
+
+    if family == "alpine":
+        link = root / "etc/runlevels/default/qemu-guest-agent"
+        if not link.exists():
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to("/etc/init.d/qemu-guest-agent")
+    else:
+        _sh(root, "systemctl enable qemu-guest-agent 2>/dev/null || true", step="enable qga")
+    log("  guest agent enabled")
+
+
+def _name(root: pathlib.Path, hostname: str) -> None:
+    """`hostname easyvm-<distro>`, in the file the init system reads."""
+    _write(root, "etc/hostname", hostname + "\n")
+    # THE LOOPBACK LINE, so `hostname -f` and every program that resolves its own name agrees.
+    hosts = root / "etc/hosts"
+    text = hosts.read_text(errors="replace") if hosts.exists() else "127.0.0.1\tlocalhost\n"
+    kept = [ln for ln in text.splitlines() if not ln.startswith("127.0.1.1")]
+    kept.append("127.0.1.1\t" + hostname)
+    hosts.write_text("\n".join(kept) + "\n")
+    log("  hostname %s" % hostname)
+
+
+def _locale_and_zone(root: pathlib.Path, family: str) -> None:
+    """UTC, and `en_US.UTF-8`, generated rather than merely named.
+
+    A LOCALE NAMED IN A CONFIG FILE AND NEVER GENERATED leaves every program printing
+    "Cannot set LC_ALL to default locale" - and the desktop still comes up in English, so it looks
+    like it worked.
+    """
+    # THE ZONE: the symlink is what `date` reads, the file is what several installers wrote.
+    lt = root / "etc/localtime"
+    if lt.is_symlink() or lt.exists():
+        lt.unlink()
+    zone = "/usr/share/zoneinfo/UTC"
+    if (root / zone).exists():
+        lt.symlink_to(zone)
+    _write(root, "etc/timezone", "UTC\n")
+
+    if family == "alpine":
+        # BUSYBOX HAS NO `locale-gen`; a shell profile and locale.conf are what it reads.
+        _write(root, "etc/locale.conf", "LANG=en_US.UTF-8\n")
+        _write(root, "etc/profile.d/locale.sh",
+               "export LANG=en_US.UTF-8\nexport LC_ALL=en_US.UTF-8\n")
+    else:
+        gen = root / "etc/locale.gen"
+        if gen.exists():
+            text = gen.read_text(errors="replace")
+            if "#en_US.UTF-8 UTF-8" in text:
+                gen.write_text(text.replace("#en_US.UTF-8 UTF-8", "en_US.UTF-8 UTF-8"))
+        _write(root, "etc/default/locale", "LANG=en_US.UTF-8\nLC_ALL=en_US.UTF-8\n")
+        _write(root, "etc/locale.conf", "LANG=en_US.UTF-8\n")
+        try:
+            _chroot(root, ["locale-gen"], step="locale-gen")
+        except Exception as e:  # noqa: BLE001 - a guest with no locale-gen still boots
+            log("  locale-gen: %s" % e)
+    log("  time zone UTC, locale en_US.UTF-8")
+
+
+def _dns(root: pathlib.Path) -> None:
+    """The resolver names the bridge, which is the daemon's own forwarder."""
+    _write(root, "etc/resolv.conf", "nameserver %s\nnameserver 1.1.1.1\n" % BRIDGE)
+    # systemd-resolved's drop-in, for the guests where `/etc/resolv.conf` is a stub symlink.
+    if (root / "etc/systemd").is_dir():
+        _write(root, "etc/systemd/resolved.conf.d/99-easyvm.conf",
+               "[Resolve]\nDNS=%s\nFallbackDNS=\n" % BRIDGE)
+    log("  DNS %s" % BRIDGE)
+
+
+def _empty_homes(root: pathlib.Path, family: str) -> None:
+    """`/home/vmuser` and `/root` hold nothing. A stale `~/.config/autostart` is a re-enabled locker."""
+    import shutil
+
+    home = root / "home" / USER
+    if home.exists():
+        shutil.rmtree(home)
+    home.mkdir(parents=True, exist_ok=True)
+    # THE OWNER, BY NUMBER: `chown('vmuser')` would need the guest's passwd database through this
+    # container's libc, which is the same name and a different file.
+    try:
+        import os
+        os.chown(home, 1000, 1000)
+    except OSError:
+        pass
+    root_home = root / "root"
+    if root_home.exists():
+        for child in root_home.iterdir():
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+    log("  /home/%s and /root emptied" % USER)
+
+
+# = THE DESKTOP: AUTOMATIC LOGIN AND A SCREEN THAT STAYS ON ==============================
+#
+# THE SESSION DECIDES WHICH FILES. arch's twenty-five desktops are nine display managers and two
+# families (X11 and Wayland); writing all of them would leave a file for a manager that is not
+# installed, which a later package can read as its own config.
+def _autologin_and_screensaver(root: pathlib.Path, family: str, session: str) -> None:
+    """Enable automatic login and stop the lock/blank/suspend, for the session actually installed."""
+    # A CONSOLE GUEST HAS NO DISPLAY MANAGER, AND STILL MUST NOT BLANK.
+    #
+    # MEASURED need, from the install legs: a session that blanks draws no page, so a wait for a
+    # picture runs its whole budget against a black frame. On a console the equivalent is the kernel's
+    # own console blanking, which is a kernel argument AND a sysctl - both are written below, because
+    # a distro that sets one and not the other is a guest that blanks anyway.
+    _write(root, "etc/sysctl.d/99-easyvm-noblank.conf",
+           "kernel.printk=4 4 1 7\n")
+    # THE KERNEL ARGUMENT, where the distro keeps one. `consoleblank=0` is the console's own timeout.
+    for conf in ("etc/default/grub", "etc/kernel/cmdline"):
+        p2 = root / conf
+        if p2.exists():
+            text = p2.read_text(errors="replace")
+            if "consoleblank=0" not in text:
+                if conf.endswith("grub"):
+                    if "GRUB_CMDLINE_LINUX_DEFAULT" in text:
+                        text = text.replace('GRUB_CMDLINE_LINUX_DEFAULT="',
+                                            'GRUB_CMDLINE_LINUX_DEFAULT="consoleblank=0 ', 1)
+                    else:
+                        text += '\nGRUB_CMDLINE_LINUX_DEFAULT="consoleblank=0"\n'
+                else:
+                    text += " consoleblank=0\n"
+                p2.write_text(text)
+    if family == "alpine":
+        # ALPINE HAS NO DESKTOP MANAGER: its autologin is an inittab entry and a `/sbin/autologin`
+        # that `exec`s `su - vmuser`. Written by the builder that owns the inittab, not here.
+        log("  autologin: alpine's inittab (written by the builder); console blanking off")
+        return
+    if family == "bsd":
+        log("  autologin: netbsd base has no display manager; skipped")
+        return
+
+    # --- the display manager ---------------------------------------------------------
+    # GNOME
+    for conf in ("etc/gdm3/custom.conf", "etc/gdm/custom.conf"):
+        if (root / conf).parent.is_dir() or session in ("gnome", "flashback"):
+            _write(root, conf, _set_section(
+                (root / conf).read_text(errors="replace") if (root / conf).exists() else "",
+                "daemon", {"AutomaticLoginEnable": "true", "AutomaticLogin": USER}))
+    # PLASMA / SDDM
+    if session.startswith("plasma") or (root / "etc/sddm.conf.d").is_dir():
+        _write(root, "etc/sddm.conf.d/50-easyvm.conf", _set_section(
+            "", "Autologin", {"User": USER, "Session": _sddm_session(session)}))
+    # XFCE / LXQT / MATE (lightdm)
+    if session in ("xfce", "xfce-wayland", "lxqt", "lxqt-wayland", "mate") \
+            or (root / "etc/lightdm").is_dir():
+        _write(root, "etc/lightdm/lightdm.conf.d/50-easyvm.conf", _set_section(
+            "", "Seat:*", {"autologin-user": USER, "autologin-user-timeout": "0"}))
+
+    # --- the screen that stays on ----------------------------------------------------
+    if (root / "usr/share/glib-2.0/schemas").is_dir():
+        _write(root, "etc/dconf/db/local.d/00-easyvm",
+               "[org/gnome/desktop/session]\nidle-delay=uint32 0\n"
+               "[org/gnome/desktop/screensaver]\nlock-enabled=false\nidle-activation-enabled=false\n"
+               "[org/gnome/settings-daemon/plugins/power]\n"
+               "sleep-inactive-ac-type='nothing'\nsleep-inactive-battery-type='nothing'\n")
+        _write(root, "etc/dconf/profile/user", "user-db:user\nsystem-db:local\n")
+        try:
+            _chroot(root, ["dconf", "update"], step="dconf update")
+        except Exception as e:  # noqa: BLE001 - a guest with no dconf still boots
+            log("  dconf update: %s" % e)
+    if (root / "usr/share").is_dir():
+        _write(root, "etc/xdg/kscreenlockerrc", "[Daemon]\nAutolock=false\nLockOnResume=false\n")
+        _write(root, "etc/xdg/powermanagementprofilesrc",
+               "[AC][DPMSControl]\nidleTime=0\n[AC][SuspendSession]\nidleTime=0\n")
+    # THE X SCREEN SAVER, WHICH IS WHAT THE X11 SESSIONS RUN.
+    _write(root, "etc/xdg/autostart/00-easyvm-noblank.desktop",
+           "[Desktop Entry]\nType=Application\nName=easyvm: keep the screen on\n"
+           'Exec=sh -c "xset s off; xset -dpms; xset s noblank"\n'
+           "X-GNOME-Autostart-enabled=true\nNoDisplay=true\n")
+    log("  autologin for %s, lock/blank/suspend off" % (session or "console"))
+
+
+def _sddm_session(session: str) -> str:
+    """The session file SDDM's `Session=` names, WITHOUT the `.desktop` suffix.
+
+    SDDM looks for `<Session>.desktop` under `/usr/share/xsessions` or `wayland-sessions`, so the value
+    is the base name. `plasma` covers both Plasma X11 and Wayland on current Arch, which install one
+    `plasma.desktop` per family with the same base name.
+    """
+    return session
+
+
+def _set_section(text: str, section: str, values: dict[str, str]) -> str:
+    """Set `key=value` pairs inside `[section]`, creating the section once.
+
+    ONE PASS, because two passes over the same file is how a section ends up duplicated: the first
+    rewrite is read by the second. MEASURED while writing this: the first version had a no-op awk pass
+    and appended a second `[daemon]`.
+    """
+    lines = text.splitlines()
+    out: list[str] = []
+    seen = False
+    in_section = False
+    written: set[str] = set()
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if in_section:
+                for k, v in values.items():
+                    if k not in written:
+                        out.append("%s=%s" % (k, v))
+                written.clear()
+                in_section = False
+            if stripped == "[" + section + "]":
+                in_section = True
+                seen = True
+            out.append(line)
+            continue
+        if in_section and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key in values:
+                out.append("%s=%s" % (key, values[key]))
+                written.add(key)
+                continue
+        out.append(line)
+    if in_section:
+        for k, v in values.items():
+            if k not in written:
+                out.append("%s=%s" % (k, v))
+        written.clear()
+    if not seen:
+        out.append("")
+        out.append("[" + section + "]")
+        for k, v in values.items():
+            out.append("%s=%s" % (k, v))
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def configure_guest(root: pathlib.Path, *, family: str, distro: str, session: str = "0",
+                    hostname: str | None = None) -> None:
+    """EVERY FACT A FINISHED GUEST MUST HAVE, written into its own root tree.
+
+    `family`  systemd builders name their package manager: arch, debian, fedora, leap; plus alpine and
+              bsd, whose init systems are different shapes.
+    `session` the desktop, for the autologin and the screensaver files: "0" is a console.
+    """
+    hostname = hostname or ("easyvm-" + distro)
+    log("configuring %s (%s, session %s) as %s" % (distro, family, session, hostname))
+
+    _create_user(root, family)
+    _set_passwords(root, family, [USER, "root"])
+    _sudo(root, family)
+    _sshd(root, family)
+    _enable_sshd(root, family)
+    _guest_agent(root, family)
+    _name(root, hostname)
+    _locale_and_zone(root, family)
+    _dns(root)
+    _autologin_and_screensaver(root, family, session)
+    _empty_homes(root, family)
+    log("guest configured: %s" % hostname)

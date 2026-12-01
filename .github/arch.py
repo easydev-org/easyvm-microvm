@@ -29,6 +29,8 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
+from guestcfg import configure_guest
+
 # THE SESSION IN `DESKTOP` DECIDES THE CAPTURE PATH, WHICH IS TWO FAMILIES.
 #
 #	wayland  sway hyprland budgie labwc wayfire mangowm phosh gnome plasma plasma-mobile
@@ -151,6 +153,26 @@ def build(work: pathlib.Path, desktop: str) -> None:
     initramfs = root / "boot/initramfs-ext4"
     if not initramfs.exists():
         raise BuildError("mkinitfs", "no /boot/initramfs-ext4")
+
+    # = 3b. THE GUEST ITSELF: accounts, sshd, autologin, the screen, locale, UTC, DNS, qga ==
+    #
+    # THIS IS THE STEP THAT WAS MISSING, AND IT IS THE REASON NONE OF THE TWENTY-FIVE DESKTOPS COULD
+    # BE LOGGED INTO. `packages` above installs the `openssh` PACKAGE and nothing installed a `vmuser`,
+    # a password, a host key, an `sshd_config` line, an autologin or a guest agent - so sshd was
+    # present and refused every connection, and the desktop had no account to start.
+    #
+    # A microvm HAS NO SECOND PASS: there is no seed stage, no ssh stage and no vm-configure stage.
+    # The disk is `mke2fs -d` from this tree and after that it only ever boots. So this runs HERE, on
+    # the tree, before the image is written.
+    #
+    # `desktop` IS THE SESSION, and it decides which display manager's autologin file is written and
+    # which screensaver is turned off. "0" is the console: no session, no display manager.
+    #
+    # THE HOSTNAME NAMES THE ARTIFACT, and it is `easyvm-arch` for the console and
+    # `easyvm-arch-gnome` for a desktop - the same `easyvm-<distroid>` shape every leg in this
+    # organisation's contract asks for. A CONSOLE GUEST HAS SESSION "0", so it is not `easyvm-arch-0`.
+    distro = "arch" if desktop == "0" else "arch-" + desktop
+    configure_guest(root, family="arch", distro=distro, session=desktop)
 
     # --- 4. the disk --------------------------------------------------------------------
     raw = work / "rootfs.raw"

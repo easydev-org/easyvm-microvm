@@ -29,6 +29,8 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
+from guestcfg import configure_guest
+
 # THE MODULES A virtio MICROVM NEEDS IN ITS INITRAMFS. `virtio_gpu` is the one that is missing by
 # default and the one whose absence is silent: a console guest does not care, and a desktop shows a
 # black frame that qemu reports as a perfectly good 0.72 mean brightness.
@@ -94,6 +96,19 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     initramfs = root / "boot" / ("initrd.img-" + kver)
     if not initramfs.exists():
         raise BuildError("update-initramfs", "no /boot/initrd.img-%s" % kver)
+
+    # = 4b. THE GUEST ITSELF: accounts, sshd, autologin, the screen, locale, UTC, DNS, qga ==
+    #
+    # `packages` above installs `openssh-server` and nothing installed a `vmuser`, a password, a host
+    # key, an `sshd_config` line, an autologin or a guest agent - so sshd was present and refused every
+    # connection, and the XFCE session had no account to log in as.
+    #
+    # A microvm HAS NO SECOND PASS (no seed, no ssh stage, no vm-configure stage), so this runs on the
+    # tree, before `mke2fs -d` writes it.
+    #
+    # `prefix` IS the distribution name (debian, ubuntu), which is what the hostname is made from.
+    configure_guest(root, family="debian", distro=prefix,
+                    session="xfce" if desktop else "0")
 
     # --- 5. the disk and the three files ------------------------------------------------
     raw = work / "rootfs.raw"

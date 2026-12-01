@@ -334,8 +334,26 @@ def build(work: pathlib.Path, distro: str) -> None:
     if not initramfs.exists() or initramfs.stat().st_size == 0:
         raise BuildError("initramfs", "%s is missing or empty" % initramfs)
 
+    # = THE GUEST ITSELF, IN TWO HALVES THAT DO NOT OVERLAP ==============================
+    #
+    # `_alpine_guest_config` IS ALPINE'S OWN SHAPE and it stays here: busybox's inittab, the
+    # `/sbin/autologin` it names, `/etc/network/interfaces` so the guest asks for a DHCP lease, and the
+    # `growfs` hook. Those are how an ALPINE guest reaches a shell at all, and they are not facts about
+    # a finished guest - they are the difference between a boot and a boot with a console.
+    #
+    # `configure_guest` IS THE TWELVE FACTS EVERY GUEST MUST HAVE, and it is shared with the arch,
+    # debian and netbsd builders so a fix reaches all of them. On alpine it used to be absent: the
+    # inittab autologin `exec`s `su - vmuser`, and `_alpine_guest_config` made that account - but with
+    # `admin1`, not `vmpass`, no root password, no sudo, no locale, no UTC, no guest agent, no
+    # hostname, and no empty homes.
+    #
+    # IT RUNS AFTER the builder's own shape, so the files it replaces (`/etc/resolv.conf`,
+    # `/etc/hostname`) are written on top of what the shape put there rather than under it.
     if distro == "alpine":
         _alpine_guest_config(root)
+
+    family = "alpine" if distro == "alpine" else "systemd"
+    configure_guest(root, family=family, distro=prefix, session="0")
 
     raw = work / "rootfs.raw"
     mke2fs_image(root, raw, size_mb=65536)

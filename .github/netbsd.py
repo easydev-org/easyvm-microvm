@@ -29,7 +29,10 @@ import sys
 import tarfile
 import urllib.request
 
-from easyvm.rootfs import (BuildError, log, mke2fs_image, need_files, to_qcow2)
+from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image, need_files,
+                           to_qcow2)
+
+from guestcfg import configure_guest
 
 VERSION = os.environ.get("NETBSD_VERSION", "11.1")
 MIRROR = os.environ.get("NETBSD_MIRROR", "https://ftp.netbsd.org/pub/NetBSD")
@@ -83,6 +86,19 @@ def build(work: pathlib.Path) -> None:
             # `filter="fully_trusted"` BECAUSE THIS IS A RELEASE SET, not a caller's archive: it
             # carries the owners and modes that ARE the system (`/sbin/init` is root:wheel).
             tf.extractall(root, filter="fully_trusted")
+
+    # = 2b. THE GUEST ITSELF: account, password, sudo, sshd, hostname, UTC, DNS =========
+    #
+    # NETBSD HAD ALL TWELVE FACTS UNDONE. Its `etc` set carries a `sshd` binary and an `rc.conf` that
+    # does not start it, a `root` with no password, and no `vmuser` at all - so the guest booted to a
+    # login prompt nobody could pass and an sshd that nothing started.
+    #
+    # A microvm HAS NO SECOND PASS, so this runs on the tree before `mke2fs -d` writes it.
+    #
+    # `device_nodes` IS REQUIRED FIRST: a chroot needs `/dev/null` and `/dev/zero` before `/bin/sh` can
+    # open them, and netbsd's sets do not carry a populated `/dev`.
+    device_nodes(root)
+    configure_guest(root, family="bsd", distro="netbsd", session="0")
 
     # 3. THE DISK. NO INITRAMFS - the kernel mounts the disk directly, which is why this artifact
     #    has two files rather than three.
