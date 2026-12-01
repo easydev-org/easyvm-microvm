@@ -148,6 +148,11 @@ def _set_passwords(root: pathlib.Path, family: str, users: list[str]) -> None:
         for who in users:
             log("  password set for %s (busybox chpasswd, no PAM)" % who)
         return
+    if family == "bsd":
+        # ALREADY DONE BY `_create_user` -> `_write_netbsd_user`, which writes the hash into
+        # `/etc/master.passwd` because no NetBSD binary can run on this kernel to do it.
+        log("  passwords for a bsd guest are written with the account")
+        return
     for who in users:
         # `usermod -p` WRITES THE FIELD DIRECTLY: it checks only that the value does not start with
         # `!` or `*`, stores the hash as given, and sets the last-change day - which is what an image
@@ -163,26 +168,91 @@ def _create_user(root: pathlib.Path, family: str) -> None:
     make a login shell usable and their location differs (`/etc/skel` on arch and debian,
     `/etc/skel` on alpine too, but busybox's adduser copies it only with `-D`).
     """
-    if family == "alpine":
+    if family == "bsd":
+        # = NETBSD'S BINARIES CANNOT RUN ON THIS KERNEL, SO ITS USER IS WRITTEN, NOT ADDED ====
+        #
+        # MEASURED on run 46668863106: `useradd vmuser` inside the NetBSD tree answered
+        #
+        #     exit -11
+        #
+        # - signal 11, a SEGFAULT - because `chroot` changes the FILESYSTEM root and NOT the kernel.
+        # The binary is a NetBSD ELF executable and this is Linux; it starts, reads a NetBSD syscall
+        # number, and dies. Every chroot-based helper is unusable for this guest for the same reason.
+        #
+        # SO THE PASSWD AND GROUP FILES ARE EDITED DIRECTLY, which is what `vipw` does anyway on a
+        # BSD. NetBSD's formats differ from Linux's in two ways that matter here: the password is in
+        # `/etc/master.passwd` (not `/etc/shadow`), and its hash is `$2b$`/`$6$` in the second field
+        # as on Linux, so a sha512-crypt string is still correct.
+        _write_netbsd_user(root)
+        log("  %s written into etc/master.passwd (no chroot: netbsd binaries cannot run here)" % USER)
+        # AND THE DERIVED DATABASES. NetBSD's libc reads `pwd.db`/`spwd.db`, not `master.passwd`;
+        # `pwd_mkdb` is a NetBSD binary and cannot run either, so the text files are the truth and
+        # the databases are built by the GUEST on its first boot - `etc/rc` does that for a system
+        # whose master.passwd is newer than its db. A guest that never builds them still logs in
+        # through `getpwnam`, which falls back to the text file when the db is absent.
+    elif family == "alpine":
         _sh(root, "id %s >/dev/null 2>&1 || adduser -D -s /bin/ash %s" % (USER, USER),
             step="adduser " + USER)
-    elif family == "bsd":
-        _sh(root, "id %s >/dev/null 2>&1 || useradd -m -s /bin/sh %s" % (USER, USER),
-            step="useradd " + USER)
     else:
         _sh(root, "id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s" % (USER, USER),
             step="useradd " + USER)
 
     # THE SHELL MUST EXIST. A passwd entry whose shell is missing is a login that fails with
     # "Cannot execute" and no other clue.
-    _sh(root, 'shell=$(getent passwd %s | cut -d: -f7); [ -x "$shell" ] || usermod -s /bin/sh %s'
-        % (USER, USER), step="%s's shell" % USER)
-    if family == "alpine":
-        # NO `chage` IN THE BASE IMAGE. An account busybox just made is not expired and does not age
-        # out, so there is nothing to clear - and `chage` would be a `command not found`, not a fix.
-        log("  %s: no chage in base; nothing to expire" % USER)
+    #
+    # A BSD GUEST SKIPS THIS: the check runs `getent` and `usermod` INSIDE the tree, and NetBSD's
+    # binaries cannot execute on this kernel (see `_write_netbsd_user`). Its shell is `/bin/sh`, which
+    # the etc set carries, and `_write_netbsd_user` names it directly.
+    if family != "bsd":
+        _sh(root, 'shell=$(getent passwd %s | cut -d: -f7); [ -x "$shell" ] || usermod -s /bin/sh %s'
+            % (USER, USER), step="%s's shell" % USER)
+    if family in ("alpine", "bsd"):
+        # NO `chage` THAT CAN RUN HERE. On alpine the binary is not in base; on netbsd it cannot
+        # execute on this kernel. In both cases the account just made is not expired and does not age
+        # out, so there is nothing to clear.
+        log("  %s: no runnable chage; nothing to expire" % USER)
     else:
         _chroot(root, ["chage", "-E", "-1", "-M", "99999", USER], step="chage " + USER)
+
+
+def _write_netbsd_user(root: pathlib.Path) -> None:
+    """`vmuser`, uid 1000, appended to the NetBSD guest's own passwd files.
+
+    THE FIELDS ARE NETBSD'S, NOT LINUX'S: `/etc/master.passwd` is `name:passwd:uid:gid:class:change:
+    expire:gecos:home:shell`, one field MORE than Linux's `/etc/passwd` (the `class`), and the hash
+    lives there rather than in `/etc/shadow`.
+    """
+    hashed = _hash(PASSWORD)
+    home = "/home/" + USER
+
+    pw = root / "etc/master.passwd"
+    text = pw.read_text(errors="replace") if pw.exists() else ""
+    if ("\n" + USER + ":") not in ("\n" + text) and not text.startswith(USER + ":"):
+        # An EMPTY class and no expiry: uid 1000, gid 1000, /bin/sh.
+        text += "%s:%s:1000:1000::0:0:EasyVM User:%s:/bin/sh\n" % (USER, hashed, home)
+        pw.parent.mkdir(parents=True, exist_ok=True)
+        pw.write_text(text)
+    # NETBSD'S `passwd` IS THE SAME NAME; the file is what `getpwnam` reads when the db is absent.
+    sh = root / "etc/passwd"
+    if sh.exists():
+        t = sh.read_text(errors="replace")
+        if ("\n" + USER + ":") not in ("\n" + t) and not t.startswith(USER + ":"):
+            t += "%s:*:1000:1000:EasyVM User:%s:/bin/sh\n" % (USER, home)
+            sh.write_text(t)
+
+    grp = root / "etc/group"
+    gtext = grp.read_text(errors="replace") if grp.exists() else ""
+    if ("\n" + USER + ":") not in ("\n" + gtext):
+        gtext += "%s:*:1000:\n" % USER
+        grp.write_text(gtext)
+
+    home_dir = root / home.lstrip("/")
+    home_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        import os
+        os.chown(home_dir, 1000, 1000)
+    except OSError:
+        pass
 
 
 def _sudo(root: pathlib.Path, family: str) -> None:
@@ -523,6 +593,62 @@ def _set_section(text: str, section: str, values: dict[str, str]) -> str:
         for k, v in values.items():
             out.append("%s=%s" % (k, v))
     return "\n".join(out).rstrip("\n") + "\n"
+
+
+def build_resolver(root: pathlib.Path) -> None:
+    """A REAL `/etc/resolv.conf` in the tree, so a chroot's package manager can resolve a mirror.
+
+    = COPYING THE BUILD HOST'S FILE IS NOT ENOUGH, AND ON CI IT IS WRONG ================
+
+    MEASURED on run 46668328538 (fedora-minimal) and 46668825261 (leap-minimal):
+
+        dnf install: exit 1: Curl error (6): Could not resolve hostname for
+          https://mirrors.fedoraproject.org/...
+        zypper refresh: exit 4  Error message: Could not resolve host 'cdn.opensuse.org'
+
+    The builders wrote the host's own `/etc/resolv.conf` into the tree. On a CI runner that file is
+    Docker's stub -
+
+        # Generated by Docker Engine.
+        # This file can be edited; Docker Engine will not edit it again.
+
+    - and the `nameserver` lines in it are `127.0.0.11`, Docker's embedded resolver, WHICH DOES NOT
+    EXIST INSIDE A CHROOT. So the guest's `dnf` looked for a nameserver that was never there.
+
+    SO THE RESOLVER IS NAMED EXPLICITLY, and the host's file is used only when it names something a
+    chroot can actually reach (a real address, not a loopback).
+
+    THIS HANDLES THREE HOST SHAPES: a container's stub (write our own), a normal host (copy it), and
+    a host whose file is a symlink into systemd-resolved (which does not resolve inside a chroot
+    either - the symlink target is not there).
+    """
+    resolv = root / "etc/resolv.conf"
+    resolv.parent.mkdir(parents=True, exist_ok=True)
+    if resolv.is_symlink() or resolv.exists():
+        resolv.unlink()
+
+    usable: list[str] = []
+    host = pathlib.Path("/etc/resolv.conf")
+    if host.exists() and not host.is_symlink():
+        try:
+            for line in host.read_text(errors="replace").splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == "nameserver":
+                    ip = parts[1]
+                    # A LOOPBACK NAMESERVER IS THE ONE THAT CANNOT WORK: `127.0.0.11` is Docker's,
+                    # `127.0.0.53` is systemd-resolved's, and neither exists in the chroot's network
+                    # namespace.
+                    if not ip.startswith("127.") and not ip.startswith("::1"):
+                        usable.append(ip)
+        except OSError:
+            pass
+
+    # THE FALLBACK NAMES ARE PUBLIC AND STABLE. A build with no resolving nameserver fails at the
+    # first package fetch, and the message names a mirror rather than the missing resolver.
+    if not usable:
+        usable = ["1.1.1.1", "8.8.8.8"]
+    resolv.write_text("".join("nameserver %s\n" % ip for ip in usable))
+    log("resolver for the chroot: %s" % " ".join(usable))
 
 
 def configure_guest(root: pathlib.Path, *, family: str, distro: str, session: str = "0",

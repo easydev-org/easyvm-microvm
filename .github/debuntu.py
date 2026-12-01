@@ -29,7 +29,7 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
-from guestcfg import configure_guest
+from guestcfg import build_resolver, configure_guest
 
 # THE MODULES A virtio MICROVM NEEDS IN ITS INITRAMFS. `virtio_gpu` is the one that is missing by
 # default and the one whose absence is silent: a console guest does not care, and a desktop shows a
@@ -55,11 +55,8 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     # "Temporary failure resolving". MEASURED on the alpine build first, and arch's run 46186108392
     # failed on exactly it (`Could not resolve host`). A REAL FILE is written; the guest gets its own
     # at boot.
-    resolv = root / "etc/resolv.conf"
-    resolv.unlink(missing_ok=True)
-    resolv.parent.mkdir(parents=True, exist_ok=True)
-    if pathlib.Path("/etc/resolv.conf").exists():
-        resolv.write_text(pathlib.Path("/etc/resolv.conf").read_text())
+    # A RESOLVER THE CHROOT CAN REACH; the host's file may name Docker's stub. See build_resolver.
+    build_resolver(root)
 
     # --- 2. the kernel and the initramfs tooling ----------------------------------------
     chroot(root, ["apt-get", "update", "-qq"], step="apt-get update")

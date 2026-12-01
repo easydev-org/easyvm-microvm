@@ -31,7 +31,7 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
-from guestcfg import configure_guest
+from guestcfg import build_resolver, configure_guest
 
 # ONE ROW PER DISTRIBUTION: the image, the output prefix, the kernel package, the initramfs tool.
 DISTRIBUTIONS = {
@@ -277,10 +277,8 @@ def build(work: pathlib.Path, distro: str) -> None:
         # `/etc/resolv.conf` as a SYMLINK to a systemd stub that does not exist in a tree dumped out
         # of an image, so apk answers `temporary failure in name resolution` and installs nothing.
         # A REAL FILE is written - the guest gets its own at boot.
-        resolv = root / "etc/resolv.conf"
-        resolv.unlink(missing_ok=True)
-        if pathlib.Path("/etc/resolv.conf").exists():
-            resolv.write_text(pathlib.Path("/etc/resolv.conf").read_text())
+        # A RESOLVER THE CHROOT CAN REACH. See build_resolver: the host's file may name a stub.
+        build_resolver(root)
     elif distro == "leap":
         chroot(root, ["zypper", "--non-interactive", "--gpg-auto-import-keys", "refresh"],
                step="zypper refresh")

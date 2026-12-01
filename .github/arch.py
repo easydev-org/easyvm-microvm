@@ -12,7 +12,7 @@
 
     ORCHESTRATION  Python. The retries, the "did the kernel arrive" test, the session-to-family map,
                    the depmod verification, the five steps.
-    PROGRAMS       Still programs. `pacman`, `chroot`, `mkinitfs`, `mke2fs`, `qemu-img`. Each is
+    PROGRAMS       Still programs. `pacman`, `chroot`, `mkinitcpio`, `mke2fs`, `qemu-img`. Each is
                    called ONCE by name in `easyvm.rootfs`, with no shell between them.
 
     SO THERE IS NO `sh` ANYWHERE - not a `-c` string, not a pipeline. The three measured shell bugs
@@ -29,7 +29,7 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
-from guestcfg import configure_guest
+from guestcfg import build_resolver, configure_guest
 
 # THE SESSION IN `DESKTOP` DECIDES THE CAPTURE PATH, WHICH IS TWO FAMILIES.
 #
@@ -75,6 +75,45 @@ DESKTOP_PACKAGES = {
 }
 
 
+def _write_preset(root: pathlib.Path, kver: str) -> None:
+    """A mkinitcpio preset that bakes the microvm's own modules in.
+
+    THE DEFAULT PRESET IS WRONG FOR A MICROVM IN TWO WAYS, and both are measured failures from other
+    legs in this organisation:
+
+      * `autodetect` narrows the module list to what the BUILD machine had, and a build is a chroot on
+        a different kernel - so it drops `virtio_blk` and the guest answers `No such device` for its
+        own root filesystem;
+      * the default `MODULES` is empty, and `mkinitcpio`'s hooks add only what they can see.
+
+    So the modules are named: the disk, the PCI bus, and the GPU (a desktop microvm's console IS the
+    GPU's scanout - `virtio-gpu` missing is a black frame, measured on all twenty-five desktops).
+    """
+    preset = root / "etc/mkinitcpio.d" / ("linux" + ("" if kver == "linux" else "") + ".preset")
+    preset.parent.mkdir(parents=True, exist_ok=True)
+    preset.write_text(
+        "# written by arch.py for the microvm build\n"
+        "ALL_config=\"/etc/mkinitcpio.conf\"\n"
+        "# NO `autodetect`: it drops virtio on a boot where the build machine did not have it.\n"
+        "ALL_kver=\"/boot/vmlinuz-%s\"\n" % kver
+        + "default_image=\"/boot/initramfs-%s.img\"\n" % kver
+        + "default_options=\"-S autodetect\"\n")
+    conf = root / "etc/mkinitcpio.conf"
+    text = conf.read_text(errors="replace") if conf.exists() else ""
+    wanted = ["virtio_pci", "virtio_blk", "virtio_net", "virtio_gpu", "ext4"]
+    import re as _re
+    m = _re.search(r"^MODULES=\((.*?)\)", text, _re.S | _re.M)
+    if m:
+        have = m.group(1).split()
+        merged = have + [w for w in wanted if w not in have]
+        text = text[:m.start()] + "MODULES=(%s)" % " ".join(merged) + text[m.end():]
+    else:
+        text += "\nMODULES=(%s)\n" % " ".join(wanted)
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text(text)
+    log("mkinitcpio preset written: %s, modules %s" % (preset.relative_to(root), " ".join(wanted)))
+
+
 def build(work: pathlib.Path, desktop: str) -> None:
     """The five steps, in order, each naming itself when it fails."""
     work = pathlib.Path(work)
@@ -106,12 +145,10 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # The container has a resolver; the chroot does not inherit one, because the image ships
     # `/etc/resolv.conf` as a SYMLINK to a systemd stub that does not exist in a tree unpacked from an
     # image. A REAL FILE is written - the guest gets its own at boot.
-    resolv = root / "etc/resolv.conf"
-    resolv.unlink(missing_ok=True)
-    resolv.parent.mkdir(parents=True, exist_ok=True)
-    if pathlib.Path("/etc/resolv.conf").exists():
-        resolv.write_text(pathlib.Path("/etc/resolv.conf").read_text())
-        log("resolv.conf written: %s" % resolv.read_text().strip().replace("\n", " ")[:80])
+    # A RESOLVER THE CHROOT CAN ACTUALLY REACH. Copying the host's file was MEASURED to fail on CI:
+    # Docker writes `nameserver 127.0.0.11`, its embedded resolver, which does not exist inside a
+    # chroot. See `guestcfg.build_resolver`.
+    build_resolver(root)
 
     # --- 2. the packages ----------------------------------------------------------------
     packages = ["linux", "openssh", "e2fsprogs"] + DESKTOP_PACKAGES[desktop]
@@ -148,11 +185,31 @@ def build(work: pathlib.Path, desktop: str) -> None:
         raise BuildError("depmod", "modules.dep has no virtio-gpu; the GPU could never load")
 
     # --- 3. the initramfs ---------------------------------------------------------------
-    run(["chroot", str(root), "/sbin/mkinitfs", "-o", "/boot/initramfs-ext4", kver],
-        step="mkinitfs")
-    initramfs = root / "boot/initramfs-ext4"
+    #
+    # `mkinitcpio`, NOT `mkinitfs`. MEASURED on run 46668770498: this builder called
+    #
+    #     chroot .../root /sbin/mkinitfs -o /boot/initramfs-ext4 7.3.6-arch1-2
+    #     mkinitfs: exit 127 - No such file or directory
+    #
+    # `mkinitfs` IS ALPINE'S TOOL. Arch's is `mkinitcpio`, it is part of the base system, and every
+    # arch build in this repository has failed at this line since the builder was written - the
+    # history for arch-minimal and arch-gnome is 2 failures and nothing else.
+    #
+    # THE PRESET IS WRITTEN HERE rather than trusting `/etc/mkinitcpio.d/linux.preset`, because that
+    # preset names the kernel package's own module list and a microvm needs virtio-baked modules it
+    # does not carry. `MODULES` is the microvm set; `autodetect` is what would drop them.
+    _write_preset(root, kver)
+    run(["chroot", str(root), "/usr/bin/mkinitcpio", "-P", "-k", kver],
+        step="mkinitcpio")
+    initramfs = root / "boot" / ("initramfs-" + kver + ".img")
     if not initramfs.exists():
-        raise BuildError("mkinitfs", "no /boot/initramfs-ext4")
+        # A FALLBACK NAME, because `-P` with a preset writes `initramfs-<name>.img` where <name> is
+        # the preset's, and a preset this file wrote names it after the kernel version.
+        for cand in (root / "boot").glob("initramfs-*.img"):
+            initramfs = cand
+            break
+    if not initramfs.exists():
+        raise BuildError("mkinitcpio", "no /boot/initramfs-*.img")
 
     # = 3b. THE GUEST ITSELF: accounts, sshd, autologin, the screen, locale, UTC, DNS, qga ==
     #
