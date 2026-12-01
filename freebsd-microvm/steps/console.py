@@ -84,7 +84,22 @@ ARGS = ["-machine", MACHINE] + [
     '-device', 'virtio-blk-device,drive=target',
     '-global', 'virtio-mmio.force-legacy=false',
     '-kernel', 'freebsd-kern.bin',
-    '-append', 'vfs.root.mountfrom=ufs:/dev/vtbd0',
+    # = `console=comconsole` IS NOT OPTIONAL ON A MACHINE WITH NO DISPLAY ==========
+    #
+    # FreeBSD's default console is `vidconsole` - the VGA text console - and `-machine microvm` has
+    # no VGA (`graphics=off`). Without this the kernel boots correctly and prints to a device that is
+    # not there, which is indistinguishable from a hang.
+    #
+    # The kernel's own hint names the port:
+    #
+    #     envvar hint.uart.0.at="isa"  hint.uart.0.port="0x3F8"  hint.uart.0.irq="0x4"
+    #
+    # - so `comconsole` is that uart, and `-serial file:console.log` is where its bytes go.
+    #
+    # `vfs.root.mountfrom` IS THE OTHER HALF: PVH bypasses the loader, so there is no `loader.conf`
+    # to set the root device in. `vtbd0` is FreeBSD's name for a virtio block device
+    # (`VTBLK_DISK_NAME "vtbd"` in sys/dev/virtio/block/virtio_blk.c).
+    '-append', 'console=comconsole vfs.root.mountfrom=ufs:/dev/vtbd0',
 ]
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
