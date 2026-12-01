@@ -283,10 +283,25 @@ def configure(root: pathlib.Path, hostname: str, user: str, password: str) -> No
 
 def main() -> int:
     ap = argparse.ArgumentParser(prog="freebsd.py")
-    ap.add_argument("--work", default=os.environ.get("EASYVM_WORK", "/work"))
+    # = THE WORK DIRECTORY IS POSITIONAL, LIKE EVERY OTHER BUILDER HERE ==================
+    #
+    # MEASURED on run 46734545788: `prepare/freebsd-minimal/prepare.py` runs its builder as
+    #
+    #     python3 .github/<builder> <work>
+    #
+    # - the contract every other builder in this repository has (`netbsd.py` reads `sys.argv[1]`) -
+    # and this one was written with `--work` only, so the first real prepare died in two seconds:
+    #
+    #     freebsd.py: error: unrecognized arguments: /__w/easyvm-microvm/easyvm-microvm
+    #
+    # POSITIONAL FIRST, `--work` KEPT as the explicit form for a hand run.
+    ap.add_argument("work_pos", nargs="?", default=None,
+                    help="the work directory (positional, like netbsd.py)")
+    ap.add_argument("--work", default=None,
+                    help="the same directory, spelled out (default: EASYVM_WORK or /work)")
     a = ap.parse_args()
 
-    work = pathlib.Path(a.work)
+    work = pathlib.Path(a.work or a.work_pos or os.environ.get("EASYVM_WORK", "/work"))
     work.mkdir(parents=True, exist_ok=True)
     root = work / "root"
     root.mkdir(parents=True, exist_ok=True)
