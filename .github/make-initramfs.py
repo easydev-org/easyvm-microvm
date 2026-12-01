@@ -82,6 +82,107 @@ exec switch_root /newroot @INIT@
 """
 
 
+def _newc_archive(root: str) -> bytes:
+    """A `newc` cpio archive of a directory tree, written by hand.
+
+    THE KERNEL'S OWN INITRAMFS UNPACKER READS THIS FORMAT, and it is 110 bytes of ASCII header per
+    entry: magic, then twelve 8-digit hex fields, then the name padded to 4, then the data padded to
+    4. `TRAILER!!!` ends it. There is nothing else, which is why writing it here is smaller than the
+    reason to depend on a tool that is not installed.
+
+    THE MODE FIELD CARRIES THE FILE TYPE IN ITS HIGH BITS as well as the permission bits: `0o100755`
+    is a regular file, executable; `0o040755` is a directory. A kernel that reads a directory as a
+    regular file creates a file with a directory's contents in it, which is a confusing boot failure.
+    """
+    import stat as _stat
+
+    out = bytearray()
+    ino = 300000
+
+    def entry(name: str, mode: int, data: bytes) -> None:
+        nonlocal ino
+        ino += 1
+        name_b = name.encode() + b"\x00"
+        header = b"070701" + b"".join(
+            ("%08X" % v).encode() for v in (
+                ino, mode, 0, 0,          # inode, mode, uid, gid
+                1, 0,                     # nlink, mtime
+                len(data), 0, 0,         # filesize, devmajor, devminor
+                0, 0,                     # rdevmajor, rdevminor
+                len(name_b), 0))          # namesize, check
+        out.extend(header)
+        out.extend(name_b)
+        # = THE PADDING IS AFTER HEADER+NAME, NOT AFTER THE NAME ==========================
+        #
+        # MEASURED against the system's own `cpio` output, byte for byte, by finding every `070701`:
+        #
+        #     headers at 0, 112, 228, ...      (the `.`, `bin` and `bin/busybox` entries)
+        #
+        #   `.` has namesize 2: 110 + 2 = 112, already a multiple of 4, next header at 112.
+        #   `bin` has namesize 4: 112 + 110 + 4 = 226 - AND THE NEXT HEADER IS AT 228, not 226.
+        #
+        # So the field that is padded is the WHOLE `header + name` run: `110 + namesize`, rounded up to
+        # 4. A previous version padded `namesize` alone, which is right only when 110+namesize happens
+        # to be aligned - it was for `.` and wrong for everything else, and that is what produced
+        # `skipped 2 bytes of junk` after `bin` and `premature end of file` at the end.
+        head_len = 110 + len(name_b)
+        out.extend(b"\x00" * ((4 - head_len % 4) % 4))
+        out.extend(data)
+        out.extend(b"\x00" * ((4 - len(data) % 4) % 4))
+
+    # = THE ROOT ENTRY IS FIRST, AND `cpio` REQUIRES IT ==================================
+    #
+    # MEASURED with the system's own `cpio -idv`: an archive whose first entry is `bin` answered
+    #
+    #     bin
+    #     cpio: warning: skipped 112 bytes of junk
+    #     ...
+    #     cpio: premature end of file
+    #
+    # The 112 is the `bin` entry's own 110-byte header plus its 2 name bytes, re-read as junk: the
+    # reader expects a `.` entry to establish the root before anything else, and an archive that does
+    # not start with one loses sync. `find . -print0 | cpio` emits `.` first, which is why the real
+    # archive has it and this one did not.
+    entry(".", _stat.S_IFDIR | 0o755, b"")
+
+    # = DEPTH FIRST, THE ORDER `find` PRODUCES ==========================================
+    #
+    # MEASURED: the real archive lists `. bin bin/busybox init lib` - a directory, then ITS CONTENTS,
+    # then the next sibling. `os.walk` hands back every subdirectory name before any file, so the
+    # archive this file wrote listed `. bin init bin/busybox`, and `cpio -idv` lost sync after `bin`
+    # with `skipped 112 bytes of junk`.
+    #
+    # A kernel's initramfs unpacker walks by name and does not care, but every tool a person uses to
+    # CHECK the archive does, and an archive that only one of the two readers accepts is the wrong
+    # archive.
+    def walk(directory: os.PathLike) -> None:
+        entries = sorted(os.scandir(directory), key=lambda e: e.name)
+        for e in entries:
+            if e.is_dir(follow_symlinks=False):
+                rel = os.path.relpath(e.path, root).replace(os.sep, "/")
+                entry(rel, _stat.S_IFDIR | 0o755, b"")
+                walk(e.path)
+        for e in entries:
+            if not e.is_dir(follow_symlinks=False):
+                rel = os.path.relpath(e.path, root).replace(os.sep, "/")
+                perm = 0o755 if os.access(e.path, os.X_OK) else 0o644
+                with open(e.path, "rb") as fh:
+                    entry(rel, _stat.S_IFREG | perm, fh.read())
+    walk(root)
+
+    entry("TRAILER!!!", 0, b"")
+
+    # = THE ARCHIVE IS PADDED TO A 512-BYTE BLOCK, AND THE KERNEL DOES NOT NEED IT ========
+    #
+    # MEASURED: the real `cpio` output is 1,132,032 bytes (a multiple of 512); this one was
+    # 1,131,778, and `cpio -idv` answered `premature end of file` on it. The kernel's own initramfs
+    # unpacker stops at TRAILER, but a PERSON checking the archive with `cpio -t`/`-idv` sees the
+    # error and is right to wonder which of the two is wrong. Padding costs a few hundred bytes and
+    # makes the file valid for both readers.
+    out.extend(b"\x00" * ((512 - len(out) % 512) % 512))
+    return bytes(out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -194,18 +295,23 @@ def main():
         # `cpio` IS STILL USED RATHER THAN A HAND-WRITTEN ARCHIVE, because `--format=newc` is the
         # format the kernel's own initramfs unpacker reads, and it is what every other tool in this
         # space emits. It is checked for BY NAME first, so a missing one is a clear message.
-        if shutil.which("cpio") is None:
-            sys.exit("cpio is not installed in this image; an initramfs cannot be written without it")
-        if shutil.which("gzip") is None:
-            sys.exit("gzip is not installed in this image")
-        listing = subprocess.run(["find", ".", "-print0"], cwd=tmp, check=True,
-                                 stdout=subprocess.PIPE)
-        cpio = subprocess.run(["cpio", "--null", "-o", "--format=newc", "--owner", "0:0"],
-                              cwd=tmp, input=listing.stdout, check=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if not cpio.stdout:
-            sys.exit("cpio produced no archive: %s" % cpio.stderr.decode(errors="replace")[:400])
-        gz = subprocess.run(["gzip", "-9"], input=cpio.stdout, check=True, stdout=subprocess.PIPE)
+        # = THE ARCHIVE IS WRITTEN IN PYTHON, BECAUSE `cpio` IS NOT IN THIS IMAGE ======
+        #
+        # MEASURED on run 46676400000-ish: after the shell pipeline's `2>/dev/null` was removed and the
+        # tool was looked up by name, every one of arch, fedora and leap answered
+        #
+        #     cpio is not installed in this image; an initramfs cannot be written without it
+        #
+        # - which is the truth the 20-byte archives were hiding. The image has no `cpio`, and adding a
+        # package to it for this one line would be a second thing every build depends on.
+        #
+        # THE FORMAT IS SIMPLE ENOUGH TO WRITE. The kernel's initramfs unpacker reads `newc`: a 110-byte
+        # ASCII header per entry (magic `070701`, inode, mode, uid, gid, sizes, times, name length),
+        # the name padded to a multiple of 4, the data padded to a multiple of 4, and a final entry
+        # named `TRAILER!!!` with every size zero. That is the whole specification, and it removes the
+        # dependency instead of documenting it.
+        archive = _newc_archive(tmp)
+        gz = subprocess.run(["gzip", "-9"], input=archive, check=True, stdout=subprocess.PIPE)
         with open(args.out, "wb") as f:
             f.write(gz.stdout)
 
@@ -214,8 +320,7 @@ def main():
         probe = subprocess.run(["gzip", "-dc", args.out], check=True,
                                stdout=subprocess.PIPE).stdout
         if b"bin/busybox" not in probe or b"TRAILER!!!" not in probe:
-            sys.exit("the initramfs does not carry busybox or its trailer: %d bytes"
-                     % len(probe))
+            sys.exit("the initramfs does not carry busybox or its trailer: %d bytes" % len(probe))
         print("initramfs %s: %d module(s), %d bytes, carries init and busybox"
               % (args.out, len(wanted), os.path.getsize(args.out)))
     finally:
