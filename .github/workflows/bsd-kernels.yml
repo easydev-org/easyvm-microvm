@@ -1,0 +1,139 @@
+name: bsd-kernels
+
+# = THE TWO BSD MICROVM KERNELS, BUILT FROM SOURCE ON A LINUX RUNNER =====================
+#
+# WHY BUILD THEM AT ALL, WHEN BOTH PUBLISH A PRECONFIGURED ONE:
+#
+#   NetBSD ships `netbsd-MICROVM` in `binary/kernel/`, and `netbsd.py` has used it. A published binary
+#   cannot be reproduced from a pin in this repository, cannot be inspected, and its configuration is
+#   only discoverable by booting it.
+#
+#   FreeBSD ships no microvm artifact at all - `VM-IMAGES/` is `.raw`/`.qcow2` disks - so its
+#   `FIRECRACKER` kernel has to be compiled by whoever wants it.
+#
+# BOTH ARE CROSS-BUILDS ON THE RUNNER'S OWN UBUNTU, and both were made to work here before this
+# workflow was written. See `.github/netbsd-kernel.py` and `.github/freebsd-kernel.py` - each carries
+# the exact error that each missing piece produced.
+#
+# TWO INDEPENDENT JOBS, NOT A MATRIX: they share nothing but this file. A matrix would couple their
+# timeouts and their retries, and one of them needs 650 MiB of source where the other needs 241.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/netbsd-kernel.py"
+      - ".github/freebsd-kernel.py"
+      - ".github/workflows/bsd-kernels.yml"
+
+concurrency:
+  group: bsd-kernels
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  netbsd:
+    runs-on: ubuntu-24.04
+    # THE TOOLS PHASE COMPILES GCC, WHICH IS THE LONG PART: about fifteen minutes on four cores,
+    # then the kernel itself is a few more. Two hours leaves room for a loaded runner.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: the NetBSD cross-build dependencies
+        # `build.sh` needs a host C/C++ compiler, plus the headers its own tools link against. MEASURED
+        # on a bare runner: gcc and make are there; `bc` and the elf/ncurses headers are not, and their
+        # absence fails twenty minutes into the tools phase rather than at the start.
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc libelf-dev libssl-dev \
+                                   flex bison zlib1g-dev libncurses-dev
+          gcc --version | head -1
+
+      - name: build and publish
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: netbsd-microvm-kernel
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            export GITHUB_TOKEN="${{ github.token }}"
+            export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
+            PYTHONUNBUFFERED=1 python3 .github/netbsd-kernel.py --work "$GITHUB_WORKSPACE"
+
+      - name: publish netbsd-MICROVM
+        run: |
+          set -eu
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
+          export GITHUB_TOKEN="${{ github.token }}"
+          export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
+          PYTHONUNBUFFERED=1 python3 - <<'PY'
+          import asyncio, os, pathlib, sys
+          from easyvm.assets import push_many
+          from easyvm.oci import Registry
+          image = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "netbsd-MICROVM"
+          if not image.exists():
+              raise SystemExit("no netbsd-MICROVM to publish")
+          reg = Registry("ghcr.io", os.environ["EASYVM_PUBLISH_REPOSITORY"],
+                         token=os.environ["GITHUB_TOKEN"])
+          for tag, digest in asyncio.run(push_many(reg, [("netbsd-MICROVM", image)])).items():
+              print("  %s -> %s" % (tag, digest))
+          PY
+
+  freebsd:
+    runs-on: ubuntu-24.04
+    # `kernel-toolchain` BUILDS FreeBSD's own CLANG, which is the expensive phase - thirty to sixty
+    # minutes, and the reason this timeout is larger than NetBSD's.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: bmake, without which no FreeBSD makefile can be read
+        # MEASURED: GNU make answers `Makefile:127: *** missing separator` on FreeBSD's makefiles.
+        # `bmake` is Debian's package for the same tool.
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bmake build-essential libarchive-tools \
+                                   libncurses-dev libssl-dev
+          bmake -V MAKE_VERSION 2>/dev/null || bmake -v 2>/dev/null || echo "bmake present"
+
+      - name: build and publish
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: freebsd-microvm-kernel
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            export GITHUB_TOKEN="${{ github.token }}"
+            export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
+            PYTHONUNBUFFERED=1 python3 .github/freebsd-kernel.py --work "$GITHUB_WORKSPACE"
+
+      - name: publish freebsd-kern.bin
+        run: |
+          set -eu
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
+          export GITHUB_TOKEN="${{ github.token }}"
+          export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
+          PYTHONUNBUFFERED=1 python3 - <<'PY'
+          import asyncio, os, pathlib
+          from easyvm.assets import push_many
+          from easyvm.oci import Registry
+          image = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "freebsd-kern.bin"
+          if not image.exists():
+              raise SystemExit("no freebsd-kern.bin to publish")
+          reg = Registry("ghcr.io", os.environ["EASYVM_PUBLISH_REPOSITORY"],
+                         token=os.environ["GITHUB_TOKEN"])
+          for tag, digest in asyncio.run(push_many(reg, [("freebsd-kern.bin", image)])).items():
+              print("  %s -> %s" % (tag, digest))
+          PY
