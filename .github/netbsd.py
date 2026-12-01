@@ -68,8 +68,21 @@ def build(work: pathlib.Path) -> None:
     root = work / "root"
     base = "%s/NetBSD-%s/amd64/binary" % (MIRROR, VERSION)
 
-    # 1. THE KERNEL. `netbsd-MICROVM` is in the same directory as GENERIC and ships with the
-    #    release, so nothing is compiled here.
+    # = 1. THE KERNEL, WHICH `.github/netbsd-kernel.py` CROSS-COMPILES ==================
+    #
+    # THIS USED TO DOWNLOAD `binary/kernel/netbsd-MICROVM.gz` FROM THE RELEASE. It is a real,
+    # working kernel and the mirror still carries it - but it is a BINARY this repository cannot
+    # reproduce from a pin, and its configuration is only discoverable by booting it.
+    #
+    # `.github/netbsd-kernel.py` builds the same configuration from SOURCE with `build.sh` and
+    # publishes it as `netbsd-MICROVM`; MEASURED in CI run 46706573065:
+    #
+    #     netbsd-kernel: netbsd-MICROVM: 8 MiB from sys/arch/amd64/compile/MICROVM/netbsd
+    #                   netbsd-MICROVM -> sha256:7ff0576be8ed548c...
+    #
+    # So a kernel that is already here is used and nothing is downloaded; the mirror's copy is the
+    # fallback for a checkout that has not built one yet, and the log says which happened.
+    _ = None  # (the branch below keeps its own comment)
     kernel = work / "netbsd-MICROVM"
     if not kernel.exists():
         gz = fetch(base + "/kernel/netbsd-MICROVM.gz", work / "netbsd-MICROVM.gz")
@@ -102,8 +115,26 @@ def build(work: pathlib.Path) -> None:
 
     # 3. THE DISK. NO INITRAMFS - the kernel mounts the disk directly, which is why this artifact
     #    has two files rather than three.
+    # = NETBSD'S ext2fs TAKES FOUR INCOMPAT FEATURES, AND `mke2fs -t ext4` SETS MORE ===
+    #
+    # MEASURED on the first NetBSD guest booted from these sets:
+    #
+    #     ext2fs: unsupported incompat features: 0x2000<INCOMPAT_CSUM_SEED>
+    #     no file system for ld0 (dev 0x1300)
+    #     cannot mount root, error = 79
+    #
+    # NetBSD's ext2fs does not list `metadata_csum_seed` in `EXT2F_INCOMPAT_SUPP`, which is exactly
+    # four bits:
+    #
+    #     EXT2F_INCOMPAT_SUPP = FTYPE | EXTENTS | FLEX_BG | 64BIT
+    #
+    # so a `mke2fs -t ext4` image - valid everywhere on Linux - is refused WHOLE over one optional
+    # checksum seed. The feature set is named instead, and `^` before a name DISABLES a default.
     raw = work / "rootfs.raw"
-    mke2fs_image(root, raw, size_mb=32768)
+    mke2fs_image(root, raw, size_mb=32768,
+                 features=["extent", "flex_bg", "64bit", "filetype",
+                           "^metadata_csum", "^metadata_csum_seed", "^has_journal",
+                           "^huge_file", "^dir_nlink", "^extra_isize"])
     to_qcow2(raw, work / (PREFIX + ".qcow2"))
     raw.unlink(missing_ok=True)
 
