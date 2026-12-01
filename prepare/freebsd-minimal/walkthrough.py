@@ -49,7 +49,23 @@ NEEDS = ['freebsd-kern.bin', 'freebsd.qcow2']
 # the devices. A walkthrough engine added the `-machine` itself; `launch` takes a VERBATIM argv and
 # adds nothing, so THIS FILE MUST CARRY IT. Without it qemu picked its default machine, no
 # accelerator, and a boot that never reached a QMP socket within the budget.
-MACHINE = 'microvm,accel=kvm,acpi=off,pic=off,rtc=on,pcie=off,graphics=off'
+# = `pic=on`, NOT `pic=off`: WITH THE PIC GONE, A MISSING APIC IS A PANIC ================
+#
+# MEASURED on install run 46753661679, the first FreeBSD kernel ever actually booted:
+#
+#     ---<<BOOT>>---
+#     panic: running without device atpic requires a local APIC
+#
+# `x86/x86/local_apic.c` raises that when NO apic enumerator claims the machine AND `DEV_ATPIC` is not
+# compiled in. This config has `device mptable` but not `device atpic`, so the machine depends
+# entirely on the MP table being found - and `pic=off` removes the 8259s while changing nothing about
+# where that table is. Keeping the PIC (`pic=on`, qemu's microvm default) means the legacy interrupt
+# path still exists if anything about APIC enumeration goes wrong, instead of a panic at time = 1.
+#
+# `acpi=off` STAYS, and is what the kernel's own hints say (`envvar hint.acpi.0.disabled="1"`). It is
+# the MP table, not ACPI, that brings up the local APIC here - see the long note on
+# `MPTABLE_LINUX_BUG_COMPAT` in `.github/freebsd-qemumicrovm.conf`.
+MACHINE = 'microvm,accel=kvm,acpi=off,pic=on,rtc=on,pcie=off,graphics=off'
 
 # = `freebsd.qcow2`, NOT `netbsd.qcow2` =================================================
 #
