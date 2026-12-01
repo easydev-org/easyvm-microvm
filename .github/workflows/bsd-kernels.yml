@@ -143,17 +143,23 @@ jobs:
           python3 -c "import easyvm, easyvm.assets, easyvm.oci; print('easyvm', easyvm.__version__)"
 
       - name: build and publish the toolchain
-        uses: easydev-org/easyactions/log-stream@main
-        with:
-          token: ${{ github.token }}
-          name: freebsd-toolchain
-          interval: "10"
-          max_bytes: "60000"
-          command: |
-            set -eu
-            export GITHUB_TOKEN="${{ github.token }}"
-            export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
-            PYTHONUNBUFFERED=1 python3 .github/freebsd-toolchain.py --work "$GITHUB_WORKSPACE"
+        # = NOT `log-stream`, BECAUSE IT SHOWED ONE LINE FOR TWENTY MINUTES =================
+        #
+        # MEASURED on runs 46729856218 and 46731615342: this step published exactly ONE line
+        # (`fetch ...src.txz`, 95 bytes) and nothing after it, while the job was demonstrably working -
+        # a probe proved the same `urllib` call reads 64 MiB in 0.9 s from a runner, and the job's own
+        # runner was assigned and its step `in_progress`.
+        #
+        # THE ACTION'S JOB IS TO MAKE A LONG STEP READABLE, and a step that looks frozen for half an
+        # hour is worse than one whose output arrives with the step. THIS ACTION'S OWN LOG IS
+        # STREAMED by GitHub for the duration of the step - the lines appear as the process writes
+        # them - which is exactly what was wanted, without a publish step in between that can drop
+        # everything after the first line.
+        run: |
+          set -eu
+          export GITHUB_TOKEN="${{ github.token }}"
+          export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
+          PYTHONUNBUFFERED=1 python3 -u .github/freebsd-toolchain.py --work "$GITHUB_WORKSPACE"
 
   freebsd-kernel:
     # IT CANNOT START UNTIL THE TOOLCHAIN IS PUBLISHED, because it does not build one. That is the
@@ -190,17 +196,13 @@ jobs:
           PYTHONUNBUFFERED=1 python3 .github/freebsd-toolchain.py --work "$GITHUB_WORKSPACE" --pull
 
       - name: build and publish the kernel
-        uses: easydev-org/easyactions/log-stream@main
-        with:
-          token: ${{ github.token }}
-          name: freebsd-microvm-kernel
-          interval: "10"
-          max_bytes: "60000"
-          command: |
-            set -eu
-            export GITHUB_TOKEN="${{ github.token }}"
-            export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
-            PYTHONUNBUFFERED=1 python3 .github/freebsd-kernel.py --work "$GITHUB_WORKSPACE"
+        # A `run:` STEP'S OWN LOG IS STREAMED BY GITHUB, which is what `log-stream` was there to
+        # provide and what it failed to do - see the note on the toolchain step above.
+        run: |
+          set -eu
+          export GITHUB_TOKEN="${{ github.token }}"
+          export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
+          PYTHONUNBUFFERED=1 python3 -u .github/freebsd-kernel.py --work "$GITHUB_WORKSPACE"
 
       - name: publish freebsd-kern.bin
         run: |
