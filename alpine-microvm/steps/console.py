@@ -63,22 +63,37 @@ BOOT_TIMEOUT = 180
 # adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
 # `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
 # daemon already owns, and the two would drift.
-ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', # = `-serial chardev:...`, NOT `-device isa-serial` ================================
-    #
-    # MEASURED on run 46704615236: THE GUEST STOPPED AT 0.275 SECONDS and the console never showed
-    # another byte. The kernel was fine - `CONFIG_SERIAL_8250=y`, `CONFIG_SERIAL_8250_CONSOLE=y` -
-    # but the DEVICE was never created, because
-    #
-    #     -device isa-serial,chardev=qga0
-    #
-    # NEEDS AN ISA BUS AND `-machine microvm` HAS NONE. microvm exposes virtio over MMIO and a few
-    # legacy devices; `qemu-system-x86_64 -machine microvm` has no `isa` bus at all, so the device is
-    # rejected or silently absent and every later line of the kernel goes to a console nobody reads.
-    #
-    # `-serial` IS THE MACHINE-LEVEL ATTACHMENT and it is what NetBSD's own MICROVM documentation
-    # uses (`-serial stdio` in its sample qemu line). This one points at the guest-agent chardev, so
-    # the console AND qga share the socket the daemon already expects.
-    '-serial', 'chardev:qga0', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
+# = TWO CHANNELS: THE CONSOLE AND THE GUEST AGENT ARE DIFFERENT PORTS ==============
+#
+# MEASURED, in two runs that each taught one half:
+#
+#   run 46704615236  `-device isa-serial,chardev=qga0` - THE GUEST STOPPED AT 0.275 s.
+#                    The kernel was fine (`CONFIG_SERIAL_8250=y`), but `-machine microvm` HAS NO ISA
+#                    BUS, so the device never existed and every line after 0.275 s went nowhere.
+#
+#   run 46706214389  `-serial chardev:qga0` - `console tail: (no console yet)` FOR THE WHOLE RUN.
+#                    `-serial` is the machine-level attachment and it works, but the DAEMON ONLY ADDS
+#                    `-serial file:<work>/console.log` WHEN THE ARGV HAS NO `-serial` AT ALL
+#                    (`hasSerial` in `internal/daemon/driver.go`). Naming one replaced the file the
+#                    daemon reads, so the console was live and unobservable.
+#
+# SO THEY ARE TWO PORTS, NAMED SEPARATELY: the guest agent keeps its own chardev and a
+# `virtserialport` device, and the console is `-serial file:console.log` - the exact spelling the
+# daemon would have used itself, and the file whose byte count `/api/state` reports.
+ARGS = ["-machine", MACHINE] + [
+    '-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768',
+    # the guest agent's own port
+    '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off',
+    '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
+    # and the CONSOLE, which the daemon reads as a file
+    '-serial', 'file:console.log',
+    '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target',
+    '-device', 'virtio-blk-device,drive=target',
+    '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no',
+    '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01',
+    '-kernel', 'microvm-bzImage',
+    '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4',
+]
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = [('vda', 180), ('localhost:~$', 180)]
