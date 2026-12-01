@@ -57,18 +57,21 @@ jobs:
         # NOT, and their absence is a `make` failure twenty minutes in rather than a clear message.
         run: |
           set -eu
-          missing=""
-          for t in gcc make flex bison bc ld perl; do
-            command -v "$t" >/dev/null || missing="$missing $t"
-          done
-          if [ -n "$missing" ]; then
-            apt-get update -qq
-            apt-get install -y -qq bc libelf-dev
-          fi
-          for t in gcc make flex bison bc ld perl; do
-            command -v "$t" >/dev/null || { echo "::error::missing $t"; exit 1; }
-          done
-          gcc --version | head -1
+          # = INSTALLED UNCONDITIONALLY, BECAUSE A MISSING HEADER IS NOT A MISSING COMMAND ====
+          #
+          # MEASURED on run 46694506130: the first version installed only when a COMMAND was absent,
+          # and gcc/make/flex/bison were all present - so nothing was installed - and the build then
+          # died on
+          #
+          #     tools/objtool/include/objtool/elf.h:10:10: fatal error: gelf.h: No such file
+          #
+          # `gelf.h` is `libelf-dev`, a HEADER package with no binary of its own. A command check
+          # cannot see it. `bc` is the same shape of dependency.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc libelf-dev libssl-dev flex bison \
+                                   libncurses-dev dwarves zstd xz-utils
+          echo "gcc: $(gcc --version | head -1)"
+          echo "gelf.h: $(test -f /usr/include/gelf.h && echo present || echo MISSING)"
           echo "jobs: $(nproc)"
 
       - name: build and publish
