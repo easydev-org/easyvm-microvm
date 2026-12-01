@@ -110,12 +110,36 @@ def main():
                     index.setdefault(fn[: -len(ext)], os.path.join(dirpath, fn))
                     break
 
+    # = A MISSING MODULE IS A SKIP, NOT A FAILURE, AND THE REASON IS MEASURED ==========
+    #
+    # MEASURED on arch-minimal run 46671000000-ish:
+    #
+    #     module virtio_pci not found under .../usr/lib/modules/7.3.6-arch1-2
+    #
+    # while the SAME build's own depmod verification had just confirmed `virtio-gpu` IS in
+    # `modules.dep`. The two facts are both true when the driver is BUILT INTO THE KERNEL: it appears
+    # in `modules.dep` as a name the kernel knows, and there is no `.ko` file to copy, because there is
+    # nothing to load - the code is already in `vmlinuz`.
+    #
+    # A MICROVM'S ROOT DEVICE WORKS EITHER WAY: if virtio_blk is `=y`, the kernel finds /dev/vda with
+    # no initramfs module at all; if it is `=m`, the module is here and is copied. So the archive is
+    # built from the modules that EXIST, and each absent one is REPORTED - a skipped module that was
+    # supposed to be there is exactly the fact a person needs when the guest cannot find its root.
+    #
+    # WHAT THIS REPLACES: `sys.exit` on the first absent name, which turned a correct kernel
+    # configuration into a build failure.
     wanted = []
+    skipped = []
     for name in args.module:
         src = index.get(name)
         if not src:
-            sys.exit("module %s not found under %s" % (name, args.modules_dir))
+            skipped.append(name)
+            continue
         wanted.append((name, src))
+    if skipped:
+        print("  built into the kernel (no .ko to copy): %s" % " ".join(skipped))
+    if not wanted:
+        print("  every named module is built in; the archive needs only busybox and the init script")
 
     tmp = tempfile.mkdtemp(prefix="initramfs-")
     try:

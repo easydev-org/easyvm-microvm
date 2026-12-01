@@ -303,21 +303,28 @@ def build(work: pathlib.Path, distro: str) -> None:
         raise BuildError("%s install" % spec["install"][0],
                          "no kernel under %s" % spec["kernel_glob"])
 
+    # = THE KERNEL VERSION IS FOUND ONCE, BEFORE EITHER INITRAMFS BRANCH ================
+    #
+    # MEASURED on run 46670993186 (leap-minimal):
+    #
+    #     UnboundLocalError: cannot access local variable 'kver' where it is not associated with a value
+    #
+    # `kver` was computed INSIDE `if spec["initramfs"]:` (alpine's branch) and READ inside the `else`
+    # (fedora's and leap's, which use make-initramfs.py). Python reports that as UnboundLocalError
+    # rather than NameError because the name IS assigned in the function - just on the other path.
+    #
+    # SO IT IS COMPUTED HERE, for both. THE VERSION COMES FROM `/lib/modules`, NOT FROM THE KERNEL'S
+    # FILENAME: MEASURED on Alpine 3.24, `boot/vmlinuz-virt` is the FILE and `lib/modules/6.18.65-0-virt`
+    # is the VERSION, and `mkinitfs` wants the second - stripping `vmlinuz-` off the first gave
+    # `virt`, and mkinitfs answered `/lib/modules/virt does not exist or is not a directory`.
+    kvers = sorted(d.name for d in (root / "lib/modules").iterdir() if d.is_dir()) \
+        if (root / "lib/modules").exists() else []
+    if not kvers:
+        raise BuildError("kernel", "no /lib/modules/* - the kernel package did not install")
+    kver = kvers[0]
+    log("kernel %s" % kver)
+
     if spec["initramfs"]:
-        # THE VERSION COMES FROM `/lib/modules`, NOT FROM THE KERNEL'S FILENAME.
-        #
-        # MEASURED on Alpine 3.24: `boot/vmlinuz-virt` is the FILE and `lib/modules/6.18.65-0-virt`
-        # is the VERSION, and `mkinitfs` wants the second. Stripping `vmlinuz-` off the first gave
-        # `virt`, and mkinitfs answered
-        #
-        #     /lib/modules/virt does not exist or is not a directory
-        #
-        kvers = sorted(d.name for d in (root / "lib/modules").iterdir() if d.is_dir()) \
-            if (root / "lib/modules").exists() else []
-        if not kvers:
-            raise BuildError("kernel", "no /lib/modules/* - the kernel package did not install")
-        kver = kvers[0]
-        log("kernel %s" % kver)
 
         if spec.get("initramfs_features"):
             conf = root / "etc/mkinitfs/mkinitfs.conf"
