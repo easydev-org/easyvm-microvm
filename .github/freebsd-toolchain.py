@@ -225,6 +225,21 @@ def main() -> int:
         say("toolchain ready at %s" % (work / "freebsd-obj"))
         return 0
 
+    # = BUILD MODE IS IDEMPOTENT: IF THE TAG IS ALREADY PUBLISHED, THAT IS THE TOOLCHAIN ======
+    #
+    # The tag hashes the source tarball AND the kernel config, so an artifact that exists under it
+    # was built from exactly these inputs. Rebuilding it would spend thirty minutes of clang to
+    # produce bytes the registry already holds - and MEASURED on run 46745869811, that is what every
+    # push-triggered run did, because the build had no such check.
+    #
+    # `--pull` is still the STRICT form (`freebsd-kernel` uses it and must never build); this only
+    # avoids re-doing WORK, it is not a fallback.
+    if not os.environ.get("EASYVM_TOOLCHAIN_REBUILD"):
+        if pull(work, tag):
+            say("the tag is already published; nothing to build")
+            return 0
+        say("no artifact under %s yet, so building it" % tag)
+
     # --- build it -----------------------------------------------------------------------
     if not (srcdir / "Makefile").exists():
         say("unpacking %s" % tar.name)
