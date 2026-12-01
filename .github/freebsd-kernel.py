@@ -131,6 +131,9 @@ def main() -> int:
     if not (srcdir / "Makefile").exists():
         tar = fetch("%s/%s" % (MIRROR, SOURCE % VERSION), work / "freebsd-src.txz")
         say("unpacking %s" % tar.name)
+        # `tar -C` NEEDS THE DIRECTORY TO EXIST. MEASURED on run 46703331607:
+        #     untar failed: tar: .../freebsd-src: Cannot open: No such file or directory
+        src.mkdir(parents=True, exist_ok=True)
         r = subprocess.run(["tar", "xJf", str(tar), "-C", str(src)],
                            capture_output=True, text=True)
         if r.returncode != 0:

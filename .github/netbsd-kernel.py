@@ -124,6 +124,15 @@ def main() -> int:
         for name, _mb in SOURCES:
             tar = fetch("%s/NetBSD-%s/source/sets/%s" % (MIRROR, VERSION, name), work / name)
             say("unpacking %s" % name)
+            # = `tar -C` NEEDS THE DIRECTORY TO EXIST, AND THE FIRST CI RUN PROVED IT ======
+            #
+            # MEASURED on run 46703331607:
+            #     untar src.tgz failed (exit 2):
+            #     tar: .../netbsd-src: Cannot open: No such file or directory
+            #
+            # `fetch` creates the parent of the FILE it writes, which is `work/` - not `work/netbsd-src/`.
+            # Every tarball unpacks into that one directory, so it is made once, before the loop.
+            src.mkdir(parents=True, exist_ok=True)
             run(["tar", "xzf", str(tar), "-C", str(src)], step="untar " + name)
     else:
         say("source tree already unpacked")
