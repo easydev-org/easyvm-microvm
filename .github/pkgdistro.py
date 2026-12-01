@@ -283,16 +283,27 @@ def build(work: pathlib.Path, distro: str) -> None:
     #
     # SO THE SEARCH IS BY SHAPE, not by one literal: `/boot/vmlinuz-*`, then `usr/lib/modules/*/vmlinuz`,
     # then `boot/vmlinuz-*`. The first list that is non-empty wins.
+    # = A BUILDER WITH NO `kernel_glob` PRODUCES NO KERNEL, AND THIS IS WHERE THAT IS HONOURED ==
+    #
+    # MEASURED on run 46703754418, the first run after alpine's `kernel_glob` became `None`:
+    #
+    #     TypeError: argument should be a str or an os.PathLike object where __fspath__ returns a
+    #     str, not 'NoneType'
+    #
+    # `root.glob(None)` - the check for the kernel was OUTSIDE the conditional that was meant to skip
+    # it, so `None` reached `glob`. The whole search now lives inside the conditional, and a builder
+    # without a kernel simply has an empty `kernels`.
     kernels = []
-    for pattern in (spec["kernel_glob"], "usr/lib/modules/*/vmlinuz", "lib/modules/*/vmlinuz"):
-        kernels = sorted(root.glob(pattern))
-        if kernels:
-            break
-    if not kernels:
-        log("package manager output:\n%s" % (install.stdout or install.stderr or "")[-2500:])
-        raise BuildError("%s install" % spec["install"][0],
-                         "no kernel under %s, usr/lib/modules/*/vmlinuz or lib/modules/*/vmlinuz"
-                         % spec["kernel_glob"])
+    if spec.get("kernel_glob"):
+        for pattern in (spec["kernel_glob"], "usr/lib/modules/*/vmlinuz", "lib/modules/*/vmlinuz"):
+            kernels = sorted(root.glob(pattern))
+            if kernels:
+                break
+        if not kernels:
+            log("package manager output:\n%s" % (install.stdout or install.stderr or "")[-2500:])
+            raise BuildError("%s install" % spec["install"][0],
+                             "no kernel under %s, usr/lib/modules/*/vmlinuz or lib/modules/*/vmlinuz"
+                             % spec["kernel_glob"])
 
     # = THE KERNEL VERSION IS FOUND ONCE, BEFORE EITHER INITRAMFS BRANCH ================
     #
