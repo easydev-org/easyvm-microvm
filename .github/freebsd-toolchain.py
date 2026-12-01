@@ -15,15 +15,13 @@ ONE TAG, built by one job and pulled by another - the same shape `freebsd-kern.b
 
 = THE TAG NAMES THE EXACT INPUTS, AND THAT IS THE WHOLE SAFETY PROPERTY ================
 
-    freebsd-toolchain-<VERSION>-<sha256 of src.txz>-<sha256 of the kernel config>
+    freebsd-toolchain-<VERSION>-<sha256 of src.txz>
 
-A toolchain built from one source tree against one config is NOT the toolchain for another:
-`freebsd-qemumicrovm.conf` carries `envvar` hints that are compiled INTO the kernel
-(`hint.uart.0.at="isa"`, `hint.acpi.0.disabled="1"`). Reusing the clang from before a config edit
-would silently build the old kernel - a wrong artifact that reports success.
+`kernel-toolchain` builds clang, lld and `config`; it does not read the kernel config, so the config
+is NOT an input and hashing it into this tag only made every config edit rebuild clang for nothing (see
+`artifact_tag`). The KERNEL's tag is separate and is rebuilt from the config on every run.
 
-`VERSION` ALONE WOULD BE WRONG for the same reason, and `latest` would be worse: a moving tag makes a
-rebuild unreproducible.
+`latest` would be wrong: a moving tag makes a rebuild unreproducible.
 
 = TWO MODES, AND THE PULL MODE HAS NO FALLBACK ========================================
 
@@ -129,11 +127,24 @@ def sha256_of(path: pathlib.Path) -> str:
 
 
 def artifact_tag(source_txz: pathlib.Path) -> str:
-    """`freebsd-toolchain-15.1-RELEASE-<src12>-<conf12>` - the exact inputs, in the name."""
-    conf = KERNEL_CONF_SOURCE if KERNEL_CONF_SOURCE.exists() else pathlib.Path("/dev/null")
-    return "%s-%s-%s-%s" % (ARTIFACT, VERSION,
-                            sha256_of(source_txz)[:12],
-                            sha256_of(conf)[:12])
+    """`freebsd-toolchain-15.1-RELEASE-<src12>` - the exact INPUTS TO THE TOOLCHAIN.
+
+    = THE KERNEL CONFIG IS NOT ONE OF THEM, AND HASHING IT COST FIFTY MINUTES PER TYPO =====
+    #
+    # `kernel-toolchain` builds clang, lld, `config` and the rest of the cross-build tools. It does
+    # NOT compile a kernel and it does NOT read the kernel config: `bmake kernel-toolchain` has no
+    # KERNCONF input at all. Hashing `freebsd-qemumicrovm.conf` into this tag therefore made every
+    # kernel-config edit - `device atpic`, a removed tunable, a comment - INVALIDATE a toolchain that
+    # those edits cannot affect. MEASURED three times on 2026-12-01: each config fix rebuilt clang for
+    # forty to fifty minutes.
+    #
+    # THE EARLIER REASONING WAS THAT `envvar` LINES ARE COMPILED INTO THE KERNEL, so a stale toolchain
+    # would silently build the old kernel. That is true of the KERNEL - and the kernel's own tag is
+    # separate (`freebsd-kern.bin`, rebuilt by `buildkernel` on every run, reading the config fresh
+    # from the checkout). It is simply false of the toolchain.
+    #
+    # The tag now names the source tree only, which is what the toolchain is built from."""
+    return "%s-%s-%s" % (ARTIFACT, VERSION, sha256_of(source_txz)[:12])
 
 
 def registry():
