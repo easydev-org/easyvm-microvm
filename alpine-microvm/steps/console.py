@@ -119,7 +119,23 @@ ARGS = ["-machine", MACHINE] + [
 ]
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
-WAITS = [('vda', 180), ('localhost:~$', 180)]
+# = THE PROMPT IS THE GUEST'S OWN, AND ITS NAME IS NOT THIS FILE'S TO GUESS ==========
+#
+# MEASURED on run 46709897549: the guest came up completely -
+#
+#     udhcpc: lease of 172.30.0.2 obtained from 172.30.0.1
+#      * Starting sshd ... [ ok ]
+#     easyvm-alpine:~$
+#
+# - and the wait still timed out 180 s later, because it was written for `localhost:~$`. The
+# hostname is `easyvm-alpine` BECAUSE `configure_guest` SET IT, so a prompt that says `localhost` is
+# a prompt from a guest whose hostname was never configured.
+#
+# SO THE WAIT IS FOR THE PROMPT ITSELF, NOT FOR A NAME IN IT: a `:~$` suffix appears on every busybox
+# ash prompt whatever the hostname, and `Starting local` is the LAST service OpenRC starts. Requiring
+# both means "the system finished booting AND gave a shell", without borrowing a value that lives in
+# another module.
+WAITS = [('vda', 180), ('Starting local', 180), (':~$', 180)]
 
 SETTLE_SECONDS = 20
 DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr
