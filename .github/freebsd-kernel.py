@@ -190,21 +190,24 @@ def main() -> int:
         "LC_ALL": "C",
     })
 
-    # --- 2. phase 1: the toolchain, which is the hard part ------------------------------
+    # = 2. THE TOOLCHAIN IS GIVEN TO US, NOT BUILT HERE ==================================
     #
-    # `config` IS BUILT HERE and it is what the plan failed on before this phase existed:
-    #     /bin/sh: 1: config: not found
-    kernel_toolchain_marker = obj / ".easyvm-kernel-toolchain-done"
-    if not kernel_toolchain_marker.exists():
-        say("phase 1/2: kernel-toolchain with %d job(s) - this builds FreeBSD's own clang and config"
-            % jobs)
-        run(["bmake", "-j%d" % jobs, "kernel-toolchain"], cwd=srcdir,
-            step="bmake kernel-toolchain", env=env)
-        kernel_toolchain_marker.write_text("ok\n")
-    else:
-        say("phase 1/2: kernel-toolchain already built")
-
-    # --- 3. phase 2: the FIRECRACKER kernel ---------------------------------------------
+    # `kernel-toolchain` builds FreeBSD's own clang, lld and `config` and is THIRTY TO SIXTY MINUTES
+    # - MEASURED on run 46725600731: the freebsd job started at 19:22 and published at 19:54,
+    # thirty-two minutes, almost all of it that phase.
+    #
+    # SO IT IS ITS OWN STEP AND ITS OWN ARTIFACT (`.github/freebsd-toolchain.py`): one job builds and
+    # publishes it, another pulls it and does nothing else. THIS SCRIPT IS THE SECOND KIND - it
+    # requires the toolchain to be present and FAILS if it is not. There is no fallback that builds
+    # one, because a build step that silently does thirty minutes of work is a build step whose time
+    # nobody can predict.
+    toolchain_marker = obj / ".easyvm-kernel-toolchain-done"
+    if not toolchain_marker.exists():
+        raise SystemExit(
+            "the FreeBSD toolchain is not present at %s. This script builds a KERNEL and expects "
+            "the toolchain to have been fetched by the step before it - see "
+            ".github/freebsd-toolchain.py. There is no fallback on purpose: a fallback here would "
+            "turn a missing artifact into a silent thirty-minute build." % obj)    # --- 3. phase 2: the FIRECRACKER kernel ---------------------------------------------
     say("phase 2/2: buildkernel KERNCONF=%s" % KERNEL_CONF)
     run(["bmake", "-j%d" % jobs, "buildkernel", "KERNCONF=" + KERNEL_CONF], cwd=srcdir,
         step="bmake buildkernel", env=env)

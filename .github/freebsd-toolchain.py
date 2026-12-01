@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""easyvm — BUILD FREEBYSD'S TOOLCHAIN, ONCE, AND PUBLISH IT AS ONE ARTIFACT.
+
+    python3 .github/freebsd-toolchain.py --work /work          # build + publish
+    python3 .github/freebsd-toolchain.py --work /work --pull   # fetch only, no fallback
+
+= THIS IS THE HALF OF THE FREEBSD BUILD THAT TAKES THIRTY MINUTES =====================
+
+`bmake kernel-toolchain` builds FreeBSD's OWN clang, lld, `config` and the rest of the cross-build
+tools. MEASURED on run 46725600731: the freebsd job started at 19:22 and published the kernel at
+19:54 - thirty-two minutes, almost all of it this phase. `buildkernel` is a few more.
+
+IT PRODUCED THIS BINARY ONCE AND THEN TOSSED IT, so every run paid again. It is now ONE ARTIFACT with
+ONE TAG, built by one job and pulled by another - the same shape `freebsd-kern.bin` already has.
+
+= THE TAG NAMES THE EXACT INPUTS, AND THAT IS THE WHOLE SAFETY PROPERTY ================
+
+    freebsd-toolchain-<VERSION>-<sha256 of src.txz>-<sha256 of the kernel config>
+
+A toolchain built from one source tree against one config is NOT the toolchain for another:
+`freebsd-qemumicrovm.conf` carries `envvar` hints that are compiled INTO the kernel
+(`hint.uart.0.at="isa"`, `hint.acpi.0.disabled="1"`). Reusing the clang from before a config edit
+would silently build the old kernel - a wrong artifact that reports success.
+
+`VERSION` ALONE WOULD BE WRONG for the same reason, and `latest` would be worse: a moving tag makes a
+rebuild unreproducible.
+
+= TWO MODES, AND THE PULL MODE HAS NO FALLBACK ========================================
+
+    --pull    fetch the artifact for the tag, and FAIL if it is not there. The caller is a build step
+              whose whole contract is "the toolchain is ready"; a fallback that built one would turn a
+              missing artifact into a silent thirty-minute build, which is exactly the cost this
+              script exists to remove.
+
+    (none)    build it, then publish. Publishing is the last step and its failure is FATAL here -
+              unlike the kernel build, where the artifact is the point and a cache miss is only slow.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import urllib.request
+
+VERSION = os.environ.get("FREEBSD_VERSION", "15.1-RELEASE")
+MIRROR = os.environ.get("FREEBSD_MIRROR", "https://download.freebsd.org/releases")
+SOURCE = "amd64/amd64/%s/src.txz"
+
+# THE SAME CONFIG THE KERNEL IS BUILT FROM. It is hashed into the tag, because its `envvar` lines are
+# compiled into the toolchain's `config` output.
+KERNEL_CONF = "QEMUMICROVM"
+KERNEL_CONF_SOURCE = pathlib.Path(__file__).resolve().parent / "freebsd-qemumicrovm.conf"
+
+# THE ARTIFACT NAMES ITSELF WITH THE TAG, so a reader of ghcr sees which source and config produced it.
+ARTIFACT = "freebsd-toolchain"
+
+
+def say(msg: str) -> None:
+    print("freebsd-toolchain: %s" % msg, flush=True)
+
+
+def fetch(url: str, dest: pathlib.Path) -> pathlib.Path:
+    if dest.exists() and dest.stat().st_size > 0:
+        say("%s already present (%d MiB)" % (dest.name, dest.stat().st_size >> 20))
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_suffix(dest.suffix + ".part")
+    say("fetch %s" % url)
+    with urllib.request.urlopen(url, timeout=1800) as r, open(part, "wb") as f:
+        shutil.copyfileobj(r, f, 1 << 20)
+    part.rename(dest)
+    say("%s: %d MiB" % (dest.name, dest.stat().st_size >> 20))
+    return dest
+
+
+def run(argv: list[str], *, cwd: pathlib.Path, step: str, env: dict[str, str]) -> None:
+    say("$ %s" % " ".join(argv[:5]))
+    r = subprocess.run(argv, cwd=str(cwd), env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-20:]
+        raise SystemExit("%s failed (exit %d):\n%s" % (step, r.returncode, "\n".join(tail)))
+
+
+def sha256_of(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def artifact_tag(source_txz: pathlib.Path) -> str:
+    """`freebsd-toolchain-15.1-RELEASE-<src12>-<conf12>` - the exact inputs, in the name."""
+    conf = KERNEL_CONF_SOURCE if KERNEL_CONF_SOURCE.exists() else pathlib.Path("/dev/null")
+    return "%s-%s-%s-%s" % (ARTIFACT, VERSION,
+                            sha256_of(source_txz)[:12],
+                            sha256_of(conf)[:12])
+
+
+def registry():
+    from easyvm.oci import Registry
+    repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", "easydev-org/easyvm-microvm")
+    return Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", "")), repo
+
+
+def pull(work: pathlib.Path, tag: str) -> bool:
+    """Fetch the toolchain artifact into `work/freebsd-obj`. False when the tag is not there."""
+    import asyncio
+    reg, repo = registry()
+    try:
+        asyncio.run(reg.pull(tag, work / "toolchain.tar.zst"))
+    except Exception as e:  # noqa: BLE001 - "not there" is the expected miss
+        say("no artifact under %s (%s)" % (tag, e))
+        return False
+    say("extracting %s" % tag)
+    obj = work / "freebsd-obj"
+    obj.mkdir(parents=True, exist_ok=True)
+    # THE ARCHIVE HOLDS THE OBJECT DIRECTORY'S CONTENTS, so it is unpacked INTO it and the paths stay
+    # whatever they were when it was made. `--dereference` is NOT used: FreeBSD's toolchain has
+    # symlinks that are part of it.
+    r = subprocess.run(["tar", "xf", str(work / "toolchain.tar.zst"), "-C", str(obj)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("could not unpack the toolchain artifact: %s" % (r.stderr or "")[-400:])
+    return True
+
+
+def package(work: pathlib.Path, obj: pathlib.Path) -> pathlib.Path:
+    """One archive of the object directory, which is everything `kernel-toolchain` produced."""
+    out = work / "toolchain.tar.zst"
+    say("packing %s" % obj)
+    r = subprocess.run(["tar", "--zstd", "-cf", str(out), "-C", str(obj), "."],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("could not pack the toolchain: %s" % (r.stderr or "")[-400:])
+    say("%s: %d MiB" % (out.name, out.stat().st_size >> 20))
+    return out
+
+
+def publish(work: pathlib.Path, archive: pathlib.Path, tag: str) -> None:
+    import asyncio
+    from easyvm.assets import push_many
+    reg, repo = registry()
+    say("publishing %s -> %s:%s" % (archive.name, repo, tag))
+    digests = asyncio.run(push_many(reg, [(tag, archive)]))
+    for t, d in digests.items():
+        say("  %s -> %s" % (t, d))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="freebsd-toolchain.py")
+    ap.add_argument("--work", default=os.environ.get("EASYVM_WORK", "/work"))
+    ap.add_argument("--jobs", type=int, default=0)
+    ap.add_argument("--pull", action="store_true",
+                    help="fetch the published toolchain and FAIL if it is not there")
+    a = ap.parse_args()
+
+    work = pathlib.Path(a.work)
+    work.mkdir(parents=True, exist_ok=True)
+    jobs = a.jobs or (os.cpu_count() or 4)
+
+    # THE SOURCE IS NEEDED IN BOTH MODES: the tag hashes its tarball, and the object directory's
+    # paths refer to a tree that has to exist for `bmake` to find its makefiles.
+    src = work / "freebsd-src"
+    srcdir = src / "usr/src"
+    tar = fetch("%s/%s" % (MIRROR, SOURCE % VERSION), work / "freebsd-src.txz")
+    tag = artifact_tag(tar)
+    say("tag: %s" % tag)
+
+    if a.pull:
+        if not pull(work, tag):
+            raise SystemExit(
+                "no FreeBSD toolchain under %s in the package. It is built by the "
+                "`freebsd-toolchain` job and this step does not build one: a fallback here would "
+                "hide a missing artifact behind thirty minutes of clang." % tag)
+        say("toolchain ready at %s" % (work / "freebsd-obj"))
+        return 0
+
+    # --- build it -----------------------------------------------------------------------
+    if not (srcdir / "Makefile").exists():
+        say("unpacking %s" % tar.name)
+        src.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run(["tar", "xJf", str(tar), "-C", str(src)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise SystemExit("untar failed: %s" % (r.stderr or "")[-500:])
+    conf = srcdir / "sys" / "amd64" / "conf" / KERNEL_CONF
+    if KERNEL_CONF_SOURCE.exists():
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(KERNEL_CONF_SOURCE, conf)
+
+    obj = work / "freebsd-obj"
+    env = dict(os.environ)
+    env.update({
+        "TARGET": "amd64",
+        "TARGET_ARCH": "amd64",
+        "MAKEOBJDIRPREFIX": str(obj),
+        "KERNCONF": KERNEL_CONF,
+        "LC_ALL": "C",
+    })
+    if shutil.which("bmake") is None:
+        raise SystemExit("bmake is not installed; it is Debian's package for FreeBSD's make")
+    say("building the toolchain with %d job(s)" % jobs)
+    run(["bmake", "-j%d" % jobs, "kernel-toolchain"], cwd=srcdir,
+        step="bmake kernel-toolchain", env=env)
+
+    # THE MARKER IS PART OF THE ARTIFACT: `freebsd-kernel.py` refuses to run without it, and that is
+    # how "the toolchain is ready" is a fact rather than an assumption.
+    (obj / ".easyvm-kernel-toolchain-done").write_text("built by freebsd-toolchain.py\n")
+
+    archive = package(work, obj)
+    publish(work, archive, tag)
+    say("done: toolchain published as %s" % tag)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

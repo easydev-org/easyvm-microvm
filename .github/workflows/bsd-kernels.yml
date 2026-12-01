@@ -87,39 +87,100 @@ jobs:
               print("  %s -> %s" % (tag, digest))
           PY
 
-  freebsd:
+  # = THE TOOLCHAIN IS ITS OWN JOB, AND IT IS THE ONLY THIRTY-MINUTE ONE ==================
+  #
+  # MEASURED on run 46725600731: the freebsd job started at 19:22 and published the kernel at 19:54 -
+  # thirty-two minutes, almost all of it `bmake kernel-toolchain`, which builds FreeBSD's own clang,
+  # lld and `config` from source. THE KERNEL ITSELF IS A FEW MORE.
+  #
+  # SO THEY ARE TWO JOBS AND TWO ARTIFACTS. This one builds the toolchain and publishes it under a tag
+  # that names its exact inputs; `freebsd-kernel` below PULLS it and has NO fallback - a build step
+  # that silently does thirty minutes of work is a step whose time nobody can predict.
+  #
+  # IT REBUILDS ONLY WHEN THE TAG IS ABSENT: a toolchain built from one source tree against one config
+  # is not the toolchain for another, and `freebsd-qemumicrovm.conf` carries `envvar` hints that are
+  # compiled into the kernel - so the tag hashes BOTH, and a config edit cannot reuse stale clang.
+  freebsd-toolchain:
     runs-on: ubuntu-24.04
-    # `kernel-toolchain` BUILDS FreeBSD's own CLANG, which is the expensive phase - thirty to sixty
-    # minutes, and the reason this timeout is larger than NetBSD's.
     timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: the FreeBSD cross-build dependencies
+        # = HEADERS, NOT TOOLS =============================================================
+        #
+        # MEASURED on run 46703763243: the first version installed `libarchive-tools` (bsdtar, and no
+        # headers) and the build died on
+        #
+        #     usr.bin/ar/acpyacc.y:35:10: fatal error: archive.h: No such file or directory
+        #
+        # `archive.h` is `libarchive-dev`. The rest is what `kernel-toolchain` LINKS AGAINST: it builds
+        # bmake, config, yacc, flex and a complete clang, so it wants the parser generators and the
+        # bz2/lzma/zstd/termcap/editline headers on the HOST before any of that can start.
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bmake build-essential libarchive-dev libbz2-dev \
+                                   liblzma-dev libzstd-dev zlib1g-dev libncurses-dev \
+                                   libssl-dev libedit-dev pkg-config zstd
+          test -f /usr/include/archive.h
+          bmake -V MAKE_VERSION 2>/dev/null || echo "bmake present"
+
+      - name: the client package, for its ghcr push and pull code
+        run: |
+          set -eu
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
+          python3 -c "import easyvm, easyvm.assets, easyvm.oci; print('easyvm', easyvm.__version__)"
+
+      - name: build and publish the toolchain
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: freebsd-toolchain
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            export GITHUB_TOKEN="${{ github.token }}"
+            export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
+            PYTHONUNBUFFERED=1 python3 .github/freebsd-toolchain.py --work "$GITHUB_WORKSPACE"
+
+  freebsd-kernel:
+    # IT CANNOT START UNTIL THE TOOLCHAIN IS PUBLISHED, because it does not build one. That is the
+    # whole point of the split: a missing artifact fails THIS job in seconds rather than turning into
+    # thirty minutes of clang inside it.
+    needs: freebsd-toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
       - name: bmake, without which no FreeBSD makefile can be read
         # MEASURED: GNU make answers `Makefile:127: *** missing separator` on FreeBSD's makefiles.
-        # `bmake` is Debian's package for the same tool.
         run: |
           set -eu
           sudo apt-get update -qq
-          # = THE HEADERS, NOT THE TOOLS ==================================================
-          #
-          # MEASURED on run 46703763243:
-          #
-          #     usr.bin/ar/acpyacc.y:35:10: fatal error: archive.h: No such file or directory
-          #
-          # `archive.h` is libarchive's HEADER, which is `libarchive-dev`. The first version installed
-          # `libarchive-tools`, which carries `bsdtar` and `bsdcpio` and no headers at all - the same
-          # class of mistake as `bc` being a header-shaped dependency the Linux kernel needed.
-          #
-          # AND THE REST ARE THE ONES FreeBSD's OWN `kernel-toolchain` LINKS AGAINST: it builds bmake,
-          # config, yacc, flex and a complete clang, so it wants the lexer/parser generators and the
-          # crypto and termcap headers on the HOST before any of that can start.
           sudo apt-get install -y -qq bmake build-essential libarchive-dev libbz2-dev \
                                    liblzma-dev libzstd-dev zlib1g-dev libncurses-dev \
-                                   libssl-dev libedit-dev pkg-config
-          bmake -V MAKE_VERSION 2>/dev/null || bmake -v 2>/dev/null || echo "bmake present"
+                                   libssl-dev libedit-dev pkg-config zstd
+          bmake -V MAKE_VERSION 2>/dev/null || echo "bmake present"
 
-      - name: build and publish
+      - name: the client package, for its ghcr push and pull code
+        run: |
+          set -eu
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
+
+      - name: fetch the toolchain, with NO fallback
+        # IT FAILS HERE, IN SECONDS, IF THE ARTIFACT IS MISSING - rather than building one.
+        run: |
+          set -eu
+          export GITHUB_TOKEN="${{ github.token }}"
+          export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
+          PYTHONUNBUFFERED=1 python3 .github/freebsd-toolchain.py --work "$GITHUB_WORKSPACE" --pull
+
+      - name: build and publish the kernel
         uses: easydev-org/easyactions/log-stream@main
         with:
           token: ${{ github.token }}
@@ -135,8 +196,6 @@ jobs:
       - name: publish freebsd-kern.bin
         run: |
           set -eu
-          python3 -m pip install --quiet --upgrade pip
-          python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
           export GITHUB_TOKEN="${{ github.token }}"
           export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
           PYTHONUNBUFFERED=1 python3 - <<'PY'
