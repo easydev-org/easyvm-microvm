@@ -76,7 +76,30 @@ MIRROR = os.environ.get("FREEBSD_MIRROR", "https://download.freebsd.org/releases
 # and `sys/` comes with it - there is no separate `syssrc` to fetch.
 SOURCE = "amd64/amd64/%s/src.txz"
 
-KERNEL_CONF = "FIRECRACKER"
+# = `QEMUMICROVM`, NOT `FIRECRACKER`, AND THE CONFIG FILE SAYS WHY =====================
+#
+# FreeBSD's `sys/amd64/conf/FIRECRACKER` was written for AWS FIRECRACKER, and it bakes that
+# hypervisor's quirks into the kernel as `envvar` hints - because PVH bypasses the loader and there is
+# no `loader.conf` to override them:
+#
+#     envvar hw.broken_txfifo="1"        "Firecracker seems to have a bug in its UART emulation"
+#     options MPTABLE_LINUX_BUG_COMPAT   "Firecracker relies on these bugs"
+#
+# MEASURED on qemu's `-machine microvm`: that kernel boots, prints 30 lines, and STOPS at
+#
+#     ioapic0 <Version 2.0> irqs 0-23
+#
+# with no further output under every combination of `acpi=on/off`, `pic=on/off`, `-m 512/1024`, with
+# and without `virtio-blk`. THE WORKAROUNDS ARE FOR A HYPERVISOR THIS IS NOT.
+#
+# So `.github/freebsd-qemumicrovm.conf` is the same kernel with those two removed and the reasoning
+# written beside each, and it is copied into the source tree at build time. Everything else - the
+# virtio-MMIO bus, the ISA uart hint, `NO_LEGACY_PCIB`, `acpi.0.disabled` - is identical, because
+# qemu's microvm and Firecracker agree on those.
+KERNEL_CONF = "QEMUMICROVM"
+# THE CONFIG IS A FILE IN THIS REPOSITORY, not a string: it is 190 lines with comments and it is the
+# difference between a guest that boots and one that stops at an ioapic line.
+KERNEL_CONF_SOURCE = pathlib.Path(__file__).resolve().parent / "freebsd-qemumicrovm.conf"
 
 
 def say(msg: str) -> None:
@@ -140,7 +163,12 @@ def main() -> int:
             raise SystemExit("untar failed: %s" % (r.stderr or "")[-500:])
     else:
         say("source tree already unpacked")
+    # THE CONFIG IS COPIED IN FROM THIS REPOSITORY, every run, so an edit here takes effect.
     conf = srcdir / "sys" / "amd64" / "conf" / KERNEL_CONF
+    if KERNEL_CONF_SOURCE.exists():
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(KERNEL_CONF_SOURCE, conf)
+        say("config: %s from this repository" % KERNEL_CONF_SOURCE.name)
     if not conf.exists():
         raise SystemExit("no sys/amd64/conf/%s - the source tree is wrong for this version"
                          % KERNEL_CONF)
