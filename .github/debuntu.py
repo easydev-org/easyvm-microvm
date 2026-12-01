@@ -150,6 +150,20 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     # the file is absent, and there is no /proc in this container, so the read fails with EINVAL
     # (`Function not implemented`). The file's existence is enough - systemd generates a real one on
     # first boot when it is empty - so an empty one is written before any package is configured.
+    # = dpkg WRITES A LOG AND NEEDS /dev/pts TO OPEN IT =================================
+    #
+    # MEASURED on run 46685943480's ubuntu-minimal:
+    #
+    #     E: Can not write log (Is /dev/pts mounted?) - posix_openpt (2: No such file or directory)
+    #     dpkg: error processing package systemd (--configure)
+    #
+    # `device_nodes` makes `/dev/ptmx` and `/dev/tty` but NOT the `/dev/pts` DIRECTORY that the
+    # matching slave devices live in, so `posix_openpt` answers ENOENT and dpkg treats its own log
+    # failure as the package failing. An empty directory is what it needs: the master/slave pair is
+    # allocated by the kernel when something opens it, and the chroot only has to have the mountpoint.
+    pts = root / "dev/pts"
+    pts.mkdir(parents=True, exist_ok=True)
+
     machine_id = root / "etc/machine-id"
     machine_id.parent.mkdir(parents=True, exist_ok=True)
     if not machine_id.exists():
