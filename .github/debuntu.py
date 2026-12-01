@@ -38,6 +38,25 @@ from guestcfg import build_resolver, configure_guest, fetch_tarball
 MODULES = ["virtio_blk", "virtio_pci", "virtio_net", "virtio_gpu", "virtio_console", "ext4"]
 
 
+def _apt_prepare_http_sources(root: pathlib.Path) -> None:
+    """Write the sources as `http://` so the FIRST update needs no certificate.
+
+    THE ORDER IS FORCED BY TWO MEASURED FACTS: this runner blocks port 80 to the Ubuntu archive
+    (so https is required eventually), and a chroot from a base tarball has no certificate store
+    (so https cannot work yet). `ca-certificates` is what breaks the circle - but it has to be
+    installed over http, which means the sources are http for exactly one update.
+    """
+    for candidate in ("etc/apt/sources.list", "etc/apt/sources.list.d/ubuntu.sources"):
+        src = root / candidate
+        if not src.exists():
+            continue
+        text = src.read_text(errors="replace")
+        reverted = (text.replace("https://archive.ubuntu.com/", "http://archive.ubuntu.com/")
+                        .replace("https://security.ubuntu.com/", "http://security.ubuntu.com/"))
+        if reverted != text:
+            src.write_text(reverted)
+
+
 def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> None:
     work = pathlib.Path(work)
     root = work / "root"
@@ -98,6 +117,28 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     # turning off certificate checking for a package manager is the wrong trade.
     #
     # IT IS ALSO WHAT THE GUEST NEEDS LATER (`curl https://...`), so this is not a build-only hack.
+    # = THE STORE NEEDS `ca-certificates` ITSELF, NOT A COPY OF THE FILES ===========
+    #
+    # MEASURED on run 46683129900-ish: 149 certificate files were copied from the build host - the
+    # log says `ca-certificates: 149 file(s) copied from the build host` - and apt STILL answered
+    #
+    #     SSL connection failed: error:0A000086:SSL routines::certificate verify failed
+    #
+    # because a certificate store is not only the `.pem` files: `/etc/ssl/certs/ca-certificates.crt`
+    # is a MERGED BUNDLE, and the hashed symlinks beside it (`/etc/ssl/certs/<hash>.0`) are what the
+    # OpenSSL an apt links against actually opens. Copying files produces neither, so the store looks
+    # populated and resolves nothing.
+    #
+    # SO THE PACKAGE IS INSTALLED FIRST, from `http://` sources (which need no certificate at all),
+    # and the `https://` rewrite happens AFTER it - the one order in which this can work with a
+    # chroot that starts with no store and a runner that blocks port 80.
+    _apt_prepare_http_sources(root)
+    chroot(root, ["apt-get", "update", "-qq", "-o", "Acquire::Retries=3"],
+           step="apt-get update (http, for ca-certificates)")
+    chroot(root, ["apt-get", "install", "-y", "-qq", "--no-install-recommends", "ca-certificates"],
+           step="apt-get install ca-certificates")
+    log("ca-certificates installed from the guest's own package")
+
     host_certs = pathlib.Path("/etc/ssl/certs")
     if host_certs.is_dir():
         dst = root / "etc/ssl/certs"
