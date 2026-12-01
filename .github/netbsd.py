@@ -144,8 +144,35 @@ def build(work: pathlib.Path) -> None:
     if shutil.which("makefs") is None:
         raise BuildError("makefs", "makefs is not installed; it is Debian's package for NetBSD's "
                                    "filesystem builder and it is what writes a native FFS image")
-    run(["makefs", "-t", "ffs", "-s", "32768m", "-o", "version=2",
-         str(raw), str(root)], step="makefs (native FFS)")
+    # = `-o version=2` IS UFS2, AND WITHOUT IT `makefs` WRITES UFS1 ==================
+    #
+    # MEASURED, by reading each superblock's `fs_magic` at offset 8192+1372:
+    #
+    #     makefs -t ffs -s 8m out.img dir              -> 0x11954     UFS1
+    #     makefs -t ffs -s 8m -o version=2 out.img dir -> 0x19540119  UFS2
+    #
+    # THE DEFAULT IS UFS1, which is the 1980s layout: 32-bit block pointers and 32-bit timestamps,
+    # so it cannot describe a file larger than 2 GiB or a time after January 2038. NetBSD's own
+    # `newfs` has defaulted to UFS2 since 2.0, and 11.1's kernel supports both.
+    #
+    # SO THE VERSION IS NAMED RATHER THAN INHERITED. A default that is older than the operating
+    # system it is being written for is exactly the kind of thing that works until it does not.
+    # = 4 GiB, BECAUSE DEBIAN'S `makefs` OVERFLOWS ABOVE SOME SIZE =====================
+    #
+    # MEASURED on run 46713348662, with `-s 32768m`:
+    #
+    #     makefs: bread: lseek 4196144 (-2146541568): Invalid argument
+    #
+    # A NEGATIVE OFFSET. That is a 32-bit signed overflow inside the tool, not a disk limit: the same
+    # command at `-s 4g` completes (`makefs -t ffs -s 4g -o version=2 out.img /etc` -> Image complete,
+    # 4.0 GiB). NetBSD's own `makefs` computes these offsets in `off_t`; this is Debian's port of it
+    # and the arithmetic breaks somewhere between.
+    #
+    # 4 GiB IS ALSO THE RIGHT SIZE FOR THIS GUEST. The release sets unpack to about 400 MiB, so a
+    # 4 GiB filesystem leaves nine tenths free - and the disk is `qemu-img`-compressed afterwards, so
+    # the unused space costs the artifact nothing.
+    run(["makefs", "-t", "ffs", "-s", "4g", "-o", "version=2",
+         str(raw), str(root)], step="makefs (native FFS, UFS2)")
     to_qcow2(raw, work / (PREFIX + ".qcow2"))
     raw.unlink(missing_ok=True)
 
