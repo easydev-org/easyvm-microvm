@@ -44,125 +44,104 @@ from __future__ import annotations
 # plus cloud-init, `tinycloud` the minimal one. `default` is what a microvm wants - cloud-init is a
 # first-boot agent for a cloud platform, and this repository configures its own guests.
 CATALOGUE: dict[str, tuple[str, str, bool, str, str]] = {
-    # ---- almalinux: cloud + default, 8/9/10 -----------------------------------------
-    "almalinux/8/cloud":      ("8",   "cloud",   True, "20261130_23:08", "RHEL 8 clone"),
-    "almalinux/8/default":    ("8",   "default", True, "20261130_23:08", ""),
-    "almalinux/9/cloud":      ("9",   "cloud",   True, "20261130_23:08", "RHEL 9 clone"),
-    "almalinux/9/default":    ("9",   "default", True, "20261130_23:08", ""),
-    "almalinux/10/cloud":     ("10",  "cloud",   True, "20261130_23:08", ""),
-    "almalinux/10/default":   ("10",  "default", True, "20261130_23:08", ""),
-    # ---- alpine: cloud / default / tinycloud ---------------------------------------
-    "alpine/3.24/cloud":      ("3.24", "cloud",     True, "20261201_13:00", ""),
+    # = TWO PER DISTRIBUTION: THE NEWEST STABLE AND THE ROLLING ONE ======================
+    #
+    # A CATALOGUE IS NOT A MUSEUM. Every older release an image site keeps is a row nobody builds,
+    # and the cost is not disk - it is that "which version" stops having an answer. So each
+    # distribution keeps THE NEWEST STABLE and, where it publishes one, THE ROLLING BRANCH. Older
+    # releases are one line away if a leg ever needs to pin one.
+    #
+    # EVERY VARIANT IS KEPT, because a variant is a DIFFERENT IMAGE, not a different version:
+    # `cloud` carries cloud-init, `tinycloud` is minimal, `desktop` has a session, and freebsd's
+    # `+ufs`/`+zfs` are different filesystems - each is a build this repository could make.
+    #
+    # ---- almalinux: 10 is newest; no rolling branch -------------------------------
+    "almalinux/10/cloud":     ("10", "cloud",   True, "20261130_23:08", ""),
+    "almalinux/10/default":   ("10", "default", True, "20261130_23:08", ""),
+    # ---- alpine: 3.24 stable, edge rolling ----------------------------------------
+    "alpine/3.24/cloud":      ("3.24", "cloud",     True, "20261201_13:00", "stable"),
     "alpine/3.24/default":    ("3.24", "default",   True, "20261201_13:00", "BUILT"),
     "alpine/3.24/tinycloud":  ("3.24", "tinycloud", True, "20261201_13:00", "minimal"),
-    # ---- alt: Sisyphus=rolling, p11=stable -----------------------------------------
+    "alpine/edge/cloud":      ("edge", "cloud",     True, "20261201_13:00", "rolling"),
+    "alpine/edge/default":    ("edge", "default",   True, "20261201_13:00", ""),
+    "alpine/edge/tinycloud":  ("edge", "tinycloud", True, "20261201_13:00", ""),
+    # ---- alt: p11 stable, Sisyphus rolling ----------------------------------------
+    "alt/p11/default":        ("p11",      "default", True, "20261201_01:39", "stable"),
     "alt/Sisyphus/default":   ("Sisyphus", "default", True, "20261201_01:17", "rolling"),
-    "alt/p11/default":        ("p11",      "default", True, "20261201_01:39", ""),
-    # ---- archlinux: cloud + default ------------------------------------------------
-    "archlinux/current/cloud":   ("current", "cloud",   True, "20261118_04:18", ""),
+    # ---- archlinux: rolling only, so one branch -----------------------------------
+    "archlinux/current/cloud":   ("current", "cloud",   True, "20261118_04:18", "rolling"),
     "archlinux/current/default": ("current", "default", True, "20261118_04:18", "BUILT"),
-    # ---- cachyos: cloud + default --------------------------------------------------
+    # ---- cachyos: rolling only ----------------------------------------------------
     "cachyos/current/cloud":   ("current", "cloud",   True, "20261126_22:56", "Arch-based"),
     "cachyos/current/default": ("current", "default", True, "20261126_22:56", ""),
-    # ---- centos: 9/10-Stream -------------------------------------------------------
-    "centos/9-Stream/cloud":   ("9-Stream",  "cloud",   True, "20261117_07:36", ""),
-    "centos/9-Stream/default": ("9-Stream",  "default", True, "20261117_07:36", ""),
-    "centos/10-Stream/cloud":  ("10-Stream", "cloud",   True, "20261117_07:36", ""),
-    "centos/10-Stream/default":("10-Stream", "default", True, "20261117_07:36", ""),
-    # ---- debian: bookworm / forky / trixie, cloud + default ------------------------
-    "debian/bookworm/cloud":   ("bookworm", "cloud",   True, "20261201_05:24", "stable-1"),
-    "debian/bookworm/default": ("bookworm", "default", True, "20261201_05:24", ""),
-    "debian/trixie/cloud":     ("trixie",   "cloud",   True, "20261201_05:24", "stable"),
-    "debian/trixie/default":   ("trixie",   "default", True, "20261201_05:24", ""),
-    "debian/forky/cloud":      ("forky",    "cloud",   True, "20261201_05:24", "testing"),
-    "debian/forky/default":    ("forky",    "default", True, "20261201_05:24", ""),
-    # ---- fedora: 43/44/45, cloud + default -----------------------------------------
-    "fedora/43/cloud":   ("43", "cloud",   True, "20261130_20:33", ""),
-    "fedora/43/default": ("43", "default", True, "20261130_20:33", ""),
-    "fedora/44/cloud":   ("44", "cloud",   True, "20261130_20:33", ""),
-    "fedora/44/default": ("44", "default", True, "20261130_20:33", ""),
+    # ---- centos: 10-Stream is both the newest and the rolling form -----------------
+    "centos/10-Stream/cloud":   ("10-Stream", "cloud",   True, "20261117_07:36", ""),
+    "centos/10-Stream/default": ("10-Stream", "default", True, "20261117_07:36", ""),
+    # ---- debian: trixie stable, forky testing -------------------------------------
+    "debian/trixie/cloud":     ("trixie", "cloud",   True, "20261201_05:24", "stable"),
+    "debian/trixie/default":   ("trixie", "default", True, "20261201_05:24", ""),
+    "debian/forky/cloud":      ("forky",  "cloud",   True, "20261201_05:24", "testing"),
+    "debian/forky/default":    ("forky",  "default", True, "20261201_05:24", ""),
+    # ---- devuan: daedalus stable, excalibur testing -------------------------------
+    "devuan/daedalus/cloud":    ("daedalus",  "cloud",   False, "20261201_11:50", "container only"),
+    "devuan/daedalus/default":  ("daedalus",  "default", False, "20261201_11:50", ""),
+    "devuan/excalibur/default": ("excalibur", "default", False, "20261201_11:50", "testing"),
+    # ---- fedora: 45 is newest; rawhide is not published here ----------------------
     "fedora/45/cloud":   ("45", "cloud",   True, "20261130_20:33", ""),
     "fedora/45/default": ("45", "default", True, "20261130_20:33", ""),
-    # ---- freebsd: 14.5/15.0/15.1, cloud+ufs / cloud+zfs / default+ufs / default+zfs
-    "freebsd/14.5/cloud+ufs":   ("14.5", "cloud+ufs",   True, "20261201_10:35", "PVH"),
-    "freebsd/14.5/cloud+zfs":   ("14.5", "cloud+zfs",   True, "20261201_10:35", "PVH"),
-    "freebsd/14.5/default+ufs": ("14.5", "default+ufs", True, "20261201_10:38", "PVH"),
-    "freebsd/14.5/default+zfs": ("14.5", "default+zfs", True, "20261201_10:35", "PVH"),
-    "freebsd/15.0/cloud+ufs":   ("15.0", "cloud+ufs",   True, "20261109_10:35", ""),
-    "freebsd/15.0/cloud+zfs":   ("15.0", "cloud+zfs",   True, "20261109_10:35", ""),
-    "freebsd/15.0/default+ufs": ("15.0", "default+ufs", True, "20261109_10:35", ""),
-    "freebsd/15.0/default+zfs": ("15.0", "default+zfs", True, "20261109_10:35", ""),
-    "freebsd/15.1/cloud+ufs":   ("15.1", "cloud+ufs",   True, "20261201_10:35", ""),
-    "freebsd/15.1/cloud+zfs":   ("15.1", "cloud+zfs",   True, "20261201_10:35", ""),
+    # ---- freebsd: 15.1 stable; +ufs and +zfs are different filesystems ------------
+    "freebsd/15.1/cloud+ufs":   ("15.1", "cloud+ufs",   True, "20261201_10:35", "PVH"),
+    "freebsd/15.1/cloud+zfs":   ("15.1", "cloud+zfs",   True, "20261201_10:35", "PVH"),
     "freebsd/15.1/default+ufs": ("15.1", "default+ufs", True, "20261201_10:35", "BUILT"),
     "freebsd/15.1/default+zfs": ("15.1", "default+zfs", True, "20261201_10:35", ""),
-    # ---- gentoo: openrc / systemd --------------------------------------------------
+    # ---- gentoo: rolling, two init systems ---------------------------------------
     "gentoo/current/openrc":  ("current", "openrc",  True, "20261201_16:07", "rolling"),
     "gentoo/current/systemd": ("current", "systemd", True, "20261201_16:07", ""),
-    # ---- netbsd --------------------------------------------------------------------
-    "netbsd/11.0/default": ("11.0", "default", True, "20261109_04:27", "MICROVM kernel"),
-    "netbsd/11.1/default": ("11.1", "default", True, "20261201_04:27", "BUILT"),
-    # ---- nixos ---------------------------------------------------------------------
-    "nixos/26.05/default":    ("26.05",    "default", True, "20261201_01:08", ""),
-    "nixos/26.11/default":    ("26.11",    "default", True, "20261201_01:09", "BUILT"),
+    # ---- netbsd: 11.1 ------------------------------------------------------------
+    "netbsd/11.1/default": ("11.1", "default", True, "20261201_04:27", "MICROVM kernel, BUILT"),
+    # ---- nixos: 26.11 stable, unstable rolling -----------------------------------
+    "nixos/26.11/default":    ("26.11",    "default", True, "20261201_01:09", "stable, BUILT"),
     "nixos/unstable/default": ("unstable", "default", True, "20261201_01:09", "rolling"),
-    # ---- openeuler -----------------------------------------------------------------
+    # ---- openeuler ---------------------------------------------------------------
     "openeuler/24.03/cloud":   ("24.03", "cloud",   True, "20261201_15:48", ""),
     "openeuler/24.03/default": ("24.03", "default", True, "20261201_15:48", ""),
-    # ---- opensuse ------------------------------------------------------------------
-    "opensuse/16.0/cloud":           ("16.0",       "cloud",       True, "20261201_04:20", ""),
-    "opensuse/16.0/default":         ("16.0",       "default",     True, "20261201_04:20", ""),
-    "opensuse/16.1/cloud":           ("16.1",       "cloud",       True, "20261201_04:20", ""),
-    "opensuse/16.1/default":         ("16.1",       "default",     True, "20261201_04:20", ""),
-    "opensuse/tumbleweed/cloud":     ("tumbleweed", "cloud",       True, "20261201_04:20", "rolling"),
-    "opensuse/tumbleweed/default":   ("tumbleweed", "default",     True, "20261201_04:20", ""),
-    "opensuse/tumbleweed/desktop-kde":("tumbleweed","desktop-kde", True, "20261201_04:20", "VM only, no container"),
-    # ---- openwrt -------------------------------------------------------------------
-    "openwrt/25.12/default":    ("25.12",    "default", True, "20261201_11:57", "router"),
+    # ---- opensuse: 16.1 stable, tumbleweed rolling --------------------------------
+    "opensuse/16.1/cloud":            ("16.1",       "cloud",       True, "20261201_04:20", "stable"),
+    "opensuse/16.1/default":          ("16.1",       "default",     True, "20261201_04:20", ""),
+    "opensuse/tumbleweed/cloud":      ("tumbleweed", "cloud",       True, "20261201_04:20", "rolling"),
+    "opensuse/tumbleweed/default":    ("tumbleweed", "default",     True, "20261201_04:20", ""),
+    "opensuse/tumbleweed/desktop-kde":("tumbleweed", "desktop-kde", True, "20261201_04:20", "VM only"),
+    # ---- openwrt: 25.12 stable, snapshot rolling ----------------------------------
+    "openwrt/25.12/default":    ("25.12",    "default", True, "20261201_11:57", "stable, router"),
     "openwrt/snapshot/default": ("snapshot", "default", True, "20261201_11:57", "rolling"),
-    # ---- oracle --------------------------------------------------------------------
-    "oracle/8/cloud":    ("8",  "cloud",   False, "20261201_09:32", "container only"),
-    "oracle/8/default":  ("8",  "default", False, "20261201_08:40", "container only"),
-    "oracle/9/cloud":    ("9",  "cloud",   False, "20261201_07:49", "container only"),
-    "oracle/9/default":  ("9",  "default", False, "20261201_07:49", "container only"),
+    # ---- oracle: 10 is newest; container only ------------------------------------
     "oracle/10/cloud":   ("10", "cloud",   False, "20261201_07:48", "container only"),
-    "oracle/10/default": ("10", "default", False, "20261201_07:46", "container only"),
-    # ---- rockylinux ----------------------------------------------------------------
-    "rockylinux/8/cloud":    ("8",  "cloud",   True, "20261201_02:06", ""),
-    "rockylinux/8/default":  ("8",  "default", True, "20261201_02:06", ""),
-    "rockylinux/9/cloud":    ("9",  "cloud",   True, "20261201_02:06", ""),
-    "rockylinux/9/default":  ("9",  "default", True, "20261201_02:06", ""),
+    "oracle/10/default": ("10", "default", False, "20261201_07:46", ""),
+    # ---- plamo -------------------------------------------------------------------
+    "plamo/9.x/default": ("9.x", "default", False, "20261201_01:33", "container only"),
+    # ---- rockylinux: 10 is newest ------------------------------------------------
     "rockylinux/10/cloud":   ("10", "cloud",   True, "20261201_02:06", ""),
     "rockylinux/10/default": ("10", "default", True, "20261201_02:06", ""),
-    # ---- ubuntu: jammy / noble / resolute / stonking, cloud + default + desktop ----
-    "ubuntu/jammy/cloud":     ("jammy",    "cloud",   True, "20261201_07:42", "22.04"),
-    "ubuntu/jammy/default":   ("jammy",    "default", True, "20261201_07:42", ""),
-    "ubuntu/jammy/desktop":   ("jammy",    "desktop", True, "20261201_07:42", "VM only"),
-    "ubuntu/noble/cloud":     ("noble",    "cloud",   True, "20261201_07:42", "24.04"),
-    "ubuntu/noble/default":   ("noble",    "default", True, "20261201_07:42", ""),
-    "ubuntu/noble/desktop":   ("noble",    "desktop", True, "20261201_07:42", "VM only"),
-    "ubuntu/resolute/cloud":  ("resolute", "cloud",   True, "20261201_07:42", "26.04"),
-    "ubuntu/resolute/default":("resolute", "default", True, "20261201_07:42", ""),
-    "ubuntu/resolute/desktop":("resolute", "desktop", True, "20261201_07:42", "VM only"),
-    "ubuntu/stonking/cloud":  ("stonking", "cloud",   True, "20261201_07:42", "26.10"),
-    "ubuntu/stonking/default":("stonking", "default", True, "20261201_07:42", "BUILT"),
-    "ubuntu/stonking/desktop":("stonking", "desktop", True, "20261201_07:42", "VM only"),
-    # ---- container-only distributions ----------------------------------------------
-    "amazonlinux/2023/default": ("2023",    "default", False, "20261201_05:09", "container only"),
-    "busybox/1.38.0/default":   ("1.38.0",  "default", False, "20261201_06:00", "container only"),
-    "devuan/daedalus/cloud":    ("daedalus", "cloud",  False, "20261201_11:50", "container only"),
-    "devuan/daedalus/default":  ("daedalus", "default",False, "20261201_11:50", "container only"),
-    "devuan/excalibur/default": ("excalibur","default",False, "20261201_11:50", "testing"),
-    "kali/current/cloud":       ("current", "cloud",   False, "20261201_17:14", "container only"),
-    "kali/current/default":     ("current", "default", False, "20261201_17:14", "container only"),
-    "mint/zena/cloud":          ("zena",    "cloud",   False, "20261201_08:51", "container only"),
-    "mint/zena/default":        ("zena",    "default", False, "20261201_08:51", "container only"),
-    "plamo/8.x/default":        ("8.x",     "default", False, "20261201_01:33", "container only"),
-    "plamo/9.x/default":        ("9.x",     "default", False, "20261201_01:33", "container only"),
-    "slackware/15.0/default":   ("15.0",    "default", False, "20261130_23:08", "container only"),
-    "slackware/current/default":("current", "default", False, "20261130_23:08", "rolling"),
-    "voidlinux/current/default":("current", "default", False, "20261201_17:10", "container only"),
-    "voidlinux/current/musl":   ("current", "musl",    False, "20261201_17:10", "musl libc"),
+    # ---- slackware: 15.0 stable, current rolling ---------------------------------
+    "slackware/15.0/default":    ("15.0",    "default", False, "20261130_23:08", "container only"),
+    "slackware/current/default": ("current", "default", False, "20261130_23:08", "rolling"),
+    # ---- ubuntu: 26.10 newest stable, resolute 26.04 is the LTS -------------------
+    "ubuntu/stonking/cloud":   ("stonking", "cloud",   True, "20261201_07:42", "26.10 stable"),
+    "ubuntu/stonking/default": ("stonking", "default", True, "20261201_07:42", "BUILT"),
+    "ubuntu/stonking/desktop": ("stonking", "desktop", True, "20261201_07:42", "VM only"),
+    "ubuntu/resolute/cloud":   ("resolute", "cloud",   True, "20261201_07:42", "26.04 LTS"),
+    "ubuntu/resolute/default": ("resolute", "default", True, "20261201_07:42", ""),
+    "ubuntu/resolute/desktop": ("resolute", "desktop", True, "20261201_07:42", "VM only"),
+    # ---- voidlinux: rolling, glibc and musl --------------------------------------
+    "voidlinux/current/default": ("current", "default", False, "20261201_17:10", "container only"),
+    "voidlinux/current/musl":    ("current", "musl",    False, "20261201_17:10", "musl libc"),
+    # ---- container-only, one image each -----------------------------------------
+    "amazonlinux/2023/default": ("2023",   "default", False, "20261201_05:09", "container only"),
+    "busybox/1.38.0/default":   ("1.38.0", "default", False, "20261201_06:00", "container only"),
+    "kali/current/cloud":       ("current", "cloud",  False, "20261201_17:14", "rolling, container only"),
+    "kali/current/default":     ("current", "default",False, "20261201_17:14", ""),
+    "mint/zena/cloud":          ("zena",    "cloud",  False, "20261201_08:51", "container only"),
+    "mint/zena/default":        ("zena",    "default",False, "20261201_08:51", ""),
 }
 
 # = THE FIVE THIS REPOSITORY BUILDS, AND WHY THE OTHER ROWS ARE STILL HERE ==============
