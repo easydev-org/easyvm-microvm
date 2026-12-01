@@ -23,7 +23,13 @@ on:
     branches: [main]
     paths:
       - ".github/netbsd-kernel.py"
+      # BOTH HALVES OF THE FREEBSD BUILD, because they are two scripts now: a fix to the toolchain
+      # fetch or its tag logic changes whether `freebsd-kernel` can run at all, and leaving it out
+      # means such a fix lands without a run to prove it (MEASURED: commit 645220e fixed the pull and
+      # triggered nothing, because only freebsd-kernel.py was listed).
+      - ".github/freebsd-toolchain.py"
       - ".github/freebsd-kernel.py"
+      - ".github/freebsd-qemumicrovm.conf"
       - ".github/workflows/bsd-kernels.yml"
 
 concurrency:
