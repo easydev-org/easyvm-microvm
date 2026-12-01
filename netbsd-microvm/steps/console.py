@@ -88,7 +88,28 @@ ARGS = ["-machine", MACHINE] + [
 ]
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
-WAITS = [('NetBSD 11.1 (MICROVM)', 180), ('vmuser@netbsd$', 180)]
+# = THE PROMPT IS `login:`, AND WAITING FOR A SHELL MEANT LOGGING IN ================
+#
+# MEASURED on run 46723209661, which was a COMPLETE NetBSD BRING-UP:
+#
+#     Starting sshd.
+#     ssh-keygen: 3072 SHA256:x5dQ9Iwa... root@easyvm-netbsd (RSA)
+#     Starting inetd.
+#     Starting cron.
+#     Tue Dec  1 19:12:15 UTC 2026
+#
+#     NetBSD/amd64 (easyvm-netbsd) (constty)
+#
+#     login:
+#
+# and the leg STILL failed, because the wait asked for `vmuser@netbsd$` - a shell prompt, which
+# appears only after a person TYPES a name and a password. Nothing in this stage types into a console:
+# ssh is what proves the account, and sshd is already running by the time this prompt is drawn.
+#
+# SO THE WARNING-FREE END OF THE BOOT IS THE WITNESS: `Starting cron` is the last service `rc` starts,
+# and `login:` is `getty` answering on the console. Both together say "multiuser reached, console
+# live" - which is exactly what this stage is for.
+WAITS = [('NetBSD 11.1 (MICROVM)', 180), ('Starting cron', 180), ('login:', 180)]
 
 SETTLE_SECONDS = 20
 DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr

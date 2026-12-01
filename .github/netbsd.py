@@ -223,8 +223,15 @@ def build(work: pathlib.Path) -> None:
     # entries. When it runs out the allocator's arithmetic goes negative and the tool reports a
     # seek to a negative offset - which reads like a corrupt image and is a full inode table.
     #
-    # 20000 IS A DELIBERATE MARGIN, not a maximum: the base set needs 6,066, and a guest that later
-    # installs packages needs room. Inodes cost 256 bytes each, so the table is 5 MiB of a 4 GiB disk.
+    # 80000 AND NOT 20000, BECAUSE `-f` IS PER CYLINDER GROUP AND NOT A TOTAL.
+    #
+    # MEASURED on the FreeBSD tree, which is the same tool: `-f 40000 -s 4g` prints
+    # "75 cylinder groups of 54.91MB ... 576 inodes" - 43,200 inodes in total and 576 in each group -
+    # and it FAILS with `lseek ... (-2113380352)`, because a group's table fills while the total still
+    # has room. `-f 80000` and `-f 120000` both succeed on that same tree.
+    #
+    # NetBSD's base+etc unpack to 6,066 entries, which 20000 per group covered; 80000 is the same
+    # margin the FreeBSD builder now uses, so a larger set does not silently start failing.
     #
     # (`-o version=2` SELECTS UFS2, MEASURED from each superblock's fs_magic at 8192+1372:
     # `0x11954` without it, `0x19540119` with. UFS1 is the 1980s layout - 32-bit block pointers and
@@ -233,7 +240,7 @@ def build(work: pathlib.Path) -> None:
     if shutil.which("makefs") is None:
         raise BuildError("makefs", "makefs is not installed; it is Debian's package for NetBSD's "
                                    "filesystem builder and it is what writes a native FFS image")
-    run(["makefs", "-t", "ffs", "-s", "4g", "-f", "20000", "-o", "version=2",
+    run(["makefs", "-t", "ffs", "-s", "4g", "-f", "80000", "-o", "version=2",
          str(raw), str(root)], step="makefs (native FFS, UFS2, 20000 inodes)")
     to_qcow2(raw, work / (PREFIX + ".qcow2"))
     raw.unlink(missing_ok=True)

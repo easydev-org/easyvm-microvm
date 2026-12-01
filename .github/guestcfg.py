@@ -396,12 +396,18 @@ def _enable_sshd(root: pathlib.Path, family: str) -> None:
         # THE DEVICE NAMES ARE THIS GUEST'S: `ld0a` is the virtio block device the kernel found
         # (`ld0 at virtio0`) and the boot line already names it as `root=ld0a`. `ffs` and `rw` are
         # what the kernel mounted.
-        _write(root, "etc/fstab",
-               "/dev/ld0a\t/\tffs\trw\t1 1\n"
-               "kernfs\t/kern\tkernfs\trw\t0 0\n"
-               "procfs\t/proc\tprocfs\trw\t0 0\n"
-               "ptyfs\t/dev/pts\tptyfs\trw\t0 0\n"
-               "tmpfs\t/var/shm\ttmpfs\trw,-m1777,-sram%25\t0 0\n")
+        # = ONLY THE ROOT. MEASURED on the first successful multiuser NetBSD boot:
+        #
+        #     The following components reported failures:
+        #         /etc/rc.d/mountall /etc/rc.d/swap2
+        #
+        # `mountall` reported each extra filesystem it could not mount, and `swap2` had no swap line
+        # to act on. Every one of those filesystems is mounted by `rc` on its own (`kernfs` at /kern,
+        # `procfs` at /proc, `ptyfs` at /dev/pts, `tmpfs` at /var/shm are all in `rc.d`), so naming
+        # them in fstab mounts them TWICE and the second attempt is what fails.
+        #
+        # THE ROOT IS THE ONE LINE THAT MATTERS, and `rc` aborts without it.
+        _write(root, "etc/fstab", "/dev/ld0a\t/\tffs\trw\t1 1\n")
         log("  /etc/fstab written (root on /dev/ld0a, ffs)")
 
         ttys = root / "etc/ttys"
