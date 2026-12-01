@@ -63,7 +63,22 @@ BOOT_TIMEOUT = 180
 # adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
 # `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
 # daemon already owns, and the two would drift.
-ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
+ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', # = `-serial chardev:...`, NOT `-device isa-serial` ================================
+    #
+    # MEASURED on run 46704615236: THE GUEST STOPPED AT 0.275 SECONDS and the console never showed
+    # another byte. The kernel was fine - `CONFIG_SERIAL_8250=y`, `CONFIG_SERIAL_8250_CONSOLE=y` -
+    # but the DEVICE was never created, because
+    #
+    #     -device isa-serial,chardev=qga0
+    #
+    # NEEDS AN ISA BUS AND `-machine microvm` HAS NONE. microvm exposes virtio over MMIO and a few
+    # legacy devices; `qemu-system-x86_64 -machine microvm` has no `isa` bus at all, so the device is
+    # rejected or silently absent and every later line of the kernel goes to a console nobody reads.
+    #
+    # `-serial` IS THE MACHINE-LEVEL ATTACHMENT and it is what NetBSD's own MICROVM documentation
+    # uses (`-serial stdio` in its sample qemu line). This one points at the guest-agent chardev, so
+    # the console AND qga share the socket the daemon already expects.
+    '-serial', 'chardev:qga0', '-drive', 'file=alpine.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = [('vda', 180), ('localhost:~$', 180)]
