@@ -700,24 +700,28 @@ def bind_pseudo_filesystems(root: pathlib.Path) -> list[str]:
     """
     import subprocess
 
+    # = BIND, NOT `-t proc`: THE HOST ALREADY HAS ONE MOUNTED ========================
+    #
+    # MEASURED on run 46687556007, with SYS_ADMIN granted and the mount command actually running:
+    #
+    #     could not mount /proc: proc already mounted on /proc.
+    #     pseudo-filesystems mounted: NONE
+    #
+    # `mount -t proc proc <dir>` refuses when a proc is already mounted at the SOURCE the kernel
+    # considers canonical - the container's own /proc. What a chroot needs is the SAME filesystem
+    # visible at a second path, which is what `--bind` does. `--rbind` for /sys, because it has
+    # submounts (cgroup, pstore) that a plain bind leaves as empty directories.
     mounted: list[str] = []
-    for name, fstype in (("proc", "proc"), ("sys", "sysfs")):
+    for name, opts in (("proc", "--bind"), ("sys", "--rbind"), ("dev/pts", "--bind")):
         target = root / name
         target.mkdir(parents=True, exist_ok=True)
-        r = subprocess.run(["mount", "-t", fstype, fstype, str(target)],
+        source = "/" + name if name != "dev/pts" else "/dev/pts"
+        r = subprocess.run(["mount", opts, source, str(target)],
                            capture_output=True, text=True)
         if r.returncode == 0:
             mounted.append(name)
         else:
-            log("  could not mount /%s: %s" % (name, (r.stderr or "").strip()[:120]))
-    pts = root / "dev/pts"
-    pts.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run(["mount", "-t", "devpts", "devpts", str(pts)],
-                       capture_output=True, text=True)
-    if r.returncode == 0:
-        mounted.append("dev/pts")
-    else:
-        log("  could not mount /dev/pts: %s" % ((r.stderr or "").strip()[:120]))
+            log("  could not bind /%s: %s" % (name, (r.stderr or "").strip()[:120]))
     log("  pseudo-filesystems mounted: %s" % (" ".join(mounted) if mounted else "NONE"))
     return mounted
 
