@@ -35,7 +35,26 @@ import urllib.request
 # microvm with, and it is a constant because the file is - a version that drifts silently is a guest
 # whose initramfs is a different program.
 BUSYBOX_SHA256 = "6e123e7f3202a8c1e9b1f94d8941580a25135382b99e8d3e34fb858bba311348"
-BUSYBOX_URL = "https://busybox.net/downloads/binaries/1.36.1-i686-linux-musl/busybox"
+# = THE URL NAMED A FILE THAT DOES NOT EXIST, AND THE PIN NAMED THE RIGHT ONE ==========
+#
+# MEASURED on run 46670251220 (arch-minimal): every fetch answered
+#
+#     attempt 1/3 failed (HTTP Error 404: Not Found)
+#     could not fetch busybox after 3 attempts
+#
+# The pin, `6e123e7f...`, is the sha256 OF 1.35.0-x86_64-linux-musl - so the BYTES this repository
+# has always wanted were right, and the ADDRESS was wrong in two ways at once: a version busybox.net
+# does not publish (1.36.1) and an ARCHITECTURE this project cannot use (i686, on an amd64 host and an
+# amd64 guest).
+#
+# IT WAS NEVER NOTICED BECAUSE THE PACKAGE WAS TRIED FIRST. `from_package` reads this repository's own
+# ghcr tag `busybox-static`; when that tag existed, the vendor URL was never exercised. It does not
+# exist in `easydev-org/easyvm-microvm`, so every build in this repository falls through to the vendor
+# - and found the 404.
+#
+# VERIFIED before this line was changed: the URL below downloads 1,131,168 bytes, `file` says
+# "ELF 64-bit LSB executable, x86-64, statically linked", and its sha256 is the pin above.
+BUSYBOX_URL = "https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox"
 TAG = "busybox-static"
 
 
