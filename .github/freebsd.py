@@ -98,8 +98,38 @@ def fetch(url: str, dest: pathlib.Path) -> pathlib.Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + ".part")
     say("fetch %s" % url)
-    with urllib.request.urlopen(url, timeout=1800) as r, open(part, "wb") as f:
-        shutil.copyfileobj(r, f, 1 << 20)
+    # = `urlopen(timeout=N)` BOUNDS EACH RECV, NOT THE TRANSFER ==========================
+    #
+    # MEASURED on run 46734970773: this line sat for eight minutes with the check-run still on
+    # `fetch .../base.txz` and len=119, while a runner-side `curl` measured 221 MB/s on the same
+    # host. Eighteen hundred seconds was never going to fire and could not have said why.
+    #
+    # SO: FOLLOW THE REDIRECT ONCE AND NAME THE MIRROR (download.freebsd.org redirects to Fastly),
+    # give each read its own 60-second ceiling, and PRINT the bytes every 64 MiB so a stall is
+    # visible in the log instead of looking like a slow disk. A short read DELETES the partial.
+    # The same fix, for the same reason, is in `.github/freebsd-toolchain.py`.
+    req = urllib.request.Request(url, headers={"User-Agent": "easyvm-fetch/1"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        final = r.geturl()
+        if final != url:
+            say("  redirected to %s" % final)
+        total = int(r.headers.get("Content-Length") or 0)
+        got = 0
+        last_report = 0
+        with open(part, "wb") as f:
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                got += len(chunk)
+                if got - last_report >= 64 << 20:
+                    last_report = got
+                    say("  %d MiB%s" % (got >> 20,
+                                        (" / %d" % (total >> 20)) if total else ""))
+        if total and got != total:
+            part.unlink(missing_ok=True)
+            raise SystemExit("short download: %d of %d bytes from %s" % (got, total, final))
     part.rename(dest)
     say("%s: %d MiB" % (dest.name, dest.stat().st_size >> 20))
     return dest
