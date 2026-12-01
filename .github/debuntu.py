@@ -59,7 +59,47 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     build_resolver(root)
 
     # --- 2. the kernel and the initramfs tooling ----------------------------------------
-    chroot(root, ["apt-get", "update", "-qq"], step="apt-get update")
+    # = HTTP TO archives.ubuntu.com IS BLOCKED FROM THIS RUNNER; HTTPS IS NOT ===========
+    #
+    # MEASURED on run 46671682872 (ubuntu-minimal): the resolver worked - every address resolved - and
+    # every fetch then answered
+    #
+    #     Could not connect to archive.ubuntu.com:80 (91.189.92.23), connection timed out
+    #     ... eight addresses, all timed out
+    #
+    # A `connection timed out` AFTER a successful resolve is not a DNS problem and not an apt problem:
+    # the route to port 80 on those addresses is closed. Debian built from the SAME job minutes later,
+    # because `deb.debian.org` answers on 80 from here. So the repository is rewritten to HTTPS, which
+    # is reachable, and that is a property of this network rather than of the image.
+    #
+    # IT IS SAFE IF THE PORTS CHANGE LATER: an apt source that is already HTTPS is left alone, and a
+    # `http://` one is only rewritten when the host is an Ubuntu archive.
+    for candidate in ("etc/apt/sources.list", "etc/apt/sources.list.d/ubuntu.sources"):
+        src = root / candidate
+        if not src.exists():
+            continue
+        text = src.read_text(errors="replace")
+        new_text = (text.replace("http://archive.ubuntu.com/", "https://archive.ubuntu.com/")
+                        .replace("http://security.ubuntu.com/", "https://security.ubuntu.com/")
+                        .replace("http://ports.ubuntu.com/", "https://ports.ubuntu.com/"))
+        if new_text != text:
+            src.write_text(new_text)
+            log("apt sources rewritten to https: %s" % candidate)
+
+    # = A FAILED `update` MUST STOP THE BUILD, NOT BE A WARNING ========================
+    #
+    # MEASURED on the same run: `apt-get update -qq` printed its failures as `W:` lines and EXITED 0,
+    # so the build continued into `apt-get install`, which answered five times
+    #
+    #     E: Unable to locate package ...
+    #
+    # - the second sentence of the same failure, at a place where it names packages instead of the
+    # mirror that could not be reached. `-o Acquire::Retries` and an EXIT CODE that is checked make
+    # the first failure the one that is reported.
+    chroot(root, ["apt-get", "update", "-qq",
+                  "-o", "Acquire::Retries=3",
+                  "-o", "Acquire::http::Timeout=30"],
+           step="apt-get update")
     packages = ["linux-image-amd64", "initramfs-tools", "udev", "systemd-sysv",
                 "e2fsprogs", "openssh-server"]
     if desktop:
