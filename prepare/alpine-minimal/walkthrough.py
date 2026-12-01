@@ -96,8 +96,20 @@ ARGS = ["-machine", MACHINE] + [
     # documentation uses `-cpu host,+invtsc` in its sample qemu line, and `host` is what removes the
     # whole class of "this model is not available on this KVM" failure.
     '-cpu', 'host', '-smp', '4', '-m', '768',
-    # the guest agent's own port
+    # = THE GUEST AGENT'S PORT NEEDS A BUS, AND ITS BUS MUST BE THE MMIO ONE ==========
+    #
+    # MEASURED on the first `launch` that reached qemu in a pod with KVM, from the daemon's own log:
+    #
+    #     qemu-system-x86_64: -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0:
+    #         No 'virtio-serial-bus' bus found for device 'virtserialport'
+    #
+    # `virtserialport` is a DEVICE THAT PLUGS INTO `virtio-serial-bus`, and the bus itself has to be
+    # created - `-device virtio-serial` was in the original hypervisor-style vector and was dropped
+    # when the serial handling was reworked. On `-machine microvm` the bus has to be the VIRTIO (MMIO)
+    # form: `qemu-system-x86_64 -device help` lists three, and only `virtio-serial-device` sits on
+    # `virtio-bus` - `virtio-serial-pci` needs PCI, which microvm turns off with `pcie=off`.
     '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off',
+    '-device', 'virtio-serial-device',
     '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
     # and the CONSOLE, which the daemon reads as a file
     '-serial', 'file:console.log',
