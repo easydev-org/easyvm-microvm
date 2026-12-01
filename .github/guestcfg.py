@@ -39,6 +39,7 @@ mattered. `_chroot` raises with the step's own name.
 from __future__ import annotations
 
 import pathlib
+import re
 
 from easyvm.rootfs import chroot, log
 
@@ -327,12 +328,71 @@ def _enable_sshd(root: pathlib.Path, family: str) -> None:
     elif family == "bsd":
         rc = root / "etc/rc.conf"
         text = rc.read_text(errors="replace") if rc.exists() else ""
+        # = `rc_configured=NO` IS WHY MULTIUSER BOOT ABORTED ==========================
+        #
+        # MEASURED on the first NetBSD guest that got all the way to `init`:
+        #
+        #     Created tmpfs /dev (1851392 byte, 3584 inodes)
+        #     /etc/rc.conf is not configured.  Multiuser boot aborted.
+        #     Enter pathname of shell or RETURN for /bin/sh:
+        #
+        # `/etc/rc.conf` from the release SETS carries `rc_configured=NO`, because the installer is
+        # what sets it to `YES` once the system has been configured. A root filesystem assembled
+        # from tarballs has never been through that installer, so `rc` refuses to bring up
+        # multiuser - and no `sshd=YES` below it matters.
+        #
+        # SO IT IS SET FIRST, and the existing line is REPLACED rather than appended: a second
+        # `rc_configured=YES` under a `rc_configured=NO` is read last-wins by `sh`, which works, but
+        # a file that says both is a file that invites the reader to guess.
+        if rc.exists():
+            text = re.sub(r"^rc_configured=.*$", "rc_configured=YES", rc.read_text(errors="replace"),
+                          flags=re.M)
+            if "rc_configured=" not in text:
+                text += "rc_configured=YES\n"
+            rc.write_text(text)
+        else:
+            text = "rc_configured=YES\n"
+
         for line in ("sshd=YES", "dhcpcd=YES", "hostname=easyvm-netbsd"):
             key = line.split("=")[0]
             if ("\n" + key + "=") not in ("\n" + text) and not text.startswith(key + "="):
                 text += line + "\n"
         rc.write_text(text)
         log("  sshd, dhcpcd enabled in /etc/rc.conf")
+
+        # = `/etc/ttys` SHIPS `console ... off`, SO `init` STARTS NO GETTY THERE ==========
+        #
+        # MEASURED on the first NetBSD guest that mounted its root:
+        #
+        #     root on ld0a dumps on ld0b
+        #     root file system type: ffs
+        #     kernel boot time: 41ms
+        #     ...and then nothing, forever.
+        #
+        # The kernel had done its whole job. The silence was `init` finding `console` DISABLED in
+        # `/etc/ttys`, whose shipped line is
+        #
+        #     console "/usr/libexec/getty Pc"  vt100  off secure
+        #
+        # - `off`. NetBSD's installer normally edits this during setup, and a root filesystem built
+        # from the release SETS has never been through that installer.
+        #
+        # SO THE LAST FIELD BECOMES `on`. The console device is written into the boot command line as
+        # `console=com`, which is what the kernel's own probe calls it (`com0: console`), and `init`
+        # then starts a getty on it.
+        ttys = root / "etc/ttys"
+        if ttys.exists():
+            # THE FORMAT IS FIXED: name, command, type, status, secure - and only `status` changes.
+            before = ttys.read_text(errors="replace")
+            after = re.sub(r'^(console\s+"[^"]*"\s+\S+\s+)off(\s|$)', r'\1on\2',
+                           before, flags=re.M)
+            if after != before:
+                ttys.write_text(after)
+                log("  /etc/ttys: console getty enabled")
+            else:
+                log("  /etc/ttys: console already on, or no `console` line")
+        else:
+            log("  WARNING: no /etc/ttys; init will start no console getty")
     else:
         # THE SOCKET UNIT FIRST WHERE IT EXISTS: it starts on the first connection, before the desktop
         # is ready, which is what makes an ssh proof succeed on a slow guest.

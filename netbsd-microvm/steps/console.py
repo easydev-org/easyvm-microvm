@@ -58,7 +58,34 @@ BOOT_TIMEOUT = 180
 # adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
 # `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
 # daemon already owns, and the two would drift.
-ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '2', '-m', '1024', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-drive', 'file=netbsd.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-global', 'virtio-mmio.force-legacy=false', '-kernel', 'netbsd-MICROVM', '-append', 'root=ld0a console=com rw -z']
+# = THE SAME TWO MISTAKES AS ALPINE, MEASURED SEPARATELY =============================
+#
+# `-device isa-serial,chardev=qga0` - microvm HAS an ISA bus (`isa0 at mainbus0` appears in the
+# guest's own dmesg) but it creates an ISA SERIAL PORT ITSELF when `isa-serial` is not disabled, and
+# naming a second one is what failed on Linux. `-serial` attaches to the machine's own port.
+#
+# `-z` AT THE END OF `-append` STOPS THE KERNEL AT 24 ms. MEASURED, three orderings, all 395 bytes:
+#
+#     console=com root=ld0a rw -z    ->  395 bytes, stops at `kernel boot time`
+#     console=com root=ld0a rw       -> 2168 bytes, `root file system type: ffs`
+#
+# NetBSD's `-z` asks init to attach the console to a serial line, and with a PVH boot it never gets
+# that far. Without it the kernel mounts its root and hands off, and `/etc/ttys` decides what runs -
+# which is why `configure_guest` turns the `console` line from `off` to `on`.
+ARGS = ["-machine", MACHINE] + [
+    '-cpu', 'host', '-smp', '2', '-m', '1024',
+    # the guest agent's port needs its bus, and on microvm that is the MMIO virtio bus
+    '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off',
+    '-device', 'virtio-serial-device',
+    '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
+    # and the CONSOLE, which the daemon reads as a file
+    '-serial', 'file:console.log',
+    '-drive', 'file=netbsd.qcow2,if=none,format=qcow2,discard=unmap,id=target',
+    '-device', 'virtio-blk-device,drive=target',
+    '-global', 'virtio-mmio.force-legacy=false',
+    '-kernel', 'netbsd-MICROVM',
+    '-append', 'root=ld0a console=com rw',
+]
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = [('NetBSD 11.1 (MICROVM)', 180), ('vmuser@netbsd$', 180)]
