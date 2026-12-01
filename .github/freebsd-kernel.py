@@ -174,6 +174,29 @@ def main() -> int:
                          % KERNEL_CONF)
     say("kernel config: sys/amd64/conf/%s (%d lines)" % (KERNEL_CONF, len(conf.read_text().splitlines())))
 
+    # = THE ONE SOURCE PATCH: PVH IS NOT SYNONYMOUS WITH XEN =============================
+    #
+    # qemu's `-machine microvm` starts a kernel through the PVH entry point, which FreeBSD
+    # implements in `sys/x86/xen/pv.c` - and that file installs Xen's `early_delay` unconditionally.
+    # qemu publishes no Xen shared-info page, so `xen_delay()` page-faults in
+    # `pvclock_get_timecount()` before the kernel can finish booting. MEASURED on install run
+    # 46771762814.
+    #
+    # The patch is a repository FILE applied with `patch(1)`, not a sed here, so a failed hunk is a
+    # FAILED BUILD rather than a silently unpatched kernel (see the patch's own comment for the fix).
+    patch_file = pathlib.Path(__file__).resolve().parent / "freebsd-qemumicrovm.patch"
+    if patch_file.exists():
+        applied = subprocess.run(["patch", "-p1", "-N", "-r", "-", "-i", str(patch_file)],
+                                 cwd=str(srcdir), capture_output=True, text=True)
+        # A hunk that already applied is not a failure (the tree is reused across phases); a hunk that
+        # did not apply AND was not already applied is.
+        if applied.returncode != 0 and "Reversed" not in (applied.stdout + applied.stderr) \
+                and "previously applied" not in (applied.stdout + applied.stderr):
+            raise SystemExit("the PVH patch did not apply:\n%s"
+                             % ((applied.stdout or "") + (applied.stderr or ""))[-800:])
+        say("patch: %s %s" % (patch_file.name,
+                              "applied" if applied.returncode == 0 else "already applied"))
+
     obj = work / "freebsd-obj"
     # = THE TWO VARIABLES THAT MAKE GNU-HOST CROSS-BUILDING POSSIBLE =====================
     #
