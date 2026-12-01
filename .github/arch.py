@@ -182,6 +182,27 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # A RESOLVER THE CHROOT CAN ACTUALLY REACH. Copying the host's file was MEASURED to fail on CI:
     # Docker writes `nameserver 127.0.0.11`, its embedded resolver, which does not exist inside a
     # chroot. See `guestcfg.build_resolver`.
+    # = PACMAN WANTS /etc/mtab, AND A CONTAINER HAS NO /proc TO LINK IT TO =============
+    #
+    # MEASURED on run 46683154367:
+    #
+    #     error: could not open file: /etc/mtab: No such file or directory
+    #     error: could not determine filesystem mount points
+    #     error: failed to commit transaction (unexpected error)
+    #
+    # On a real system `/etc/mtab` is a SYMLINK to `/proc/self/mounts`, and this container cannot
+    # mount /proc. An EMPTY REGULAR FILE answers the same question the same way for a chroot: nothing
+    # is mounted inside it, which is true.
+    #
+    # IT IS WRITTEN HERE, BEFORE THE FIRST pacman, AND THAT ORDER IS THE BUG A PREVIOUS FIX HAD:
+    # `-Sy` happens not to need it, so a version that wrote it just before `-Syu` looked right until
+    # the transaction was reached - and the traceback then pointed at the write rather than at the
+    # order. `device_nodes` has just made the tree, which is the natural place.
+    mtab = root / "etc/mtab"
+    mtab.parent.mkdir(parents=True, exist_ok=True)
+    if not mtab.exists():
+        mtab.write_text("")
+
     build_resolver(root)
 
     # --- 2. the packages ----------------------------------------------------------------
@@ -223,17 +244,6 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # /proc (no CAP_SYS_ADMIN), so the symlink would dangle and pacman's check for "is this path
     # already occupied by a mount" would fail to read it. An EMPTY REGULAR FILE answers the same
     # question the same way for a chroot: nothing is mounted inside it, which is true.
-    mtab = root / "etc/mtab"
-    # `etc/` MUST EXIST, AND AFTER THE BOOTSTRAP MOVE IT MAY NOT. MEASURED on run 46683754095:
-    # `mtab.write_text` raised FileNotFoundError because `root/etc` did not exist - the bootstrap
-    # tree was renamed into place and its `etc` is a real directory, so the cause is ordering: this
-    # runs before anything makes the directory this build assumes. Creating the parent here costs one
-    # line and removes the assumption.
-    mtab.parent.mkdir(parents=True, exist_ok=True)
-    if not mtab.exists():
-        mtab.write_text("")
-        log("etc/mtab written empty (no /proc in this container to link it to)")
-
     chroot(root, ["pacman", "-Syu", "--noconfirm", "--quiet", "--disable-sandbox",
                   "--overwrite", "/etc/localtime"],
            step="pacman -Syu (full upgrade)")

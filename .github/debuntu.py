@@ -194,7 +194,27 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
                   "-o", "Acquire::Retries=3",
                   "-o", "Acquire::http::Timeout=30"],
            step="apt-get update")
-    packages = ["linux-image-amd64", "initramfs-tools", "udev", "systemd-sysv",
+    # = THE KERNEL PACKAGE IS NOT THE SAME NAME ON EVERY RELEASE ======================
+    #
+    # MEASURED on run 46684416048 (ubuntu-minimal, 26.04 "resolute"):
+    #
+    #     E: Package 'linux-image-amd64' has no installation candidate
+    #
+    # `linux-image-amd64` was the META-PACKAGE on 24.04; 26.04 has `linux-generic` and versioned
+    # names (`linux-image-7.0.0-14-generic`) and no `linux-image-amd64` at all. `linux-generic` is
+    # the intended entry point on both, so it is the one named - and the check after the install
+    # (`no /lib/modules/*`) is what proves it worked, not the package name.
+    #
+    # THE KERNEL PACKAGE NAME DIFFERS, AND BOTH WERE MEASURED AGAINST THE DISTRIBUTION'S OWN INDEX:
+    #
+    #   debian trixie       `linux-image-amd64`      (1 match; `linux-generic` has 0)
+    #   ubuntu 26.04        `linux-generic`          (`linux-image-amd64` has 0)
+    #
+    # So it is chosen per distribution rather than guessed. The check after the install - "is there a
+    # /lib/modules/*" - is what proves whichever name was right, so a future release that renames it
+    # again fails at that check with a clear message rather than half-installing.
+    kernel_pkg = "linux-generic" if prefix == "ubuntu" else "linux-image-amd64"
+    packages = [kernel_pkg, "initramfs-tools", "udev", "systemd-sysv",
                 "e2fsprogs", "openssh-server"]
     if desktop:
         # THE SESSION'S OWN PACKAGES ARE THE CALLER'S, and for debian that is one list: xfce.
@@ -220,7 +240,7 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     for d in sorted(modules_dir.iterdir()) if modules_dir.exists() else []:
         kver = d.name
     if not kver:
-        raise BuildError("kernel", "no /lib/modules/* - linux-image-amd64 did not install")
+        raise BuildError("kernel", "no /lib/modules/* - %s did not install" % kernel_pkg)
     log("kernel %s" % kver)
 
     chroot(root, ["update-initramfs", "-c", "-k", kver], step="update-initramfs")
