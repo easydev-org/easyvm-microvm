@@ -232,18 +232,8 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # own answer is a FULL UPGRADE first (`-Syu`, not `-Sy`), which replaces the bootstrap's packages
     # and the new ones together so the dependency graph is solved as a whole. `-Sy` followed by
     # `-S <new package>` is the "partial upgrade" Arch explicitly does not support.
-    # = PACMAN WANTS /etc/mtab, AND A CONTAINER HAS NO /proc TO LINK IT TO =============
     #
-    # MEASURED on run 46683154367:
-    #
-    #     error: could not open file: /etc/mtab: No such file or directory
-    #     error: could not determine filesystem mount points
-    #     error: failed to commit transaction (unexpected error)
-    #
-    # On a real system `/etc/mtab` is a SYMLINK to `/proc/self/mounts`. This container cannot mount
-    # /proc (no CAP_SYS_ADMIN), so the symlink would dangle and pacman's check for "is this path
-    # already occupied by a mount" would fail to read it. An EMPTY REGULAR FILE answers the same
-    # question the same way for a chroot: nothing is mounted inside it, which is true.
+    # `/etc/mtab` WAS WRITTEN EARLIER, before the first pacman - see the block after `device_nodes`.
     chroot(root, ["pacman", "-Syu", "--noconfirm", "--quiet", "--disable-sandbox",
                   "--overwrite", "/etc/localtime"],
            step="pacman -Syu (full upgrade)")

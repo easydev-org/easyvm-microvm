@@ -137,6 +137,32 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
            step="apt-get update (http, for ca-certificates)")
     chroot(root, ["apt-get", "install", "-y", "-qq", "--no-install-recommends", "ca-certificates"],
            step="apt-get install ca-certificates")
+
+    # = systemd's POSTINST NEEDS /etc/machine-id, AND A CHROOT HAS NONE ==================
+    #
+    # MEASURED on run 46685349556 (ubuntu-minimal):
+    #
+    #     Cannot open '/etc/machine-id' in neither writable nor read-only mode: Function not implemented
+    #     dpkg: error processing package systemd (--configure)
+    #     E: Sub-process /usr/bin/dpkg returned an error code (1)
+    #
+    # systemd's maintainer script reads the machine id through `/proc/sys/kernel/random/boot_id` when
+    # the file is absent, and there is no /proc in this container, so the read fails with EINVAL
+    # (`Function not implemented`). The file's existence is enough - systemd generates a real one on
+    # first boot when it is empty - so an empty one is written before any package is configured.
+    machine_id = root / "etc/machine-id"
+    machine_id.parent.mkdir(parents=True, exist_ok=True)
+    if not machine_id.exists():
+        machine_id.write_text("")
+    # `/var/lib/dbus/machine-id` IS THE SAME ID AND SOME POSTINST SCRIPTS READ IT.
+    dbus_id = root / "var/lib/dbus/machine-id"
+    dbus_id.parent.mkdir(parents=True, exist_ok=True)
+    if not dbus_id.exists():
+        dbus_id.write_text("")
+
+    # AND DEBCONF MUST NOT TRY TO DRAW A DIALOG. MEASURED in the same run: `debconf: unable to
+    # initialize frontend: Dialog` - there is no terminal in a chroot, so the frontend is told so.
+    os.environ["DEBIAN_FRONTEND"] = "noninteractive"
     log("ca-certificates installed from the guest's own package")
 
     host_certs = pathlib.Path("/etc/ssl/certs")
