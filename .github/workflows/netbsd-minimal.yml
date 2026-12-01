@@ -43,6 +43,13 @@ jobs:
       options: --cap-add NET_RAW
     steps:
       - uses: actions/checkout@v4
+      - name: makefs, which writes the NATIVE FFS image
+        run: |
+          set -eu
+          command -v makefs >/dev/null && { echo 'already present'; exit 0; }
+          apt-get update -qq
+          apt-get install -y -qq makefs
+          makefs -t ffs -s 8m /tmp/probe.img /etc 2>&1 | tail -2
       - name: build and publish
         uses: easydev-org/easyactions/log-stream@main
         with:

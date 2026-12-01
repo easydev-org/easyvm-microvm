@@ -247,7 +247,7 @@ jobs:
       options: --cap-add NET_RAW
     steps:
       - uses: actions/checkout@v4
-      - name: build and publish
+{extra_steps}      - name: build and publish
         uses: easydev-org/easyactions/log-stream@main
         with:
           token: ${{{{ github.token }}}}
@@ -340,12 +340,33 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     # difference is only that this build did not make it.
     consumed = [(SHARED_KERNEL[distro], SHARED_KERNEL[distro])] if distro in SHARED_KERNEL else []
     all_tags = consumed + outputs
+    # = NETBSD WRITES ITS DISK WITH `makefs`, WHICH THE CLIENT IMAGE DOES NOT CARRY =====
+    #
+    # MEASURED on run 46719103892: the prepare job failed with
+    #
+    #     makefs: makefs is not installed; it is Debian's package for NetBSD's filesystem builder
+    #
+    # because this generator emits the SAME steps for every artifact, and only netbsd needs makefs.
+    # It is installed where it is used, not in the image: the image is shared with thirty artifacts
+    # that have no use for it.
+    extra = ""
+    if distro == "netbsd":
+        extra = (
+            "      - name: makefs, which writes the NATIVE FFS image\n"
+            "        run: |\n"
+            "          set -eu\n"
+            "          command -v makefs >/dev/null && { echo 'already present'; exit 0; }\n"
+            "          apt-get update -qq\n"
+            "          apt-get install -y -qq makefs\n"
+            "          makefs -t ffs -s 8m /tmp/probe.img /etc 2>&1 | tail -2\n"
+        )
+
     assets = ", ".join('"%s": "%s"' % (f, t) for t, f in all_tags)
     (pathlib.Path(".github/workflows") / (artifact + ".yml")).write_text(WORKFLOW.format(
         artifact=artifact, build_line=("%s %s" % (build_script, build_line.replace("`", ""))).strip(),
         assert_what=walk_shape, build_timeout=60, install_timeout=45,
         disk_gb="12", build_script=pathlib.Path(build_script).name,
-        assets="{" + assets + "}",
+        assets="{" + assets + "}", extra_steps=extra,
     ))
     print("WROTE prepare/%-28s %d file(s) -> %d tag(s)" % (artifact, len(files), len(outputs)))
 
