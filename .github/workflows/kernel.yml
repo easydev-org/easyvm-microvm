@@ -43,11 +43,12 @@ jobs:
     # EIGHT MINUTES OF `make -j8` ON A GOOD HOST, AND THE KERNEL TARBALL IS 155 MiB. The timeout is
     # generous because a cold ccache and a loaded runner are both normal.
     timeout-minutes: 90
-    container:
-      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5-raw' }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
+    # = NO `container:` HERE, AND THAT IS MEASURED ====================================
+    #
+    # The first version ran inside the client image and answered `missing gcc`: that image carries
+    # what a WALKTHROUGH needs (qemu-img, tesseract, python) and not what a KERNEL needs (a compiler,
+    # the kernel headers, binutils). The runner's own Ubuntu has all of it, and a container would
+    # only get in the way of the 155 MiB tarball and eight minutes of `make`.
     steps:
       - uses: actions/checkout@v4
 
