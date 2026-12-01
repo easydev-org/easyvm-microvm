@@ -198,8 +198,24 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # `-Sy` happens not to need it, so a version that wrote it just before `-Syu` looked right until
     # the transaction was reached - and the traceback then pointed at the write rather than at the
     # order. `device_nodes` has just made the tree, which is the natural place.
-    mtab = root / "etc/mtab"
-    mtab.parent.mkdir(parents=True, exist_ok=True)
+    # = THE FACT THIS NEEDS IS THE TREE ITSELF, SO IT IS PRINTED ======================
+    #
+    # MEASURED: three runs in a row failed at `mtab.write_text` with
+    #
+    #     FileNotFoundError: ... /root/etc/mtab
+    #
+    # while the SAME build had just logged `pacman mirrorlist written (172 bytes)` into
+    # `root/etc/pacman.d/mirrorlist`. Both cannot be true unless something between them removed
+    # `etc/`, and guessing at that has now cost two runs. So the state is printed: what `root` is,
+    # whether it is a directory, and what it holds.
+    log("root=%s exists=%s isdir=%s entries=%d"
+        % (root, root.exists(), root.is_dir(),
+           len(list(root.iterdir())) if root.is_dir() else -1))
+    etc = root / "etc"
+    log("etc=%s exists=%s isdir=%s islink=%s"
+        % (etc, etc.exists(), etc.is_dir(), etc.is_symlink()))
+    etc.mkdir(parents=True, exist_ok=True)
+    mtab = etc / "mtab"
     if not mtab.exists():
         mtab.write_text("")
 
