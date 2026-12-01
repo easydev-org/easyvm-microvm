@@ -108,7 +108,18 @@ DISTRIBUTIONS = {
         "image": "opensuse/leap:16.1",
         "prefix": "leap",
         "packages": ["kernel-default", "e2fsprogs", "openssh", "systemd"],
-        "install": ["zypper", "--non-interactive", "install"],
+        # = AN INTERACTIVE CONFLICT IS NOT AN ERROR IN THE INPUT; IT IS A DECISION =======
+        #
+        # MEASURED on run 46681561553 (leap-minimal): zypper found a dependency conflict between
+        # `openssh` and `pattern-base-fips` in the 16.1 image and asked
+        #
+        #     Choose from above solutions by number or cancel [1/2/3/4/c/d/?] (c):
+        #
+        # and cancelled, because `--non-interactive` refuses to choose. `--force-resolution` is the
+        # switch that says "pick the solution that keeps the packages I asked for", which for a
+        # build image is always the right one - the fips pattern is not something a microvm guest
+        # needs, and dropping it is cheaper than dropping `openssh`.
+        "install": ["zypper", "--non-interactive", "--force-resolution", "install"],
         "initramfs": None,
         "initramfs_file": None,
         "kernel_glob": "boot/vmlinuz-*",

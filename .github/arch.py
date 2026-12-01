@@ -186,8 +186,21 @@ def build(work: pathlib.Path, desktop: str) -> None:
 
     # --- 2. the packages ----------------------------------------------------------------
     packages = ["linux", "openssh", "e2fsprogs"] + DESKTOP_PACKAGES[desktop]
-    chroot(root, ["pacman", "-Sy", "--noconfirm", "--quiet"], step="pacman sync")
-    install = chroot(root, ["pacman", "-S", "--noconfirm", "--quiet"] + packages,
+    # = PACMAN'S SANDBOX USER DOES NOT EXIST IN A FRESH BOOTSTRAP ==================
+    #
+    # MEASURED on run 46681528210:
+    #
+    #     error: switching to sandbox user 'alpm' failed!
+    #     error: failed to synchronize all databases (failed to retrieve some files)
+    #
+    # pacman 7 runs downloads as an unprivileged user named `alpm` (added to the bootstrap image at
+    # INSTALL time by the installer, not present in the tarball), so inside this chroot it has no
+    # account to switch to and every download fails. `--disable-sandbox` is pacman's own switch for
+    # exactly this: build environments that run pacman as root with no such user.
+    chroot(root, ["pacman", "-Sy", "--noconfirm", "--quiet", "--disable-sandbox"],
+           step="pacman sync")
+    install = chroot(root, ["pacman", "-S", "--noconfirm", "--quiet", "--disable-sandbox"]
+                     + packages,
                      step="pacman install", capture=True)
 
     # THE TEST IS "DID THE KERNEL ARRIVE", NOT "DID PACMAN EXIT ZERO".
