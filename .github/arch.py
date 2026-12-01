@@ -216,8 +216,29 @@ def build(work: pathlib.Path, desktop: str) -> None:
         % (etc, etc.exists(), etc.is_dir(), etc.is_symlink()))
     etc.mkdir(parents=True, exist_ok=True)
     mtab = etc / "mtab"
-    if not mtab.exists():
-        mtab.write_text("")
+    # = `/etc/mtab` IS A DANGLING SYMLINK AND `exists()` SAYS FALSE ====================
+    #
+    # MEASURED, and the diagnostic above is what settled it after three guessed fixes:
+    #
+    #     root=.../root exists=True isdir=True entries=18
+    #     etc=.../root/etc exists=True isdir=True islink=False
+    #     FileNotFoundError: .../root/etc/mtab
+    #
+    # A directory that exists cannot fail a write INTO it, so the failure had to be the FILE. It is:
+    #
+    #     $ tar --zstd -tvf archlinux-bootstrap-*.tar.zst | grep etc/mtab
+    #     lrwxrwxrwx root/root  0 2025-10-12 root.x86_64/etc/mtab -> ../proc/self/mounts
+    #
+    # The bootstrap ships it as a symlink to `/proc/self/mounts`, exactly as a real Arch system has
+    # it. `Path.exists()` FOLLOWS the link, so a dangling one answers False - the `if not
+    # mtab.exists()` guard was TRUE and `write_text` opened the link's target, which does not exist,
+    # and ENOENT was raised against the LINK's path. That is why the message names `/etc/mtab` while
+    # the directory is demonstrably there.
+    #
+    # THE LINK IS REMOVED, not written through. `unlink` with `missing_ok` covers both a link that is
+    # there and one that is not, and then a regular empty file takes its place.
+    mtab.unlink(missing_ok=True)
+    mtab.write_text("")
 
     build_resolver(root)
 
