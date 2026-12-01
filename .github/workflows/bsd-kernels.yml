@@ -101,8 +101,22 @@ jobs:
         run: |
           set -eu
           sudo apt-get update -qq
-          sudo apt-get install -y -qq bmake build-essential libarchive-tools \
-                                   libncurses-dev libssl-dev
+          # = THE HEADERS, NOT THE TOOLS ==================================================
+          #
+          # MEASURED on run 46703763243:
+          #
+          #     usr.bin/ar/acpyacc.y:35:10: fatal error: archive.h: No such file or directory
+          #
+          # `archive.h` is libarchive's HEADER, which is `libarchive-dev`. The first version installed
+          # `libarchive-tools`, which carries `bsdtar` and `bsdcpio` and no headers at all - the same
+          # class of mistake as `bc` being a header-shaped dependency the Linux kernel needed.
+          #
+          # AND THE REST ARE THE ONES FreeBSD's OWN `kernel-toolchain` LINKS AGAINST: it builds bmake,
+          # config, yacc, flex and a complete clang, so it wants the lexer/parser generators and the
+          # crypto and termcap headers on the HOST before any of that can start.
+          sudo apt-get install -y -qq bmake build-essential libarchive-dev libbz2-dev \
+                                   liblzma-dev libzstd-dev zlib1g-dev libncurses-dev \
+                                   libssl-dev libedit-dev pkg-config
           bmake -V MAKE_VERSION 2>/dev/null || bmake -v 2>/dev/null || echo "bmake present"
 
       - name: build and publish
