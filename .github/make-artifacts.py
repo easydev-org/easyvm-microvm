@@ -51,13 +51,23 @@ import sys
 # THE FILE NAMES COME FROM THE SCRIPT'S OWN `ls` LINE, not from a guess: `arch-rootfs.sh` ends with
 # `ls -l "$OUT/arch-vmlinuz" "$OUT/arch-initramfs" "$OUT/arch.qcow2"`, and that is the truth.
 
+# THE ONE FILE A BUILD PULLS INSTEAD OF MAKING, per distribution. `microvm-bzImage` is the shared
+# kernel; a distribution that builds its own kernel has no entry here.
+SHARED_KERNEL = {
+    "alpine": "microvm-bzImage",
+}
+
 MINIMAL_FILES = {
-    # = ALPINE'S KERNEL IS SHARED, NOT BUILT HERE ======================================
+    # = THIS IS WHAT EACH BUILD PRODUCES, NOT WHAT IT CONSUMES =========================
     #
-    # `microvm-bzImage` is built ONCE by `.github/kernel.py` (Linux 7.3.7 + Firecracker's microvm
-    # config, `=m: 0`) and pulled by every distribution. Alpine contributes only its root filesystem,
-    # so this list has NO vmlinuz and NO initramfs - the kernel mounts the disk directly.
-    "alpine": ["microvm-bzImage", "alpine.qcow2"],
+    # `microvm-bzImage` IS NOT HERE, AND IT IS THE POINT: it is built ONCE by `.github/kernel.py`
+    # (Linux 7.3.7 + Firecracker's microvm config, `=m: 0`) and PULLED by every distribution. A
+    # build that named it as produced would fail `missing` for a file it never makes - MEASURED on
+    # run 46704162650: `the build did not produce microvm-bzImage`.
+    #
+    # The kernel is consumed through `SHARED_KERNEL` below, which goes into the workflow's `assets`
+    # map and the walkthrough's NEEDS - the two places a CONSUMER is described.
+    "alpine": ["alpine.qcow2"],
     "arch": ["arch-vmlinuz", "arch-initramfs", "arch.qcow2"],
     "netbsd": ["netbsd-MICROVM", "netbsd.qcow2"],
     "ubuntu": ["ubuntu-vmlinuz", "ubuntu-initramfs", "ubuntu.qcow2"],
@@ -325,7 +335,12 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
         repo="easydev-org/easyvm-microvm",
     ))
 
-    assets = ", ".join('"%s": "%s"' % (f, t) for t, f in outputs)
+    # THE CONSUMED FILES GO INTO `assets` WITH THE PRODUCED ONES: `stage-python`'s assets map is
+    # "local name -> ghcr tag", and a shared kernel is pulled exactly like a produced file. The
+    # difference is only that this build did not make it.
+    consumed = [(SHARED_KERNEL[distro], SHARED_KERNEL[distro])] if distro in SHARED_KERNEL else []
+    all_tags = consumed + outputs
+    assets = ", ".join('"%s": "%s"' % (f, t) for t, f in all_tags)
     (pathlib.Path(".github/workflows") / (artifact + ".yml")).write_text(WORKFLOW.format(
         artifact=artifact, build_line=("%s %s" % (build_script, build_line.replace("`", ""))).strip(),
         assert_what=walk_shape, build_timeout=60, install_timeout=45,
