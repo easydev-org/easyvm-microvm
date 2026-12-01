@@ -54,7 +54,6 @@ import sys
 MINIMAL_FILES = {
     "alpine": ["alpine-vmlinuz", "alpine-initramfs", "alpine.qcow2"],
     "arch": ["arch-vmlinuz", "arch-initramfs", "arch.qcow2"],
-    "debian": ["debian-vmlinuz", "debian-initramfs", "debian.qcow2"],
     "netbsd": ["netbsd-MICROVM", "netbsd.qcow2"],
     "ubuntu": ["ubuntu-vmlinuz", "ubuntu-initramfs", "ubuntu.qcow2"],
 }
@@ -63,7 +62,7 @@ MINIMAL_FILES = {
 # the same and only the package manager, the image and the file names differ:
 #
 #   .github/arch.py       arch, and the session comes from DESKTOP
-#   .github/debuntu.py    debian and ubuntu, DISTRO=debian|ubuntu
+#   .github/debuntu.py    ubuntu, DISTRO=ubuntu
 #   .github/pkgdistro.py  alpine, DISTRO=alpine
 #   .github/netbsd.py     netbsd, which is release sets rather than a container image
 #
@@ -73,7 +72,6 @@ MINIMAL_FILES = {
 BUILDERS = {
     "alpine": (".github/pkgdistro.py", "DISTRO", "alpine"),
     "arch": (".github/arch.py", "DESKTOP", "0"),
-    "debian": (".github/debuntu.py", "DISTRO", "debian"),
     "netbsd": (".github/netbsd.py", None, None),
     "ubuntu": (".github/debuntu.py", "DISTRO", "ubuntu"),
 }
@@ -364,11 +362,6 @@ def main() -> int:
         emit("arch-%s" % session, "arch", ("DESKTOP", session), MINIMAL_FILES["arch"],
              "the desktop it painted", BUILDERS["arch"][0])
         make_walkthrough("arch-%s" % session, "arch", MINIMAL_FILES["arch"], session)
-
-    # 3. DEBIAN'S DESKTOP: the same script with DESKTOP=1.
-    emit("debian-xfce", "debian", ("DESKTOP", "1"), MINIMAL_FILES["debian"],
-         "the xfce session", BUILDERS["debian"][0])
-    make_walkthrough("debian-xfce", "debian", MINIMAL_FILES["debian"], None)
 
     print("\nartifacts:", len(list(pathlib.Path("prepare").glob("*/prepare.py"))))
     return 0

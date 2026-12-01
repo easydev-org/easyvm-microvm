@@ -1,0 +1,108 @@
+name: kernel
+
+# = THE MICROVM KERNEL, BUILT ONCE FROM SOURCE AND PUBLISHED AS ONE TAG ==================
+#
+# NOT A PACKAGE MANAGER'S KERNEL, AND THAT IS THE POINT. Three measured reasons:
+#
+#   1 SIZE AND MODULES. alpine's `linux-virt` is 13 MiB and carries `VIRTIO_BLK=m` - so a guest needs
+#     an INITRAMFS to load its own disk driver. Firecracker's microvm config has `=m: 0`: every
+#     driver is inside the image, and the kernel mounts its root filesystem directly.
+#
+#   2 THE PACKAGE MANAGER ITSELF WAS FAILING. Installing a kernel package runs its postinst, and
+#     that needs a /proc this container cannot mount:
+#         pacman  error: could not determine filesystem mount points
+#         dpkg    posix_openpt (19: No such device)
+#     A kernel built here has no postinst. It is one file.
+#
+#   3 ONE ARTIFACT, FIVE DISTRIBUTIONS. virtio-blk, virtio-net, virtio-gpu, ext4 and a serial console
+#     are the same on alpine as on nixos. The KERNEL does not belong to a distribution; the rootfs
+#     does, and that is the next stage's job.
+#
+# WHAT IT BUILDS: Linux 7.3.7 with Firecracker's `microvm-kernel-ci-x86_64-6.18.config` carried
+# forward by `make olddefconfig`, plus a fragment that turns on DRM/virtio-gpu for the DESKTOPS -
+# Firecracker has no display and its config has `# CONFIG_DRM is not set`.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/kernel.py"
+      - ".github/workflows/kernel.yml"
+
+concurrency:
+  group: kernel
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    # EIGHT MINUTES OF `make -j8` ON A GOOD HOST, AND THE KERNEL TARBALL IS 155 MiB. The timeout is
+    # generous because a cold ccache and a loaded runner are both normal.
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5-raw' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: the kernel toolchain
+        # THE IMAGE ALREADY CARRIES gcc/make/flex/bison; `bc` AND `libelf-dev` ARE THE TWO IT DOES
+        # NOT, and their absence is a `make` failure twenty minutes in rather than a clear message.
+        run: |
+          set -eu
+          missing=""
+          for t in gcc make flex bison bc ld perl; do
+            command -v "$t" >/dev/null || missing="$missing $t"
+          done
+          if [ -n "$missing" ]; then
+            apt-get update -qq
+            apt-get install -y -qq bc libelf-dev
+          fi
+          for t in gcc make flex bison bc ld perl; do
+            command -v "$t" >/dev/null || { echo "::error::missing $t"; exit 1; }
+          done
+          gcc --version | head -1
+          echo "jobs: $(nproc)"
+
+      - name: build and publish
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: microvm-kernel
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            export GITHUB_TOKEN="${{ github.token }}"
+            export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
+            PYTHONUNBUFFERED=1 python3 .github/kernel.py --work "$GITHUB_WORKSPACE"
+
+      - name: publish the bzImage
+        # ONE TAG, ONE FILE. The tag is read by every builder's `assets:` map, and the file is the
+        # whole artifact - a microvm's kernel is not a tar of a directory.
+        run: |
+          set -eu
+          export GITHUB_TOKEN="${{ github.token }}"
+          export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
+          PYTHONUNBUFFERED=1 python3 - <<'PY'
+          import asyncio, os, pathlib, sys
+          sys.path.insert(0, ".github")
+          from easyvm.assets import push_many
+          from easyvm.oci import Registry
+
+          job = os.environ.get("GITHUB_WORKSPACE", ".")
+          image = pathlib.Path(job) / "microvm-bzImage"
+          if not image.exists() or image.stat().st_size == 0:
+              raise SystemExit("no microvm-bzImage to publish")
+          repo = os.environ["EASYVM_PUBLISH_REPOSITORY"]
+          registry = Registry("ghcr.io", repo, token=os.environ["GITHUB_TOKEN"])
+          digests = asyncio.run(push_many(registry, [("microvm-bzImage", image)]))
+          for tag, digest in digests.items():
+              print("  %s -> %s" % (tag, digest))
+          PY

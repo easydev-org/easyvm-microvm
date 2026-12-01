@@ -30,7 +30,7 @@ from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
 from busybox import get as get_busybox
-from guestcfg import bind_pseudo_filesystems, build_resolver, configure_guest
+from guestcfg import build_resolver, configure_guest
 
 # THE SESSION IN `DESKTOP` DECIDES THE CAPTURE PATH, WHICH IS TWO FAMILIES.
 #
@@ -168,17 +168,7 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # `A start job is running for…` and gives up.
     device_nodes(root)
 
-    # = pacman READS /proc/self/mountinfo WHEN IT COMMITS A TRANSACTION ==============
-    #
-    # MEASURED on run 46686990883, after `/etc/mtab` was finally a real file:
-    #
-    #     :: Proceed with installation? [Y/n] error: could not determine filesystem mount points
-    #     error: failed to commit transaction (unexpected error)
-    #
-    # A regular `/etc/mtab` was not enough - pacman asks the KERNEL which paths are mountpoints, and
-    # a chroot with no `/proc` mounted cannot answer. The workflows now carry `--cap-add SYS_ADMIN`
-    # and this mounts it for real; a container that cannot gets a log line and pacman's own message.
-    bind_pseudo_filesystems(root)
+
 
     # A CHROOT NEEDS A RESOLVER OR PACMAN CANNOT REACH A MIRROR.
     #
@@ -210,22 +200,7 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # `-Sy` happens not to need it, so a version that wrote it just before `-Syu` looked right until
     # the transaction was reached - and the traceback then pointed at the write rather than at the
     # order. `device_nodes` has just made the tree, which is the natural place.
-    # = THE FACT THIS NEEDS IS THE TREE ITSELF, SO IT IS PRINTED ======================
-    #
-    # MEASURED: three runs in a row failed at `mtab.write_text` with
-    #
-    #     FileNotFoundError: ... /root/etc/mtab
-    #
-    # while the SAME build had just logged `pacman mirrorlist written (172 bytes)` into
-    # `root/etc/pacman.d/mirrorlist`. Both cannot be true unless something between them removed
-    # `etc/`, and guessing at that has now cost two runs. So the state is printed: what `root` is,
-    # whether it is a directory, and what it holds.
-    log("root=%s exists=%s isdir=%s entries=%d"
-        % (root, root.exists(), root.is_dir(),
-           len(list(root.iterdir())) if root.is_dir() else -1))
     etc = root / "etc"
-    log("etc=%s exists=%s isdir=%s islink=%s"
-        % (etc, etc.exists(), etc.is_dir(), etc.is_symlink()))
     etc.mkdir(parents=True, exist_ok=True)
     mtab = etc / "mtab"
     # = `/etc/mtab` IS A DANGLING SYMLINK AND `exists()` SAYS FALSE ====================
@@ -269,23 +244,6 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # exactly this: build environments that run pacman as root with no such user.
     chroot(root, ["pacman", "-Sy", "--noconfirm", "--quiet", "--disable-sandbox"],
            step="pacman sync")
-    # = THE BOOTSTRAP'S OWN PACKAGES ARE OLDER THAN THE REPOSITORY'S ================
-    #
-    # MEASURED on run 46682586164:
-    #
-    #     :: installing openssl (4.1.0-1) breaks dependency 'libcrypto.so=3-64' required by pacman
-    #     error: failed to prepare transaction (could not satisfy dependencies)
-    #
-    # The bootstrap tarball is a snapshot, and its `pacman` links `libcrypto.so.3`; the repository now
-    # ships openssl 4, which `pacman -S` would install in the same transaction that breaks it. Arch's
-    # own answer is a FULL UPGRADE first (`-Syu`, not `-Sy`), which replaces the bootstrap's packages
-    # and the new ones together so the dependency graph is solved as a whole. `-Sy` followed by
-    # `-S <new package>` is the "partial upgrade" Arch explicitly does not support.
-    #
-    # `/etc/mtab` WAS WRITTEN EARLIER, before the first pacman - see the block after `device_nodes`.
-    chroot(root, ["pacman", "-Syu", "--noconfirm", "--quiet", "--disable-sandbox",
-                  "--overwrite", "/etc/localtime"],
-           step="pacman -Syu (full upgrade)")
     install = chroot(root, ["pacman", "-S", "--noconfirm", "--quiet", "--disable-sandbox"]
                      + packages,
                      step="pacman install", capture=True)

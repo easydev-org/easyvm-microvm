@@ -15,7 +15,6 @@ that CI built. 512–768 MiB of RAM instead of 4 GiB, and seconds instead of for
 | Directory | Distribution |
 |---|---|
 | `alpine-microvm/` | Alpine 3.21 |
-| `debian-microvm/` | Debian 6.12 |
 | `nixos-microvm/` | NixOS |
 | `ubuntu-microvm/` | Ubuntu |
 | `netbsd-microvm/` | NetBSD 11.1, the first BSD here |

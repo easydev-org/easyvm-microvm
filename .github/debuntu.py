@@ -339,7 +339,6 @@ DISTRIBUTIONS = {
     #   ubuntu  THE OFFICIAL BASE ROOTFS. MEASURED 2026-12-01: Ubuntu publishes 26.04, and
     #           `ubuntu-base-26.04.1-base-amd64.tar.gz` is a ~30 MiB minimal root filesystem -
     #           the distribution's own answer to "I am building a system image".
-    "debian": ("debian:trixie", "debian"),
     "ubuntu": ("https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/"
                "ubuntu-base-26.04.1-base-amd64.tar.gz", "ubuntu"),
 }
