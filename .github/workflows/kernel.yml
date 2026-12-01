@@ -87,6 +87,23 @@ jobs:
             export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
             PYTHONUNBUFFERED=1 python3 .github/kernel.py --work "$GITHUB_WORKSPACE"
 
+      - name: the client package, for its ghcr push code
+        # = THE BUILD NEEDS ONE THING THE RUNNER DOES NOT HAVE ==========================
+        #
+        # MEASURED on run 46694870383: the kernel BUILT - `microvm-bzImage: 9 MiB, sha256:b9df7cdf`,
+        # `kernel release: 7.3.7` - and the publish step then answered
+        #
+        #     ModuleNotFoundError: No module named 'easyvm'
+        #
+        # `easyvm.assets.push_many` and `easyvm.oci.Registry` are this organisation's own code, in
+        # the easyvm-client repository, and the runner has never seen it. The image is no longer
+        # used (it has no compiler), so the package is installed from source instead.
+        run: |
+          set -eu
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
+          python3 -c "import easyvm, easyvm.assets, easyvm.oci; print('easyvm', easyvm.__version__)"
+
       - name: publish the bzImage
         # ONE TAG, ONE FILE. The tag is read by every builder's `assets:` map, and the file is the
         # whole artifact - a microvm's kernel is not a tar of a directory.
