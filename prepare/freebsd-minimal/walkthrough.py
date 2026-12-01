@@ -12,7 +12,7 @@ DERIVED FROM `netbsd-microvm/steps/console.py` BY `.github/walk-to-python.py`, A
 
 WHAT IT DOES
 
-    needs   netbsd-MICROVM, netbsd.qcow2
+    needs   freebsd-kern.bin, freebsd.qcow2
     boot    a microvm from a kernel and an initramfs over a disk that is already a system
     wait    the console reaches 2 point(s), each with its own budget
     sit     20 seconds at the prompt, so the recording is a machine that stayed up
@@ -51,7 +51,17 @@ NEEDS = ['freebsd-kern.bin', 'freebsd.qcow2']
 # accelerator, and a boot that never reached a QMP socket within the budget.
 MACHINE = 'microvm,accel=kvm,acpi=off,pic=off,rtc=on,pcie=off,graphics=off'
 
-DISK = 'netbsd.qcow2'
+# = `freebsd.qcow2`, NOT `netbsd.qcow2` =================================================
+#
+# This file was derived from `netbsd-microvm/steps/console.py` by `walk-to-python.py` and then edited
+# by hand, and the DISK constant was left as the NetBSD copy's. MEASURED on install run 46753258926:
+#
+#     easyvm.EasyVMError: no disk at /work/netbsd.qcow2: stat /work/netbsd.qcow2: no such file or
+#     directory
+#
+# - the leg failed in ZERO SECONDS, before qemu was ever started, which is why every FreeBSD "boot"
+# attempt looked like a machine that would not come up. It never asked for the FreeBSD disk.
+DISK = 'freebsd.qcow2'
 BOOT_TIMEOUT = 180
 # THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
 #
