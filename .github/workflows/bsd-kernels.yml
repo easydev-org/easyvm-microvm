@@ -33,6 +33,15 @@ concurrency:
 permissions:
   contents: read
   packages: write
+  # = `checks: write` IS WHY THE LOG-STREAM WORKED ON THE OTHER WORKFLOWS ==============
+  #
+  # MEASURED: `log-stream` publishes the running command's output to a CHECK RUN every ten seconds,
+  # and a job without this permission cannot create one. The symptom is not an error - it is a
+  # check-run whose `output.text` stays EMPTY while the job runs, which reads like a hung build.
+  #
+  # The other workflows in this repository carry it (`netbsd-minimal.yml`, `ubuntu-ssh.yml`) and this
+  # one did not, because it was written by hand rather than emitted by `make-artifacts.py`.
+  checks: write
 
 jobs:
   netbsd:
