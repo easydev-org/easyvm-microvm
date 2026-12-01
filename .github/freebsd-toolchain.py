@@ -144,10 +144,20 @@ def registry():
 
 def pull(work: pathlib.Path, tag: str) -> bool:
     """Fetch the toolchain artifact into `work/freebsd-obj`. False when the tag is not there."""
-    import asyncio
     reg, repo = registry()
     try:
-        asyncio.run(reg.pull(tag, work / "toolchain.tar.zst"))
+        # = `Registry.pull` IS SYNCHRONOUS, AND `asyncio.run` ON IT IS A TypeError ==========
+        #
+        # MEASURED locally against the tag this repository had just published:
+        #
+        #     toolchain.tar.zst complete (253.5 MiB)          <- the download was fine, 78 s
+        #     no artifact under ... (An asyncio.Future, a coroutine or an awaitable is required)
+        #
+        # `pull` returns a `Path`, so `asyncio.run` rejected it BEFORE anything happened - and the
+        # `except Exception` below turned that programming error into "the artifact is not there",
+        # which is the one message a caller must be able to trust. `push` is the coroutine
+        # (`assets.push_many` returns one); `pull` is not.
+        reg.pull(tag, work / "toolchain.tar.zst")
     except Exception as e:  # noqa: BLE001 - "not there" is the expected miss
         say("no artifact under %s (%s)" % (tag, e))
         return False
