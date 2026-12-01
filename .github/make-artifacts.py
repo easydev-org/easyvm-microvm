@@ -55,6 +55,9 @@ import sys
 # kernel; a distribution that builds its own kernel has no entry here.
 SHARED_KERNEL = {
     "alpine": "microvm-bzImage",
+    # FreeBSD boots its own kernel, built from FreeBSD's `FIRECRACKER` config by
+    # `.github/freebsd-kernel.py` - a Linux bzImage cannot boot a FreeBSD userland.
+    "freebsd": "freebsd-kern.bin",
 }
 
 MINIMAL_FILES = {
@@ -68,6 +71,9 @@ MINIMAL_FILES = {
     # The kernel is consumed through `SHARED_KERNEL` below, which goes into the workflow's `assets`
     # map and the walkthrough's NEEDS - the two places a CONSUMER is described.
     "alpine": ["alpine.qcow2"],
+    # FreeBSD's kernel is cross-compiled by `.github/freebsd-kernel.py` and published separately, so
+    # this build makes the disk alone - the same split as alpine, for the same reason.
+    "freebsd": ["freebsd.qcow2"],
     "arch": ["arch-vmlinuz", "arch-initramfs", "arch.qcow2"],
     "netbsd": ["netbsd-MICROVM", "netbsd.qcow2"],
     "ubuntu": ["ubuntu-vmlinuz", "ubuntu-initramfs", "ubuntu.qcow2"],
@@ -87,6 +93,7 @@ MINIMAL_FILES = {
 BUILDERS = {
     "alpine": (".github/pkgdistro.py", "DISTRO", "alpine"),
     "arch": (".github/arch.py", "DESKTOP", "0"),
+    "freebsd": (".github/freebsd.py", None, None),
     "netbsd": (".github/netbsd.py", None, None),
     "ubuntu": (".github/debuntu.py", "DISTRO", "ubuntu"),
 }
@@ -350,7 +357,7 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     # It is installed where it is used, not in the image: the image is shared with thirty artifacts
     # that have no use for it.
     extra = ""
-    if distro == "netbsd":
+    if distro in ("netbsd", "freebsd"):
         extra = (
             "      - name: makefs, which writes the NATIVE FFS image\n"
             "        run: |\n"
