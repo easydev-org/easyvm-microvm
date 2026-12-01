@@ -30,7 +30,8 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
-from guestcfg import build_resolver, configure_guest, fetch_tarball
+from guestcfg import (bind_pseudo_filesystems, build_resolver, configure_guest,
+                      fetch_tarball)
 
 # THE MODULES A virtio MICROVM NEEDS IN ITS INITRAMFS. `virtio_gpu` is the one that is missing by
 # default and the one whose absence is silent: a console guest does not care, and a desktop shows a
@@ -132,6 +133,12 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     # SO THE PACKAGE IS INSTALLED FIRST, from `http://` sources (which need no certificate at all),
     # and the `https://` rewrite happens AFTER it - the one order in which this can work with a
     # chroot that starts with no store and a runner that blocks port 80.
+    # = dpkg OPENS A PTY FOR ITS LOG, WHICH NEEDS A devpts MOUNT =====================
+    #
+    # MEASURED: `posix_openpt (19: No such device)` - the `/dev/pts` DIRECTORY was not enough; a pty
+    # is allocated by a mounted devpts. Bound before apt runs, for the same reason as arch's /proc.
+    bind_pseudo_filesystems(root)
+
     _apt_prepare_http_sources(root)
     chroot(root, ["apt-get", "update", "-qq", "-o", "Acquire::Retries=3"],
            step="apt-get update (http, for ca-certificates)")

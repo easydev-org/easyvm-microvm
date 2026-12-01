@@ -40,7 +40,7 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      options: --cap-add NET_RAW
+      options: --cap-add NET_RAW --cap-add SYS_ADMIN
     steps:
       - uses: actions/checkout@v4
       # THE BUILDERS ARE CHECKED BEFORE ANYTHING IS BUILT.

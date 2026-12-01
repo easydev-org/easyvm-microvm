@@ -671,6 +671,57 @@ touch /var/lib/growfs-done
 
 
 
+def bind_pseudo_filesystems(root: pathlib.Path) -> list[str]:
+    """Mount /proc, /sys and /dev/pts into the tree IF this container is allowed to.
+
+    = TWO PACKAGE MANAGERS NEED A REAL /proc, AND A CHROOT HAS NONE ===================
+
+    MEASURED, and each cost runs:
+
+      * pacman, committing a transaction:
+            error: could not determine filesystem mount points
+            error: failed to commit transaction (unexpected error)
+        - it reads `/proc/self/mountinfo` to decide whether a path is already a mountpoint.
+      * dpkg, configuring systemd:
+            Can not write log (Is /dev/pts mounted?) - posix_openpt (19: No such device)
+        - it opens a pty for its log, and a pty needs a devpts MOUNT, not just the directory.
+
+    Neither can be faked with a file: `/etc/mtab` was made a regular file and pacman then asked for
+    the mount points it implies. So the real thing is mounted, and the CI workflows carry
+    `--cap-add SYS_ADMIN` for it.
+
+    IT IS BEST-EFFORT AND IT SAYS WHICH IT GOT. A container without the capability gets a clear log
+    line and a build that will fail at the package manager with its own message - not a silent
+    difference between the two.
+
+    THE MOUNTS ARE NOT UNMOUNTED HERE. The tree is written to a disk image and the container exits;
+    a `umount` that runs while a package manager still has a file open inside it fails more often
+    than it helps, and leaving a bind mount alive in a container that is about to exit costs nothing.
+    """
+    import subprocess
+
+    mounted: list[str] = []
+    for name, fstype in (("proc", "proc"), ("sys", "sysfs")):
+        target = root / name
+        target.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run(["mount", "-t", fstype, fstype, str(target)],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            mounted.append(name)
+        else:
+            log("  could not mount /%s: %s" % (name, (r.stderr or "").strip()[:120]))
+    pts = root / "dev/pts"
+    pts.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run(["mount", "-t", "devpts", "devpts", str(pts)],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        mounted.append("dev/pts")
+    else:
+        log("  could not mount /dev/pts: %s" % ((r.stderr or "").strip()[:120]))
+    log("  pseudo-filesystems mounted: %s" % (" ".join(mounted) if mounted else "NONE"))
+    return mounted
+
+
 def build_resolver(root: pathlib.Path) -> None:
     """A REAL `/etc/resolv.conf` in the tree, so a chroot's package manager can resolve a mirror.
 

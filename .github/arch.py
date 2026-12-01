@@ -30,7 +30,7 @@ from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
 from busybox import get as get_busybox
-from guestcfg import build_resolver, configure_guest
+from guestcfg import bind_pseudo_filesystems, build_resolver, configure_guest
 
 # THE SESSION IN `DESKTOP` DECIDES THE CAPTURE PATH, WHICH IS TWO FAMILIES.
 #
@@ -167,6 +167,18 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # none. A minimal guest tolerates it; a desktop stalls three minutes on
     # `A start job is running for…` and gives up.
     device_nodes(root)
+
+    # = pacman READS /proc/self/mountinfo WHEN IT COMMITS A TRANSACTION ==============
+    #
+    # MEASURED on run 46686990883, after `/etc/mtab` was finally a real file:
+    #
+    #     :: Proceed with installation? [Y/n] error: could not determine filesystem mount points
+    #     error: failed to commit transaction (unexpected error)
+    #
+    # A regular `/etc/mtab` was not enough - pacman asks the KERNEL which paths are mountpoints, and
+    # a chroot with no `/proc` mounted cannot answer. The workflows now carry `--cap-add SYS_ADMIN`
+    # and this mounts it for real; a container that cannot gets a log line and pacman's own message.
+    bind_pseudo_filesystems(root)
 
     # A CHROOT NEEDS A RESOLVER OR PACMAN CANNOT REACH A MIRROR.
     #
