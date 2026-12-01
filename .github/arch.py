@@ -29,6 +29,7 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
+from busybox import get as get_busybox
 from guestcfg import build_resolver, configure_guest
 
 # THE SESSION IN `DESKTOP` DECIDES THE CAPTURE PATH, WHICH IS TWO FAMILIES.
@@ -73,45 +74,6 @@ DESKTOP_PACKAGES = {
     "mangowm": ["mangowm"],
     "phosh": ["phosh"],
 }
-
-
-def _write_preset(root: pathlib.Path, kver: str) -> None:
-    """A mkinitcpio preset that bakes the microvm's own modules in.
-
-    THE DEFAULT PRESET IS WRONG FOR A MICROVM IN TWO WAYS, and both are measured failures from other
-    legs in this organisation:
-
-      * `autodetect` narrows the module list to what the BUILD machine had, and a build is a chroot on
-        a different kernel - so it drops `virtio_blk` and the guest answers `No such device` for its
-        own root filesystem;
-      * the default `MODULES` is empty, and `mkinitcpio`'s hooks add only what they can see.
-
-    So the modules are named: the disk, the PCI bus, and the GPU (a desktop microvm's console IS the
-    GPU's scanout - `virtio-gpu` missing is a black frame, measured on all twenty-five desktops).
-    """
-    preset = root / "etc/mkinitcpio.d" / ("linux" + ("" if kver == "linux" else "") + ".preset")
-    preset.parent.mkdir(parents=True, exist_ok=True)
-    preset.write_text(
-        "# written by arch.py for the microvm build\n"
-        "ALL_config=\"/etc/mkinitcpio.conf\"\n"
-        "# NO `autodetect`: it drops virtio on a boot where the build machine did not have it.\n"
-        "ALL_kver=\"/boot/vmlinuz-%s\"\n" % kver
-        + "default_image=\"/boot/initramfs-%s.img\"\n" % kver
-        + "default_options=\"-S autodetect\"\n")
-    conf = root / "etc/mkinitcpio.conf"
-    text = conf.read_text(errors="replace") if conf.exists() else ""
-    wanted = ["virtio_pci", "virtio_blk", "virtio_net", "virtio_gpu", "ext4"]
-    import re as _re
-    m = _re.search(r"^MODULES=\((.*?)\)", text, _re.S | _re.M)
-    if m:
-        have = m.group(1).split()
-        merged = have + [w for w in wanted if w not in have]
-        text = text[:m.start()] + "MODULES=(%s)" % " ".join(merged) + text[m.end():]
-    else:
-        text += "\nMODULES=(%s)\n" % " ".join(wanted)
-    conf.parent.mkdir(parents=True, exist_ok=True)
-    conf.write_text(text)
-    log("mkinitcpio preset written: %s, modules %s" % (preset.relative_to(root), " ".join(wanted)))
 
 
 def build(work: pathlib.Path, desktop: str) -> None:
@@ -186,30 +148,44 @@ def build(work: pathlib.Path, desktop: str) -> None:
 
     # --- 3. the initramfs ---------------------------------------------------------------
     #
-    # `mkinitcpio`, NOT `mkinitfs`. MEASURED on run 46668770498: this builder called
+    # = THREE TOOLS WERE TRIED HERE AND ONLY THE THIRD CAN WORK IN A CONTAINER =========
     #
-    #     chroot .../root /sbin/mkinitfs -o /boot/initramfs-ext4 7.3.6-arch1-2
-    #     mkinitfs: exit 127 - No such file or directory
+    # 1  `/sbin/mkinitfs -o ... -F ext4` (what this builder shipped): ALPINE'S TOOL. MEASURED on run
+    #    46668770498, `mkinitfs: exit 127  No such file or directory` - and the history for both
+    #    arch-minimal and arch-gnome is 2 failures and nothing else, so this line had never passed.
     #
-    # `mkinitfs` IS ALPINE'S TOOL. Arch's is `mkinitcpio`, it is part of the base system, and every
-    # arch build in this repository has failed at this line since the builder was written - the
-    # history for arch-minimal and arch-gnome is 2 failures and nothing else.
+    # 2  `mkinitcpio -P` (arch's own): MEASURED on run 46669546049,
     #
-    # THE PRESET IS WRITTEN HERE rather than trusting `/etc/mkinitcpio.d/linux.preset`, because that
-    # preset names the kernel package's own module list and a microvm needs virtio-baked modules it
-    # does not carry. `MODULES` is the microvm set; `autodetect` is what would drop them.
-    _write_preset(root, kver)
-    run(["chroot", str(root), "/usr/bin/mkinitcpio", "-P", "-k", kver],
-        step="mkinitcpio")
-    initramfs = root / "boot" / ("initramfs-" + kver + ".img")
-    if not initramfs.exists():
-        # A FALLBACK NAME, because `-P` with a preset writes `initramfs-<name>.img` where <name> is
-        # the preset's, and a preset this file wrote names it after the kernel version.
-        for cand in (root / "boot").glob("initramfs-*.img"):
-            initramfs = cand
-            break
-    if not initramfs.exists():
-        raise BuildError("mkinitcpio", "no /boot/initramfs-*.img")
+    #        ==> ERROR: /proc must be mounted!
+    #
+    #    - and this container CANNOT mount /proc (no CAP_SYS_ADMIN). `make-initramfs.py`'s own
+    #    docstring says the same thing about dracut and mkinitcpio: "refuses outright with ERROR:
+    #    /proc must be mounted".
+    #
+    # 3  `.github/make-initramfs.py`: THE ONE WRITTEN FOR THIS. It builds a cpio from the modules on
+    #    disk with a static busybox, so it needs no /proc, no /dev/fd and no mount at all. It is what
+    #    fedora and leap already use.
+    #
+    # THE MODULES ARE NAMED EXPLICITLY, which is the whole reason a hand-built initramfs is correct
+    # here: a microvm's root device does not exist until `virtio_blk` claims it, and `virtio_gpu` is
+    # what makes a desktop microvm's console anything but black.
+    initramfs = work / "initramfs.img"
+    # THE STATIC BUSYBOX AN INITRAMFS NEEDS, from this package first and the vendor last. See
+    # `.github/busybox.py`: it is published because busybox.net answered two jobs with a failure in
+    # one day, and it is verified either way.
+    busybox = get_busybox(work / "busybox",
+                          repository=os.environ.get("EASYVM_PACKAGE", "easydev-org/easyvm-microvm"),
+                          token=os.environ.get("GITHUB_TOKEN", ""))
+    run([sys.executable, str(work / ".github/make-initramfs.py"),
+         "--busybox", str(busybox),
+         "--kver", kver,
+         "--modules-dir", str(root / "usr/lib/modules" / kver),
+         "--out", str(initramfs), "--root", "/dev/vda", "--fstype", "ext4",
+         "--module", "virtio_pci", "--module", "virtio_blk", "--module", "virtio_net",
+         "--module", "ext4", "--module", "virtio_gpu"],
+        step="make-initramfs")
+    if not initramfs.exists() or initramfs.stat().st_size == 0:
+        raise BuildError("make-initramfs", "no initramfs was written")
 
     # = 3b. THE GUEST ITSELF: accounts, sshd, autologin, the screen, locale, UTC, DNS, qga ==
     #

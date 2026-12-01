@@ -31,6 +31,7 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
+from busybox import get as get_busybox
 from guestcfg import build_resolver, configure_guest
 
 # ONE ROW PER DISTRIBUTION: the image, the output prefix, the kernel package, the initramfs tool.
@@ -243,6 +244,18 @@ def build(work: pathlib.Path, distro: str) -> None:
         unpack_image(image, root)
     device_nodes(root)
 
+    # = A RESOLVER BEFORE ANY PACKAGE MANAGER RUNS =========================================
+    #
+    # MEASURED on run 46669591812 (fedora-minimal): the build answered
+    #
+    #     Curl error (6): Could not resolve hostname for https://mirrors.fedoraproject.org/...
+    #
+    # because `build_resolver` was written INSIDE the alpine branch - and fedora, leap and every other
+    # distribution this builder owns unpack an image whose `/etc/resolv.conf` is a symlink to a systemd
+    # stub that does not exist in the tree. The resolver has to be in place BEFORE the first fetch,
+    # which means before the branch, not inside one of them.
+    build_resolver(root)
+
     if distro == "alpine":
         # THE MIRROR IS WRITTEN EXPLICITLY, at the version the IMAGE is - not at one this file
         # picked. MEASURED on the first real build (run 46177760643): a hard-coded `v3.21` against an
@@ -277,8 +290,6 @@ def build(work: pathlib.Path, distro: str) -> None:
         # `/etc/resolv.conf` as a SYMLINK to a systemd stub that does not exist in a tree dumped out
         # of an image, so apk answers `temporary failure in name resolution` and installs nothing.
         # A REAL FILE is written - the guest gets its own at boot.
-        # A RESOLVER THE CHROOT CAN REACH. See build_resolver: the host's file may name a stub.
-        build_resolver(root)
     elif distro == "leap":
         chroot(root, ["zypper", "--non-interactive", "--gpg-auto-import-keys", "refresh"],
                step="zypper refresh")
@@ -327,9 +338,24 @@ def build(work: pathlib.Path, distro: str) -> None:
     else:
         # THE REPOSITORY'S OWN SCRIPT, which builds a cpio from the modules on disk. It is Python,
         # so this is a call rather than a shell pipeline.
+        # = THE ARGUMENTS WERE INCOMPLETE AND THIS CALL HAD NEVER RUN ==================
+        #
+        # `make-initramfs.py` REQUIRES five of them - `--out`, `--busybox`, `--kver`,
+        # `--modules-dir`, and the root device - and this call passed two. argparse exits 2 on the
+        # missing ones, so every fedora and leap build would have died here even after the resolver
+        # was fixed. The module list is the microvm set, named rather than discovered, for the reason
+        # the arch builder gives: the root device does not exist until virtio_blk claims it.
         initramfs = work / "initramfs.img"
+        busybox = get_busybox(work / "busybox",
+                              repository=os.environ.get("EASYVM_PACKAGE",
+                                                        "easydev-org/easyvm-microvm"),
+                              token=os.environ.get("GITHUB_TOKEN", ""))
         run([sys.executable, str(work / ".github/make-initramfs.py"),
-             "--root", str(root), "--out", str(initramfs)], step="make-initramfs")
+             "--busybox", str(busybox), "--kver", kver,
+             "--modules-dir", str(root / "lib/modules" / kver),
+             "--out", str(initramfs), "--root", "/dev/vda", "--fstype", "ext4",
+             "--module", "virtio_pci", "--module", "virtio_blk", "--module", "virtio_net",
+             "--module", "ext4"], step="make-initramfs")
 
     if not initramfs.exists() or initramfs.stat().st_size == 0:
         raise BuildError("initramfs", "%s is missing or empty" % initramfs)
