@@ -380,6 +380,30 @@ def _enable_sshd(root: pathlib.Path, family: str) -> None:
         # SO THE LAST FIELD BECOMES `on`. The console device is written into the boot command line as
         # `console=com`, which is what the kernel's own probe calls it (`com0: console`), and `init`
         # then starts a getty on it.
+        # = /etc/fstab IS NOT IN ANY SET, AND `rc` ABORTS WITHOUT IT ==================
+        #
+        # MEASURED on the first NetBSD guest that reached multiuser:
+        #
+        #     Starting file system checks:
+        #     fsck: Cannot open `/etc/fstab': No such file or directory
+        #     Automatic file system check failed; help!
+        #     ERROR: ABORTING BOOT (sending SIGTERM to parent)!
+        #
+        # NO RELEASE SET CONTAINS IT - `base` and `etc` both ship without an `fstab`, because the
+        # INSTALLER writes one, with the device names it just created. A tree assembled from the sets
+        # has never met that installer.
+        #
+        # THE DEVICE NAMES ARE THIS GUEST'S: `ld0a` is the virtio block device the kernel found
+        # (`ld0 at virtio0`) and the boot line already names it as `root=ld0a`. `ffs` and `rw` are
+        # what the kernel mounted.
+        _write(root, "etc/fstab",
+               "/dev/ld0a\t/\tffs\trw\t1 1\n"
+               "kernfs\t/kern\tkernfs\trw\t0 0\n"
+               "procfs\t/proc\tprocfs\trw\t0 0\n"
+               "ptyfs\t/dev/pts\tptyfs\trw\t0 0\n"
+               "tmpfs\t/var/shm\ttmpfs\trw,-m1777,-sram%25\t0 0\n")
+        log("  /etc/fstab written (root on /dev/ld0a, ffs)")
+
         ttys = root / "etc/ttys"
         if ttys.exists():
             # THE FORMAT IS FIXED: name, command, type, status, secure - and only `status` changes.

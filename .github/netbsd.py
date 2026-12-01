@@ -25,13 +25,13 @@ import lzma
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import urllib.request
 
-from easyvm.rootfs import (BuildError, chroot, device_nodes, log, need_files,
-                           run, to_qcow2)
+from easyvm.rootfs import BuildError, log, need_files, run, to_qcow2
 
 from guestcfg import configure_guest
 
@@ -93,13 +93,37 @@ def build(work: pathlib.Path) -> None:
 
     # 2. THE SETS. base + etc is a complete userland: /sbin/init, /bin/sh, /etc/rc, sshd.
     root.mkdir(parents=True, exist_ok=True)
+    # = `tar`, NOT `tarfile`, AND THIS COST A GUEST THAT COULD NOT START `init` =========
+    #
+    # MEASURED: a root filesystem assembled with `tarfile.extractall` on the SAME two sets booted to
+    #
+    #     root file system type: ffs
+    #     kernel boot time: 42ms
+    #     ...and then silence, with no `Created tmpfs /dev` and no `/etc/rc.conf` complaint - a
+    #     guest whose `init` found no `/etc/rc.d/`.
+    #
+    # SCANNING THAT IMAGE FOR ITS OWN PATHS ANSWERED IT:
+    #
+    #     rc.d/CRITLOCALMOUNTED -> 0    rc.d/NETWORKING -> 0    rc.d/LOGIN -> 0
+    #
+    # and the SAME scan of an image built with `tar -xJf` found all of them. The sets carry `./etc/...`
+    # paths (a leading `./`), and `tarfile` writes those somewhere the kernel's tree does not have.
+    #
+    # THIS IS THE SAME FAULT `pkgdistro.py` DOCUMENTS for Alpine, and it has the same remedy: `tar`
+    # is the tool that unpacks these sets correctly, and directory modes and hard links are part of
+    # what "correctly" means here.
     for name in ("base", "etc"):
         tar_xz = fetch("%s/sets/%s.tar.xz" % (base, name), work / (name + ".tar.xz"))
         log("unpacking %s" % tar_xz.name)
-        with lzma.open(tar_xz) as xz, tarfile.open(fileobj=xz) as tf:
-            # `filter="fully_trusted"` BECAUSE THIS IS A RELEASE SET, not a caller's archive: it
-            # carries the owners and modes that ARE the system (`/sbin/init` is root:wheel).
-            tf.extractall(root, filter="fully_trusted")
+        r = subprocess.run(["tar", "xJf", str(tar_xz), "-C", str(root)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise BuildError("untar " + name, (r.stderr or "")[-500:])
+    # THE ONE CHECK THAT WOULD HAVE CAUGHT IT, because an incomplete tree is silent:
+    rc_d = root / "etc/rc.d"
+    if not rc_d.is_dir() or len(list(rc_d.iterdir())) < 50:
+        raise BuildError("untar", "etc/rc.d has %d entries - the sets did not unpack"
+                         % (len(list(rc_d.iterdir())) if rc_d.is_dir() else 0))
 
     # = 2b. THE GUEST ITSELF: account, password, sudo, sshd, hostname, UTC, DNS =========
     #
@@ -109,9 +133,32 @@ def build(work: pathlib.Path) -> None:
     #
     # A microvm HAS NO SECOND PASS, so this runs on the tree before `mke2fs -d` writes it.
     #
-    # `device_nodes` IS REQUIRED FIRST: a chroot needs `/dev/null` and `/dev/zero` before `/bin/sh` can
-    # open them, and netbsd's sets do not carry a populated `/dev`.
-    device_nodes(root)
+    # = NETBSD MAKES ITS OWN /dev, AND THE LINUX NODES THIS FILE WROTE BROKE IT ====
+    #
+    # MEASURED, and it is the difference between a guest that boots and one that does not:
+    #
+    #   A boot log from a tree with NO /dev/console at all:
+    #
+    #       root file system type: ffs
+    #       kernel boot time: 40ms
+    #       Created tmpfs /dev (1851392 byte, 3584 inodes)     <- NetBSD makes it
+    #       /etc/rc.conf is not configured.  Multiuser boot aborted.
+    #       Enter pathname of shell or RETURN for /bin/sh:     <- A SHELL
+    #
+    #   And from a tree where `easyvm.rootfs.device_nodes` had written LINUX numbers:
+    #
+    #       crw-rw-rw- 1 root root 5, 1  dev/console           <- Linux's console, not NetBSD's
+    #       root file system type: ffs
+    #       kernel boot time: 43ms
+    #       ...and SILENCE.
+    #
+    # NETBSD MOUNTS A tmpfs OVER /dev AND RUNS `MAKEDEV` THERE. It does not need, and does not want,
+    # nodes from a foreign system: a `5,1` console is a node whose driver does not exist, and `init`
+    # opening it is what stops the boot without printing anything.
+    #
+    # SO `device_nodes` IS NOT CALLED FOR A BSD GUEST. The Linux callers keep it - a chroot there
+    # genuinely needs `/dev/null` for the build tools - and this guest needs the OPPOSITE.
+    # `/dev/MAKEDEV` itself still ships in the etc set, and the kernel uses it.
     configure_guest(root, family="bsd", distro="netbsd", session="0")
 
     # 3. THE DISK. NO INITRAMFS - the kernel mounts the disk directly, which is why this artifact
