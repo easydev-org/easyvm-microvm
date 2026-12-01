@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import sys
 
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
@@ -72,6 +73,44 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     # because `deb.debian.org` answers on 80 from here. So the repository is rewritten to HTTPS, which
     # is reachable, and that is a property of this network rather than of the image.
     #
+    # AND HTTPS NEEDS A TRUST STORE THE CHROOT DOES NOT HAVE. MEASURED on the same run:
+    #
+    #     Certificate verification failed: The certificate is NOT trusted.
+    #     The certificate issuer is unknown.
+    #
+    # - `ca-certificates` is installed by the image's own cloud-init/first-boot, NOT by the base
+    # tarball, so a chroot from before that has an empty `/etc/ssl/certs`. The store is copied from
+    # the BUILD HOST, which has one: the alternative is `Acquire::https::Verify-Peer=false`, and
+    # turning off certificate checking for a package manager is the wrong trade.
+    #
+    # IT IS ALSO WHAT THE GUEST NEEDS LATER (`curl https://...`), so this is not a build-only hack.
+    host_certs = pathlib.Path("/etc/ssl/certs")
+    if host_certs.is_dir():
+        dst = root / "etc/ssl/certs"
+        dst.mkdir(parents=True, exist_ok=True)
+        copied = 0
+        for f in list(host_certs.glob("*.pem")) + list(host_certs.glob("*.crt")):
+            target = dst / f.name
+            if not target.exists():
+                shutil.copy2(f, target)
+                copied += 1
+        bundle = host_certs / "ca-certificates.crt"
+        if bundle.exists():
+            shutil.copy2(bundle, root / "etc/ssl/certs/ca-certificates.crt")
+        log("ca-certificates: %d file(s) copied from the build host" % copied)
+
+    # = THE NETWORK MAY BLOCK BOTH PORTS ===============================================
+    #
+    # MEASURED on run 8de0170 (ubuntu-minimal): port 80 to the Ubuntu archive TIMED OUT, and port 443
+    # answered with a certificate the chroot did not trust. Debian from the same job built fine,
+    # because `deb.debian.org` is reachable on 80 from here. So the mirror is not a constant of this
+    # repository - it is a fact about the runner - and the same 80/443 pair may swap places tomorrow.
+    #
+    # A MIRROR THAT ANSWERS ON BOTH IS THE SAFE CHOICE, and `azure.archive.ubuntu.com` is Ubuntu's own
+    # which the CI runners can reach - but it is not switched here: the rewrite above is what to change
+    # if a run proves otherwise, and inventing a mirror without a measurement is how a build starts
+    # failing in a different place.
+
     # IT IS SAFE IF THE PORTS CHANGE LATER: an apt source that is already HTTPS is left alone, and a
     # `http://` one is only rewritten when the host is an Ubuntu archive.
     for candidate in ("etc/apt/sources.list", "etc/apt/sources.list.d/ubuntu.sources"):

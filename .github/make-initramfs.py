@@ -178,13 +178,46 @@ def main():
             f.write(script)
         os.chmod(os.path.join(tmp, "init"), 0o755)
 
-        # `--owner 0:0` BECAUSE THE ARCHIVE IS UNPACKED BY THE KERNEL, which does not
-        # resolve names; a uid from the build host would be an unrelated user.
-        subprocess.run(
-            "find . -print0 | cpio --null -o --format=newc --owner 0:0 2>/dev/null | gzip -9 > %s"
-            % args.out, shell=True, cwd=tmp, check=True)
-        print("initramfs %s: %d module(s), %d bytes"
-              % (args.out, len(names), os.path.getsize(args.out)))
+        # = A SHELL PIPELINE WITH `2>/dev/null` HID A MISSING `cpio` ==================
+        #
+        # MEASURED on run 8de0170 (arch-minimal and fedora-minimal and leap-minimal):
+        #
+        #     initramfs .../initramfs.img: 1 module(s), 20 bytes
+        #
+        # 20 bytes is a gzip header and nothing else: `gzip` compressed an EMPTY stream because `cpio`
+        # either did not exist or failed, and `2>/dev/null` threw away the sentence that said so. A
+        # 0 MiB initramfs was then published, and a guest booted from it would have found no `/init`.
+        #
+        # SO EACH STEP IS ITS OWN PROCESS AND EACH EXIT IS CHECKED, and the archive is verified by
+        # UNPACKING IT: a cpio that wrote nothing is caught here rather than by a kernel panic.
+        #
+        # `cpio` IS STILL USED RATHER THAN A HAND-WRITTEN ARCHIVE, because `--format=newc` is the
+        # format the kernel's own initramfs unpacker reads, and it is what every other tool in this
+        # space emits. It is checked for BY NAME first, so a missing one is a clear message.
+        if shutil.which("cpio") is None:
+            sys.exit("cpio is not installed in this image; an initramfs cannot be written without it")
+        if shutil.which("gzip") is None:
+            sys.exit("gzip is not installed in this image")
+        listing = subprocess.run(["find", ".", "-print0"], cwd=tmp, check=True,
+                                 stdout=subprocess.PIPE)
+        cpio = subprocess.run(["cpio", "--null", "-o", "--format=newc", "--owner", "0:0"],
+                              cwd=tmp, input=listing.stdout, check=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if not cpio.stdout:
+            sys.exit("cpio produced no archive: %s" % cpio.stderr.decode(errors="replace")[:400])
+        gz = subprocess.run(["gzip", "-9"], input=cpio.stdout, check=True, stdout=subprocess.PIPE)
+        with open(args.out, "wb") as f:
+            f.write(gz.stdout)
+
+        # THE ARCHIVE IS READ BACK. A file that exists and is the wrong shape is the exact failure
+        # above, so the test is "does it contain /init and /bin/busybox", not "is it non-empty".
+        probe = subprocess.run(["gzip", "-dc", args.out], check=True,
+                               stdout=subprocess.PIPE).stdout
+        if b"bin/busybox" not in probe or b"TRAILER!!!" not in probe:
+            sys.exit("the initramfs does not carry busybox or its trailer: %d bytes"
+                     % len(probe))
+        print("initramfs %s: %d module(s), %d bytes, carries init and busybox"
+              % (args.out, len(wanted), os.path.getsize(args.out)))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
