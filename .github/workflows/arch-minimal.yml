@@ -65,6 +65,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
         options: >-
           --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN --cap-add NET_RAW
+        # `HOME=/work` SO THE SHARE IS A DIRECTORY THE JOB CAN WRITE TO. The daemon's default share
+        # is `$HOME/shared`; with HOME=/work that is `/work/shared`, which is the volume the job and
+        # the daemon both mount - so the seeder is a plain `open()` here, not an API call.
+        env:
+          HOME: /work
         volumes:
           - ${{ github.workspace }}:/work
         ports:

@@ -200,10 +200,24 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
     except FileNotFoundError:
         pass
 
-    url = await vm.put_share("easyvm-seed", script)
-    log_step("publish the seeder", url)
+    # = THE SEEDER IS A FILE IN A SHARED VOLUME, NOT AN API CALL =========================
+    #
+    # The daemon's share is `$HOME/shared` and it is READ-ONLY over HTTP (`handleShare` accepts GET
+    # and HEAD and refuses anything else with 405). The client's `put_share` POSTs, which the daemon
+    # this repository runs does not accept - MEASURED: `'AsyncEasyVM' object has no attribute
+    # 'put_share'` because the installed client and the running daemon are different versions.
+    #
+    # THE VOLUME IS SHARED, so the file is written where the daemon will serve it from: the workflow
+    # starts the daemon with `HOME=/work`, which makes its share `/work/shared` - the same directory
+    # this process sees as `<work>/shared`. A plain `open()` and no protocol at all.
+    shared = work / "shared"
+    shared.mkdir(parents=True, exist_ok=True)
+    (shared / "easyvm-seed").write_text(script)
+    (shared / "easyvm-seed").chmod(0o755)
     for name, body in (extra_share or {}).items():
-        await vm.put_share(name, body)
+        (shared / name).write_bytes(body)
+    url = "http://%s:%s/shared/easyvm-seed" % (BRIDGE, BRIDGE_PORT)
+    log_step("publish the seeder", url)
 
     log_step("boot the guest", "configure it from inside")
     async with budget(boot_budget, "the guest boots") as step:
