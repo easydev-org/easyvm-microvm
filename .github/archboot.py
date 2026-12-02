@@ -123,7 +123,20 @@ def seeder(desktop: str, packages: list[str]) -> str:
     pkg = " ".join(packages)
     return """#!/bin/sh
 set -eux
+# = THE KEYRING MUST BE UPDATED BEFORE THE PACKAGES, OR EVERY SIGNATURE IS "unknown trust" ===
+#
+# MEASURED on CI 46839988423: `pacman -Sy; pacman -S ...` answered, for every single package,
+#
+#     error: openssh: signature from "Lukas Fleischer <lfleischer@lfos.de>" is unknown trust
+#     error: failed to commit transaction (invalid or corrupted package (PGP signature))
+#
+# The LXC tree carries a keyring from the day it was BUILT. A package signed after that day is
+# signed by a key the tree has never seen - and `-Sy` refreshes the PACKAGES, not the KEYS. This is
+# the same root cause `pacman -Syu` exists to avoid: the keyring is a package too.
+#
+# SO `archlinux-keyring` GOES FIRST, on its own, before anything else is asked for.
 pacman -Sy --noconfirm
+pacman -S --noconfirm --needed archlinux-keyring
 pacman -S --noconfirm --needed %s
 # THE ACCOUNT, ON THE REAL MACHINE (its own useradd, its own /etc/shadow)
 id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s
