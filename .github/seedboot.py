@@ -113,7 +113,8 @@ def _write(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
     path.chmod(mode)
 
 
-def arm_systemd(tree: pathlib.Path, *, url: str, name: str = "easyvm-bootstrap") -> None:
+def arm_systemd(tree: pathlib.Path, *, url: str, name: str = "easyvm-bootstrap",
+                fallback_login: bool = False) -> None:
     """Write a oneshot unit that fetches `url` and runs it as root on first boot.
 
     = THE UNIT IS ENABLED BY A SYMLINK, WHICH IS A FILE OPERATION ======================
@@ -136,6 +137,15 @@ def arm_systemd(tree: pathlib.Path, *, url: str, name: str = "easyvm-bootstrap")
     _write(runner, """#!/bin/sh
 # easyvm-bootstrap runner: fetch easyvm-bootstrap.sh from the bridge, run it once. Written by seedboot.
 set -x
+# = A LOCK, BECAUSE THE UNIT, rc.local AND A LOGIN SHELL MAY ALL FIRE ==================
+#
+# fedora gets a login-shell trigger AS WELL as the unit (see arm_systemd); on any distribution a second
+# invocation must not run the bootstrap a second time (two apt/dnf transactions at once). `mkdir` is
+# atomic: the first wins, the rest see the dir and exit. The marker is the durable record; the lock is
+# only to serialise within one boot.
+LOCK=/run/easyvm-bootstrap.lock
+if ! mkdir "$LOCK" 2>/dev/null; then echo "eb: another bootstrap holds $LOCK, exiting" > /dev/console; exit 0; fi
+[ -f /var/lib/easyvm-bootstrapped ] && { echo "eb: already bootstrapped" > /dev/console; exit 0; }
 fetch() {
     if command -v curl >/dev/null 2>&1; then
         code=$(curl -sS -o /tmp/easyvm-bootstrap.sh -w "%%{http_code}" "%(url)s" 2>/dev/null)
@@ -281,6 +291,29 @@ WantedBy=multi-user.target
             if not (rw.exists() or rw.is_symlink()):
                 rw.symlink_to(base + "rc-local.service")
             break
+
+    # = A THIRD TRIGGER THAT DOES NOT DEPEND ON systemd AT ALL: A LOGIN SHELL =============
+    #
+    # MEASURED on fedora-minimal (run 46880829581): the unit is enabled in BOTH multi-user and sysinit
+    # .target.wants, yet even its ExecStartPre echo never appears - fedora's systemd simply does not load
+    # this unit, whatever the file says. A LOGIN SHELL is not at that mercy: when root logs in on the
+    # serial console, `/etc/profile.d` runs, and that is a place fedora honours. So serial-getty
+    # autologins root and a profile hook runs the SAME runner.
+    #
+    # ONLY WHEN `fallback_login` IS SET (fedora), because arming root autologin on every systemd guest
+    # would let the profile hook race the unit on the guests whose unit DOES work. The runner is
+    # idempotent (marker + lock), but the race is not worth creating where nothing is broken.
+    if fallback_login:
+        gg = tree / "etc/systemd/system/serial-getty@ttyS0.service.d"
+        gg.mkdir(parents=True, exist_ok=True)
+        _write(gg / "50-easyvm-autologin.conf",
+               "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 %I $TERM\n")
+        _write(tree / "etc/profile.d/99-easyvm-bootstrap.sh",
+               "# First-boot runner from a login shell, for a guest whose systemd ignores the unit.\n"
+               "[ -f /var/lib/easyvm-bootstrapped ] && return 0 2>/dev/null\n"
+               "[ \"$(id -u)\" = 0 ] || return 0 2>/dev/null\n"
+               "case \"$(tty 2>/dev/null)\" in /dev/ttyS0|/dev/console) "
+               "/usr/local/sbin/easyvm-bootstrap-runner ;; esac\n")
 
 
 def arm_rc(tree: pathlib.Path, *, url: str, fetch: str = "fetch", rc_conf_key: str = "rc_local_enable",
@@ -498,7 +531,8 @@ exec sleep infinity
         var.symlink_to("/etc/runit/runsvdir/default")
 
 
-def arm(tree: pathlib.Path, *, url: str, family: str, fetch: str = "fetch") -> None:
+def arm(tree: pathlib.Path, *, url: str, family: str, fetch: str = "fetch",
+        fallback_login: bool = False) -> None:
     """Write the boot hook for `family`. One call, no mount, no chroot.
 
     Four init systems, because the distributions here use four:
@@ -508,7 +542,7 @@ def arm(tree: pathlib.Path, *, url: str, family: str, fetch: str = "fetch") -> N
         rc        BSD (freebsd, netbsd)                     /etc/rc.local
     """
     if family == "systemd":
-        arm_systemd(tree, url=url)
+        arm_systemd(tree, url=url, fallback_login=fallback_login)
     elif family == "openrc":
         arm_openrc(tree, url=url)
     elif family == "runit":
@@ -595,7 +629,7 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
 async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: str, args: list[str],
               script: str, family: str, boot_marker: str, extra_share: dict[str, bytes] | None = None,
               boot_budget: int = BOOT_BUDGET, seed_budget: int = SEED_BUDGET,
-              allow_skip: bool = False) -> str:
+              allow_skip: bool = False, fallback_login: bool = False) -> str:
     """Boot `tree` as a disk, run `script` inside the guest, and return the console text.
 
     `args` is the qemu argv naming the disk and kernel; the caller builds it because the machine type
@@ -641,7 +675,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
     local.chmod(0o755)
 
     arm(tree, url=url, family=family,
-        fetch=("fetch" if family == "rc" else "fetch"))
+        fetch=("fetch" if family == "rc" else "fetch"), fallback_login=fallback_login)
 
     # = THE SEEDER IS A FILE IN A SHARED VOLUME, NOT AN API CALL =========================
     #

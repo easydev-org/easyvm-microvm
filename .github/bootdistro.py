@@ -423,7 +423,9 @@ async def build(work: pathlib.Path, distro: str) -> None:
         ],
         script=script, family=init_family(distro, spec),
         boot_marker="Linux version",
-        allow_skip=False)
+        allow_skip=False,
+        # FEDORA'S SYSTEMD DOES NOT RUN THE UNIT (see `arm_systemd`); a root login-shell trigger does.
+        fallback_login=(distro == "fedora"))
 
     # PUBLISH THE SPARSE RAW AS A ZSTD STREAM, for the same reason `archboot` does: `push` sends the
     # APPARENT size, and a 16 GiB sparse disk is 16 GiB of zeros on the wire. `oci.pull` turns a
