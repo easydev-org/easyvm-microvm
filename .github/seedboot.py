@@ -100,8 +100,18 @@ def arm_systemd(tree: pathlib.Path, *, url: str, name: str = "easyvm-seed") -> N
     unit = tree / "etc/systemd/system" / (name + ".service")
     _write(unit, """[Unit]
 Description=easyvm: configure this guest on its first boot
-After=network-online.target
-Wants=network-online.target
+# = `network.target`, NOT `network-online.target`, AND THE FETCH RETRIES ==========
+#
+# MEASURED on the first boot-build (CI 46836999450): the unit never ran. `network-online.target` is
+# reached only when `systemd-networkd-wait-online` decides the link is ready, and in a microvm guest
+# that waiting service can sit until its own timeout - so `After=network-online.target` is a unit
+# that waits for a target that never arrives, and the console stops growing.
+#
+# `network.target` is reached when the stack is UP, which is all this needs; the fetch then RETRIES
+# for up to two minutes, so a lease that arrives a second later still works. `curl --retry` alone does
+# not retry a CONNECT failure the way this loop does.
+After=network.target
+Wants=network.target
 # RUN ONCE. The marker file lives on the disk this script is configuring, so a second boot skips it.
 ConditionPathExists=!/var/lib/easyvm-seeded
 
@@ -111,7 +121,7 @@ RemainAfterExit=yes
 # `sh -c` SO THE CURL AND THE INTERPRETER ARE ONE COMMAND. MEASURED in the sd-linux seeder: a pipe
 # typed on a console loses characters, but a pipe WRITTEN IN A FILE has no line discipline to lose
 # them. Fetch to a file first anyway, so a failed fetch names itself instead of an empty script.
-ExecStart=/bin/sh -c 'set -x; curl -fsSL -o /tmp/easyvm-seed "%s" || { echo %s > /dev/console; exit 1; }; sh /tmp/easyvm-seed && { touch /var/lib/easyvm-seeded; echo %s > /dev/console; } || echo %s > /dev/console'
+ExecStart=/bin/sh -c 'set -x; i=0; while [ $i -lt 60 ]; do curl -fsSL -o /tmp/easyvm-seed "%s" && break; i=$((i+1)); sleep 2; done; [ -s /tmp/easyvm-seed ] || { echo %s > /dev/console; exit 1; }; sh /tmp/easyvm-seed && { touch /var/lib/easyvm-seeded; echo %s > /dev/console; } || echo %s > /dev/console'
 StandardOutput=journal+console
 StandardError=journal+console
 
@@ -237,7 +247,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
             if FAIL in text:
                 fail_seen = text[-4000:]
                 break
-            tail = text[-400:].replace("\n", " | ") if text else "(no console yet)"
+            # STRIP THE OSC/CSI ESCAPES systemd and getty draw. MEASURED: without this the tail was
+            # `b359c59e7fcaaebd;type=service\P+q6E616D65` - a machine ID and a shell-integration
+            # marker - for every poll, which says nothing about whether the seeder ran.
+            import re as _re
+            clean = _re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", text)
+            clean = _re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", clean)
+            tail = clean[-400:].replace("\n", " | ") if clean else "(no console yet)"
             step.note("waiting for %s; tail: %s" % (DONE, tail))
             await step.sleep(3.0)
         text = console.read_text(errors="replace")
