@@ -42,7 +42,8 @@ from guestcfg import USER, build_resolver, configure_guest, fetch_tarball, lxc_r
 WAYLAND = {"sway", "hyprland", "budgie", "labwc", "wayfire", "mangowm", "phosh", "gnome", "plasma",
            "plasma-mobile", "plasma-bigscreen", "cinnamon-wayland", "xfce-wayland", "lxqt-wayland",
            "qtile-wayland", "hyprland", "river", "niri"}
-X11 = {"mate", "i3", "flashback", "xfce", "lxqt", "qtile", "cinnamon", "deepin", "enlightenment"}
+X11 = {"mate", "i3", "flashback", "xfce", "lxqt", "qtile", "cinnamon", "cinnamon-wayland",
+       "deepin", "enlightenment"}
 
 # THE PACKAGES A DESKTOP NEEDS ON TOP OF A CONSOLE, per session. `0` is the console: no session, no
 # display manager, no package list.
@@ -112,10 +113,15 @@ SESSION_COMMANDS = {
     "gnome":          "exec /usr/bin/gnome-session",
     # X11, driven by Xorg on the GPU (or Xvfb when the driver refuses - see the note below).
     "i3":             "exec i3 -c /etc/i3/config",
+    "qtile":          "exec qtile start",
     "xfce":           "exec xfce4-session",
     "lxqt":           "exec startlxqt",
     "mate":           "exec mate-session",
     "cinnamon":       "exec cinnamon-session",
+    # CINNAMON HAS NO NATIVE WAYLAND SESSION: Muffin is X11. The "cinnamon-wayland" artifact
+    # therefore runs the same Cinnamon session on Xorg - a real desktop that paints, rather than
+    # a compositor that is not there. `X11` is updated to include it so it takes the Xorg path.
+    "cinnamon-wayland": "exec cinnamon-session",
     "enlightenment":  "exec enlightenment_start",
     "deepin":         "exec startdde",
     "flashback":      "exec gnome-flashback-metacity",
