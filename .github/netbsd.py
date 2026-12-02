@@ -38,6 +38,20 @@ from easyvm.asyncvm import AsyncEasyVM
 
 from guestcfg import configure_guest
 
+def _toolchain_makefs(work: pathlib.Path) -> str | None:
+    """The FreeBSD TOOLCHAIN's own `makefs` (UFS2), unpacked by `.github/freebsd-toolchain.py --pull`.
+
+    MEASURED: Debian's `makefs` is the MirOS/NetBSD line and it CAN write UFS2 at the SBLOCK_UFS1
+    offset NetBSD mounts - but this project's rule is that FFS/UFS disks are made by the CI toolchain's
+    makefs, never by a host package. The FreeBSD bootstrap makefs writes the same on-disk UFS2 NetBSD
+    reads (`0x19540119`), so one toolchain serves both BSDs.
+    """
+    for cand in sorted((work / "freebsd-obj").glob("**/legacy/bin/makefs")):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
 VERSION = os.environ.get("NETBSD_VERSION", "11.1")
 MIRROR = os.environ.get("NETBSD_MIRROR", "https://ftp.netbsd.org/pub/NetBSD")
 PREFIX = "netbsd"
@@ -191,56 +205,18 @@ def build(work: pathlib.Path) -> None:
     # `makefs -t ffs` IS NETBSD'S OWN TOOL, ported to Debian as the `makefs` package, and it writes a
     # NATIVE FFS image from a directory with NO MOUNT - the same property `mke2fs -d` has.
     raw = work / "netbsd.raw"
-    if shutil.which("makefs") is None:
-        raise BuildError("makefs", "makefs is not installed; it is Debian's package for NetBSD's "
-                                   "filesystem builder and it is what writes a native FFS image")
-    # = `-o version=2` IS UFS2, AND WITHOUT IT `makefs` WRITES UFS1 ==================
+    makefs = _toolchain_makefs(work)
+    if makefs is None:
+        raise BuildError("makefs", "no FreeBSD toolchain makefs under %s/freebsd-obj/**/legacy/bin/makefs. "
+                                   "Run .github/freebsd-toolchain.py --pull in this job; this builder does "
+                                   "not use a host `makefs` to write UFS2." % work)
+    # = SMALL FFS, THEN A SPARSE 128 GiB DISK (`seedboot.sparse_ufs_disk`), GROWN BY THE GUEST ======
     #
-    # MEASURED, by reading each superblock's `fs_magic` at offset 8192+1372:
-    #
-    #     makefs -t ffs -s 8m out.img dir              -> 0x11954     UFS1
-    #     makefs -t ffs -s 8m -o version=2 out.img dir -> 0x19540119  UFS2
-    #
-    # THE DEFAULT IS UFS1, which is the 1980s layout: 32-bit block pointers and 32-bit timestamps,
-    # so it cannot describe a file larger than 2 GiB or a time after January 2038. NetBSD's own
-    # `newfs` has defaulted to UFS2 since 2.0, and 11.1's kernel supports both.
-    #
-    # SO THE VERSION IS NAMED RATHER THAN INHERITED. A default that is older than the operating
-    # system it is being written for is exactly the kind of thing that works until it does not.
-    # = `-f 20000` IS THE INODE COUNT, AND WITHOUT IT THE BASE SET DOES NOT FIT ========
-    #
-    # THE FIRST DIAGNOSIS WAS WRONG AND THE MEASUREMENT THAT CORRECTED IT IS THE POINT. The failure
-    #
-    #     makefs: bread: lseek 4305904 (-2090344448): Invalid argument
-    #
-    # looked like a size overflow, so `-s` was reduced from 32g to 4g - AND IT FAILED AT EVERY SIZE,
-    # 4g included. A small directory tree succeeds at 32g. So the size was never the variable.
-    #
-    # BISECTED DOWN TO A COUNT:
-    #
-    #     root/*          a normal 249 MiB NetBSD base set, 6066 entries   -> FAILS
-    #     root/usr/share  about 200 MiB on its own                        -> succeeds
-    #     -s 4g -f 20000  the SAME tree, with the inode count named        -> Image complete, 4.0 GiB
-    #
-    # `makefs` SIZES THE INODE TABLE FROM THE IMAGE and 4 GiB yields roughly 5,000 inodes for 6,066
-    # entries. When it runs out the allocator's arithmetic goes negative and the tool reports a
-    # seek to a negative offset - which reads like a corrupt image and is a full inode table.
-    #
-    # 80000 AND NOT 20000, BECAUSE `-f` IS PER CYLINDER GROUP AND NOT A TOTAL.
-    #
-    # MEASURED on the FreeBSD tree, which is the same tool: `-f 40000 -s 4g` prints
-    # "75 cylinder groups of 54.91MB ... 576 inodes" - 43,200 inodes in total and 576 in each group -
-    # and it FAILS with `lseek ... (-2113380352)`, because a group's table fills while the total still
-    # has room. `-f 80000` and `-f 120000` both succeed on that same tree.
-    #
-    # NetBSD's base+etc unpack to 6,066 entries, which 20000 per group covered; 80000 is the same
-    # margin the FreeBSD builder now uses, so a larger set does not silently start failing.
-    #
-    # (`-o version=2` SELECTS UFS2, MEASURED from each superblock's fs_magic at 8192+1372:
-    # `0x11954` without it, `0x19540119` with. UFS1 is the 1980s layout - 32-bit block pointers and
-    # 32-bit timestamps - and NetBSD's own `newfs` has defaulted to UFS2 since 2.0.)
-    run(["makefs", "-t", "ffs", "-s", "4g", "-f", "80000", "-o", "version=2",
-         str(raw), str(root)], step="makefs (native FFS, UFS2, 80000 inodes/group)")
+    # makefs writes every zero of `-s` in full: `-s 8g` occupies 8.1 GiB, `-s 128g` would fill the CI
+    # runner. So the image is 8 GiB here, and after the boot it is hole-digged and padded to 128 GiB
+    # sparse; the guest runs `resize_ffs`/`growfs` to fill it (see `seedboot.bsd_bootstrap_script`).
+    run([makefs, "-t", "ffs", "-s", "8g", "-f", "80000", "-o", "version=2",
+         str(raw), str(root)], step="makefs (toolchain, UFS2, 8g - padded sparse to 128g later)")
 
     # = THE IMAGE IS UFS2, AND THIS ASSERTS IT RATHER THAN TRUSTING `-o version=2` =========
     #
@@ -271,8 +247,8 @@ def build(work: pathlib.Path) -> None:
     seedboot.arm_rc(root, url="http://%s:%s/shared/easyvm-bootstrap.sh"
                     % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), fetch="ftp")
     # THE DISK MUST BE REBUILT: arm_rc and the local copy changed the tree AFTER the first makefs.
-    run(["makefs", "-t", "ffs", "-s", "4g", "-f", "80000", "-o", "version=2",
-         str(raw), str(root)], step="makefs (native FFS, UFS2) - after the boot hook")
+    run([makefs, "-t", "ffs", "-s", "8g", "-f", "80000", "-o", "version=2",
+         str(raw), str(root)], step="makefs (toolchain, UFS2, 8g) - after the boot hook")
     _assert_ufs2(raw)
 
     vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
@@ -295,12 +271,16 @@ def build(work: pathlib.Path) -> None:
         ],
         script=script, family="rc", boot_marker="Copyright", allow_skip=False, fetcher="ftp"))
 
+    # PAD THE SMALL FFS TO THE FULL 128 GiB DISK, SPARSELY (the guest resize_ffs-es it on first boot).
+    seedboot.sparse_ufs_disk(raw, final_gib=128)
+
     # PUBLISH THE SPARSE RAW AS A ZSTD STREAM (as every Linux builder does): `push` sends the APPARENT
-    # size and a sparse 4 GiB FFS is mostly holes; `oci.pull` turns `*.zst` back into the plain disk.
+    # size and a sparse FFS is mostly holes; `oci.pull` turns `*.zst` back into the plain disk.
     allocated = raw.stat().st_blocks * 512 / 1048576
     log("compressing %s (%.0f MiB allocated) -> .zst" % (raw.name, allocated))
     packed = raw.with_name(raw.name + ".zst")
     run(["zstd", "-T0", "-3", "-q", "-f", "-o", str(packed), str(raw)], step="zstd")
+    seedboot.assert_published_size(packed)
     raw.unlink(missing_ok=True)
 
     (work / kernel.name).write_bytes(kernel.read_bytes())

@@ -97,7 +97,8 @@ SETS = [
 # One fewer `-f` than the note above suggests, but the same class of failure: at 4g the allocator's
 # arithmetic goes negative. The teardown of the 4g case was already in this file's history; this is
 # the size that does not reach it.
-MAKEFS_SIZE = "2g"
+MAKEFS_SIZE = "8g"   # small: makefs writes zeros in full; the 128 GiB disk is padded sparse
+DISK_GIB = 128
 MAKEFS_INODES = "80000"
 
 
@@ -492,42 +493,26 @@ def main() -> int:
               password=os.environ.get("EASYVM_PASSWORD", "vmpass"))
 
     # --- 3. the disk ------------------------------------------------------------------
+    # = THE FREEBSD TOOLCHAIN'S OWN makefs, AND NO FALLBACK =============================
+    #
+    # The FFS/UFS2 image MUST be written by FreeBSD's own `makefs` (built by
+    # `.github/freebsd-toolchain.py`, `MK_DISK_IMAGE_TOOLS_BOOTSTRAP=yes`, at
+    # `<work>/freebsd-obj/**/legacy/bin/makefs`). Debian's `makefs` writes UFS2 at the wrong superblock
+    # offset and FreeBSD refuses to mount it. There is NO Debian fallback: a build that cannot find the
+    # toolchain makefs fails by name, rather than silently publishing a disk FreeBSD will not boot.
+    #
+    # THE SIZE IS SMALL AND THE 128 GiB DISK IS PADDED SPARSE LATER (`seedboot.sparse_ufs_disk`), because
+    # makefs writes every zero of `-s` in full - a 128 GiB makefs does not fit a CI runner.
     makefs = _freebsd_makefs(work)
+    if makefs is None:
+        raise SystemExit(
+            "no FreeBSD toolchain makefs under %s/freebsd-obj/**/legacy/bin/makefs. Run "
+            ".github/freebsd-toolchain.py --pull in this job; this builder no longer falls back to "
+            "Debian's makefs, which writes UFS2 FreeBSD cannot mount." % work)
     raw = work / "freebsd.raw"
-    if makefs is not None:
-        # = FREEBDS'S OWN `makefs`, WHICH WRITES UFS2 WHERE FREEBDS READS IT =============
-        #
-        # UFS2 wants its superblock at `SBLOCK_UFS2` = 0x10000, and FreeBSD's `validate_sblock`
-        # then requires the whole cylinder-group layout to agree with that offset (`fs_sblkno`
-        # 72, `fs_cblkno` 80, ...). Debian's `makefs` package cannot produce that - its `ffs.c`
-        # hardcodes `(SBLOCK_UFS1 + SBLOCKSIZE) * ncg` with a "XXX make this an option" comment - so
-        # the toolchain now ships FreeBSD's own bootstrap `makefs` (see `freebsd-toolchain.py` and
-        # `MK_DISK_IMAGE_TOOLS_BOOTSTRAP=yes`). THIS is the path that uses it.
-        run([makefs, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=2",
-             str(raw), str(root)], step="makefs (FreeBSD's own, UFS2)")
-        _check_ufs2_superblock(raw)
-    else:
-        # = FALLBACK: DEBIAN'S makefs, WHICH CAN ONLY MAKE A UFS2 FREEBDS WILL NOT MOUNT =====
-        #
-        # MEASURED, every size from 8m to 4g, Debian's `makefs -o version=2`:
-        #
-        #     UFS2 magic at 0x255c, fs_sblockloc 0x2000, fs_sblkno 16
-        #     FreeBSD: "fs_sblkno (16) != roundup(...) (72)"  and
-        #              "fs_sblockloc (0x2000) != SBLOCK_UFS2 (0x10000)"
-        #
-        # So with that tool UFS1 is the ONLY self-consistent choice: its superblock DOES belong at
-        # 0x2000, `fs_sblkno` IS 16, and FreeBSD 15 mounts UFS1 natively. This branch exists so the
-        # builder still works in a checkout that has not fetched the toolchain - NOT because UFS1 is
-        # wanted. The log says loudly which one ran.
-        say("WARNING: no FreeBSD bootstrap makefs in the toolchain; falling back to Debian's "
-            "makefs and UFS1. Run .github/freebsd-toolchain.py --pull to get UFS2.")
-        deb = shutil.which("makefs")
-        if deb is None:
-            raise SystemExit("makefs is not installed; it is Debian's package for the filesystem "
-                             "builder, and no FreeBSD bootstrap makefs was found either")
-        run([deb, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=1",
-             str(raw), str(root)], step="makefs (Debian's, UFS1 fallback)")
-        _check_ufs1_superblock(raw)
+    run([makefs, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=2",
+         str(raw), str(root)], step="makefs (FreeBSD's own, UFS2)")
+    _check_ufs2_superblock(raw)
 
     # = BOOT IT AND LET THE GUEST RUN ITS OWN easyvm-bootstrap.sh ========================
     #
@@ -543,15 +528,9 @@ def main() -> int:
     seedboot.arm_rc(root, url="http://%s:%s/shared/easyvm-bootstrap.sh"
                     % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), fetch="fetch")
     # THE DISK IS REBUILT because the hook and the local copy changed the tree after the first makefs.
-    if makefs is not None:
-        run([makefs, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=2",
-             str(raw), str(root)], step="makefs (FreeBSD's own, UFS2) - after the boot hook")
-        _check_ufs2_superblock(raw)
-    else:
-        deb = shutil.which("makefs")
-        run([deb, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=1",
-             str(raw), str(root)], step="makefs (Debian's, UFS1) - after the boot hook")
-        _check_ufs1_superblock(raw)
+    run([makefs, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=2",
+         str(raw), str(root)], step="makefs (FreeBSD's own, UFS2) - after the boot hook")
+    _check_ufs2_superblock(raw)
 
     vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
                      work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
@@ -574,12 +553,16 @@ def main() -> int:
         ],
         script=script, family="rc", boot_marker="Copyright", allow_skip=False, fetcher="fetch"))
 
+    # PAD THE SMALL FFS TO THE FULL 128 GiB DISK, SPARSELY (the guest growfs-es it on first boot).
+    seedboot.sparse_ufs_disk(raw, final_gib=DISK_GIB)
+
     # PUBLISH THE SPARSE RAW AS A ZSTD STREAM (as every Linux builder does): `push` sends the APPARENT
     # size and a sparse FFS is mostly holes; `oci.pull` turns `*.zst` back into the plain disk.
     allocated = raw.stat().st_blocks * 512 / 1048576
     say("compressing %s (%.0f MiB allocated) -> .zst" % (raw.name, allocated))
     packed = raw.with_name(raw.name + ".zst")
     run(["zstd", "-T0", "-3", "-q", "-f", "-o", str(packed), str(raw)], step="zstd")
+    seedboot.assert_published_size(packed)
     raw.unlink(missing_ok=True)
     say("done: %s (%.0f MiB allocated, %.0f MiB on the wire)"
         % (packed.name, allocated, packed.stat().st_size >> 20))

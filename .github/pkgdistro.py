@@ -630,7 +630,7 @@ def build(work: pathlib.Path, distro: str) -> None:
     configure_guest(root, family=family, distro=prefix, session="0")
 
     raw = work / "rootfs.raw"
-    mke2fs_image(root, raw, size_mb=65536)
+    mke2fs_image(root, raw, size_mb=131072)
     to_qcow2(raw, work / (prefix + ".qcow2"))
     raw.unlink(missing_ok=True)
 

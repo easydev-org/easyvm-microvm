@@ -307,7 +307,7 @@ async def build(work: pathlib.Path, desktop: str) -> None:
     # THE DISK, FROM THE DIRECTORY. `-d` is ext4's own "populate from a tree" - no mount anywhere.
     raw = work / "arch.raw"
     run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
-         str(raw), "16384M"], step="mke2fs")
+         str(raw), "131072M"], step="mke2fs")
 
     # THE SEEDER GOES INTO THE SHARE BEFORE THE BOOT: the guest has no network until it is up, and
     # the oneshot fetches from the bridge the moment it has an address.
@@ -346,6 +346,7 @@ async def build(work: pathlib.Path, desktop: str) -> None:
         % (raw.name, allocated))
     packed = raw.with_name(raw.name + ".zst")
     run(["zstd", "-T0", "-3", "-q", "-f", "-o", str(packed), str(raw)], step="zstd")
+    seedboot.assert_published_size(packed)
     raw.unlink()
     say("done: %s (%.0f MiB allocated, %.0f MiB on the wire, DESKTOP=%s)"
         % (packed.name, allocated, packed.stat().st_size >> 20, desktop))

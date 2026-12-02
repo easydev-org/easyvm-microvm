@@ -797,9 +797,74 @@ if command -v ssh-keygen >/dev/null 2>&1; then
 fi
 # 3. START SSHD (rc.conf says it is enabled; this proves the keys are enough to start it now).
 service sshd onestart 2>&1 || /etc/rc.d/sshd onestart 2>&1 || true
+# 4. GROW THE FILESYSTEM TO FILL THE 128 GiB DISK. The published image is a SMALL FFS (makefs writes
+#    its zeros in full, so a 128 GiB makefs would fill the runner's disk) padded to 128 GiB with a
+#    SPARSE tail. growfs/resize_ffs is the OS's own tool for exactly this: it extends the FFS to the
+#    end of the device. MEASURED: without this the guest has an 8 GiB filesystem on a 128 GiB disk.
+#    FreeBSD: growfs /dev/vtbd0 or /dev/ufs/...; NetBSD: resize_ffs -y /dev/rld0a.
+sync
+for dev in /dev/vtbd0 /dev/ld0a; do
+    [ -c "$dev" ] || [ -b "$dev" ] || continue
+    if command -v growfs >/dev/null 2>&1; then growfs -y "$dev" 2>&1 || growfs "$dev" 2>&1 || true; fi
+done
+for rdev in /dev/rld0a /dev/rvtbd0; do
+    [ -c "$rdev" ] || continue
+    if command -v resize_ffs >/dev/null 2>&1; then resize_ffs -y "$rdev" 2>&1 || true; fi
+done
 # FLUSH, THEN THE MARKER. The disk is read on another machine after this.
 sync
 echo EASYVM-BOOTSTRAP-DONE > /dev/console
 # POWER OFF so the daemon sees qemu exit and the FFS is clean. A BSD has no systemctl.
 (sleep 1; poweroff) >/dev/null 2>&1 || halt -p >/dev/null 2>&1 || shutdown -p now >/dev/null 2>&1 || true
 """
+
+
+def sparse_ufs_disk(image, *, final_gib: int = 128) -> None:
+    """Turn a small `makefs` FFS image into a SPARSE `final_gib` GiB disk.
+
+    `makefs` writes every zero of its `-s` size to the file in full: MEASURED, `-s 8g` occupies 8.1 GiB
+    of real disk, `-s 32g` occupies 33 GiB. On a CI runner (~14 GiB free) a 128 GiB makefs cannot even
+    finish. So the image is made SMALL (the caller picks the size - enough for the base sets and the
+    bootstrap's writes), and this function makes it the published 128 GiB disk WITHOUT writing 128 GiB:
+
+        fallocate --dig-holes   turns makefs's written zeros back into holes (only real data stays)
+        truncate -s 128G        pads the file to the full disk size - the tail is a hole, costs nothing
+
+    THE GUEST THEN RUNS `growfs` (in `bsd_bootstrap_script`) to extend the FFS over the sparse tail, so
+    the running system has a full 128 GiB filesystem while the published image holds only its data.
+    """
+    import pathlib as _p
+    import subprocess as _sp
+    image = _p.Path(image)
+    # DIG THE HOLES makefs wrote. A runner without `fallocate` (older coreutils) just skips it - the
+    # truncate below still produces a correct (if larger on the wire) image.
+    dig = _sp.run(["fallocate", "--dig-holes", str(image)], capture_output=True, text=True)
+    if dig.returncode != 0:
+        print("seedboot: fallocate --dig-holes not available (%s); the image is not hole-digged"
+              % (dig.stderr or "").strip(), flush=True)
+    # PAD TO THE FULL DISK SIZE. `truncate` only sets the length; the added bytes are a hole.
+    _sp.run(["truncate", "-s", "%dg" % final_gib, str(image)], check=True)
+
+
+MAX_PUBLISHED_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB: the published disk must not exceed this.
+
+
+def assert_published_size(packed) -> None:
+    """Fail the build if the compressed disk is over 2 GiB.
+
+    A 128 GiB sparse disk whose DATA is small compresses to well under 2 GiB; one over it means the
+    image is carrying real bulk that should not be published (an unfreed package cache, an unsparsed
+    build artefact, a wrong filesystem). The check is a FACT, not a target: it is here so a build that
+    silently grew stops in prepare, with the number, rather than publishing a 40 GiB disk nobody meant
+    to make.
+    """
+    import pathlib as _p
+    packed = _p.Path(packed)
+    size = packed.stat().st_size
+    if size > MAX_PUBLISHED_BYTES:
+        raise SystemExit(
+            "%s is %.0f MiB, over the 2 GiB publish limit. A 128 GiB sparse disk should compress far "
+            "below this; this image is carrying real bulk that must be removed before it is published."
+            % (packed.name, size / 1048576))
+    print("seedboot: %s is %.0f MiB (under the 2 GiB limit)"
+          % (packed.name, size / 1048576), flush=True)

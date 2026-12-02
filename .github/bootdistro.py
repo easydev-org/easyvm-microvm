@@ -423,7 +423,7 @@ async def build(work: pathlib.Path, distro: str) -> None:
     # THE DISK, FROM THE DIRECTORY. `-d` is ext4's own "populate from a tree" - no mount anywhere.
     raw = work / (prefix + ".raw")
     run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
-         str(raw), "16384M"], step="mke2fs")
+         str(raw), "131072M"], step="mke2fs")
 
     # BOOT IT, LET THE GUEST RUN easyvm-bootstrap.sh, AND WAIT FOR THE MARKER.
     vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
@@ -458,6 +458,7 @@ async def build(work: pathlib.Path, distro: str) -> None:
     say("compressing %s (%.0f MiB allocated of 16 GiB sparse) -> .zst" % (raw.name, allocated))
     packed = raw.with_name(raw.name + ".zst")
     run(["zstd", "-T0", "-3", "-q", "-f", "-o", str(packed), str(raw)], step="zstd")
+    seedboot.assert_published_size(packed)
     raw.unlink()
     say("done: %s (%.0f MiB allocated, %.0f MiB on the wire)"
         % (packed.name, allocated, packed.stat().st_size >> 20))

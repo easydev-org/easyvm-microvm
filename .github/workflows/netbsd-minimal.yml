@@ -63,13 +63,15 @@ jobs:
       EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
-      - name: makefs, which writes the NATIVE FFS image
+      - name: the FreeBSD toolchain, whose makefs writes the UFS2 image
         run: |
           set -eu
-          command -v makefs >/dev/null && { echo 'already present'; exit 0; }
-          apt-get update -qq
-          apt-get install -y -qq makefs
-          makefs -t ffs -s 8m /tmp/probe.img /etc 2>&1 | tail -2
+          python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
+          export GITHUB_TOKEN="${{ github.token }}"
+          PYTHONUNBUFFERED=1 python3 .github/freebsd-toolchain.py --work "$EASYVM_WORK" --pull
+          mf=$(ls "$EASYVM_WORK"/freebsd-obj/**/legacy/bin/makefs 2>/dev/null | head -1)
+          [ -x "$mf" ] || { echo 'the toolchain has no bootstrap makefs'; exit 1; }
+          echo "bootstrap makefs: $mf"
       - name: build and publish
         uses: easydev-org/easyactions/log-stream@main
         with:

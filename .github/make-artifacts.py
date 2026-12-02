@@ -398,25 +398,25 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     # difference is only that this build did not make it.
     consumed = [(SHARED_KERNEL[distro], SHARED_KERNEL[distro])] if distro in SHARED_KERNEL else []
     all_tags = consumed + outputs
-    # = NETBSD WRITES ITS DISK WITH `makefs`, WHICH THE CLIENT IMAGE DOES NOT CARRY =====
+    # = THE BSDs WRITE THEIR FFS/UFS2 WITH THE FREEBSD TOOLCHAIN'S makefs ================
     #
-    # MEASURED on run 46719103892: the prepare job failed with
-    #
-    #     makefs: makefs is not installed; it is Debian's package for NetBSD's filesystem builder
-    #
-    # because this generator emits the SAME steps for every artifact, and only netbsd needs makefs.
-    # It is installed where it is used, not in the image: the image is shared with thirty artifacts
-    # that have no use for it.
+    # NOT Debian's/Linux `makefs`: its UFS2 lands at the wrong superblock offset for FreeBSD (and the
+    # project rule is that FFS/UFS disks come from the CI toolchain, never a host package). FreeBSD's
+    # own bootstrap makefs is built once by `.github/freebsd-toolchain.py` and unpacked here to
+    # `<work>/freebsd-obj/**/legacy/bin/makefs`. A missing artifact FAILS the job by name - there is no
+    # Debian fallback in the builders.
     extra = ""
     if distro in ("netbsd", "freebsd"):
         extra = (
-            "      - name: makefs, which writes the NATIVE FFS image\n"
+            "      - name: the FreeBSD toolchain, whose makefs writes the UFS2 image\n"
             "        run: |\n"
             "          set -eu\n"
-            "          command -v makefs >/dev/null && { echo 'already present'; exit 0; }\n"
-            "          apt-get update -qq\n"
-            "          apt-get install -y -qq makefs\n"
-            "          makefs -t ffs -s 8m /tmp/probe.img /etc 2>&1 | tail -2\n"
+            "          python3 -m pip install --quiet \"git+https://github.com/easydev-org/easyvm-client.git@main\"\n"
+            "          export GITHUB_TOKEN=\"${{ github.token }}\"\n"
+            "          PYTHONUNBUFFERED=1 python3 .github/freebsd-toolchain.py --work \"$EASYVM_WORK\" --pull\n"
+            "          mf=$(ls \"$EASYVM_WORK\"/freebsd-obj/**/legacy/bin/makefs 2>/dev/null | head -1)\n"
+            "          [ -x \"$mf\" ] || { echo 'the toolchain has no bootstrap makefs'; exit 1; }\n"
+            "          echo \"bootstrap makefs: $mf\"\n"
         )
 
     # = A BUILD THAT BOOTS A GUEST NEEDS THE DAEMON, AND ARCH AND (SOON) EVERY DISTRO DO ====
