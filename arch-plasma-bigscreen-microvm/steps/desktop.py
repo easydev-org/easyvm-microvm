@@ -195,7 +195,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # which is exactly when it is worth most.
     recording = False
     try:
-        await vm.start_recording(str(work / "%s.mp4" % os.path.basename(os.path.dirname(__file__))),
+        await vm.start_recording(str(work / ("%s.mp4" % os.path.basename(os.path.dirname(__file__)))),
                                  fps=1)
         recording = True
         log_step("recording", "started, 1 fps")
