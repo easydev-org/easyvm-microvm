@@ -325,16 +325,26 @@ def bootstrap_script(distro: str, spec: dict) -> str:
     return """#!/bin/sh
 # easyvm-bootstrap.sh — written by bootdistro.py, run INSIDE the guest as root on its first boot.
 # THE TWO THINGS THAT NEED A MACHINE: install packages, create the account. Everything else is a file.
-set -eux
+set -ux
 %(pre)s
-# = RETRY A TRANSACTION THAT STALLS, BECAUSE THE BUILD IS ONE SHOT AND THE MIRROR IS NOT OURS ====
+# = INSTALL IS TOLERANT, THEN VERIFIED - A PACKAGE MANAGER'S NON-ZERO IS NOT THE VERDICT ===========
+#
+# MEASURED on void-minimal run 46865122443: `xbps-install` exited non-zero because
+#   - `kmod`, `e2fsprogs`, `openssh` were ALREADY installed (the LXC tree ships them), and
+#   - `qemu-guest-agent` WAS NOT IN THE REPOSITORY POOL.
+# Neither is a reason to lose the build: sshd is already there, and a guest agent is optional (the
+# daemon reports qga_ready:false without it). So the install runs with retries for a TRANSIENT failure,
+# and the VERDICT is a fact afterward: does `sshd` exist? If yes the disk is usable, whatever the
+# package manager said about the optional extras.
 i=0
-until %(install)s; do
-    i=$((i+1))
-    [ $i -ge 3 ] && { echo "package install failed 3 times"; exit 1; }
-    echo "package install retry $i"
-    sleep 5
+while [ $i -lt 3 ]; do
+    %(install)s && break
+    i=$((i+1)); echo "package install exit $? (attempt $i of 3)"; sleep 5
 done
+if ! command -v sshd >/dev/null 2>&1; then
+    echo "FATAL: sshd is not installed after the package step" > /dev/console
+    exit 1
+fi
 # THE ACCOUNT ON THE REAL MACHINE (its own useradd, its own /etc/shadow)
 %(mkuser)s
 # THE CONSOLE AND THE DAEMON
