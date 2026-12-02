@@ -12,7 +12,7 @@ GENERATED FROM `arch-labwc-microvm/steps/desktop.walk` BY `.github/walk-to-pytho
 
 WHAT IT DOES
 
-    needs   microvm-bzImage, arch.qcow2
+    needs   microvm-bzImage, arch.raw.zst
     boot    a microvm from a kernel and an initramfs over a disk that is already a system
     wait    the console reaches 3 point(s), each with its own budget
     sit     20 seconds at the prompt, so the recording is a machine that stayed up
@@ -33,9 +33,12 @@ import pathlib
 from easyvm.asyncvm import AsyncEasyVM, budget
 from easyvm.progress import step as log_step
 
-# THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
-# ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
-NEEDS = ['microvm-bzImage', 'arch.qcow2']
+# THE FILES THIS GUEST NEEDS. The kernel is the SHARED microvm-bzImage (built once for every
+# artifact); the disk arrives as a ZSTD STREAM whose name carries `.zst`, which keeps the
+# install stage's `*.raw`/`*.qcow2` magic guard from firing on a file `_unpack_disk` is about
+# to turn back into a raw disk. The install image `v0.0.5` has no zstd handling, so the
+# unpack happens in THIS file.
+NEEDS = ['microvm-bzImage', 'arch.raw.zst']
 
 # THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
 # UNDER TCG.
@@ -51,7 +54,10 @@ NEEDS = ['microvm-bzImage', 'arch.qcow2']
 # accelerator, and a boot that never reached a QMP socket within the budget.
 MACHINE = 'microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=on,graphics=off'
 
-DISK = 'arch.qcow2'
+DISK = 'arch.raw'
+# THE NAME THE ASSET MAP PULLS (the producer's own filename). `pull` leaves the `.zst`
+# layer as the compressed stream under this name; `_unpack_disk` decompresses it to DISK.
+PACKED = 'arch.raw.zst'
 BOOT_TIMEOUT = 240
 # THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
 #
@@ -61,7 +67,7 @@ BOOT_TIMEOUT = 240
 # adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
 # `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
 # daemon already owns, and the two would drift.
-ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '1536', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'virtio-serial-device', '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0', '-device', 'virtio-vga,xres=1024,yres=768', '-audiodev', 'none,id=snd0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-drive', 'file=arch.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
+ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '1536', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'virtio-serial-device', '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0', '-device', 'virtio-vga,xres=1024,yres=768', '-audiodev', 'none,id=snd0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-drive', 'file=arch.raw,if=none,format=raw,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = [('login', 180), ('vmuser', 180), ('ARCH-SESSION-STARTING: labwc', 180)]
@@ -128,6 +134,26 @@ def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
     return out
 
 
+def _unpack_disk(work: pathlib.Path) -> None:
+    """`arch.raw.zst` -> `arch.raw`, WITH THE HOLES KEPT.
+
+    `--sparse` IS THE WHOLE POINT: the build wrote a 16 GiB disk of which ~1 GiB has blocks, and a
+    plain `zstd -d` would write all 16 GiB. The guest only needs the file to be 16 GiB APPARENT with
+    the data blocks allocated, which is exactly what `--sparse` restores.
+    """
+    import subprocess
+    packed = work / PACKED
+    plain = work / DISK
+    if plain.exists():
+        return
+    r = subprocess.run(["zstd", "-d", "-q", "-f", "--sparse", str(packed), "-o", str(plain)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("zstd could not unpack %s: %s" % (PACKED, r.stderr or r.stdout))
+    log_step("unpacked the disk", "%s -> %s (%d MiB allocated)"
+             % (PACKED, DISK, (plain.stat().st_blocks * 512) >> 20))
+
+
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
     console = work / "console.log"
@@ -135,6 +161,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     for name in NEEDS:
         if not (work / name).exists():
             raise SystemExit("no %s in %s - the assets pull step must run first" % (name, work))
+
+    # THE DISK ARRIVES COMPRESSED: make the raw file the argv boots.
+    await asyncio.to_thread(_unpack_disk, work)
 
     # A CONSOLE FROM A PREVIOUS RUN WOULD MAKE THE FIRST WAIT PASS INSTANTLY on a machine that has
     # not booted, so it is removed before the launch.

@@ -13,16 +13,16 @@
 walkthrough "xfce-wayland microvm - XFCE ON LABWC captured from the console assertion"
 resolution 1024x768
 recording_resolution 1024x768
-step "needs arch-vmlinuz arch-initramfs arch.qcow2"
-  needs [arch-vmlinuz, arch-initramfs, arch.qcow2]
+step "needs microvm-bzImage arch.raw.zst"
+  needs [microvm-bzImage, arch.raw.zst]
 
-step "disk arch.qcow2"
-  disk arch.qcow2
+step "disk arch.raw"
+  disk arch.raw
 
-step "boot as a microvm from kernel \"arch-vmlinuz\" and initramfs \"arch-initramfs\" with \"console=ttyS0 root=/dev/vda rw rootfstype=ext4\" with a desktop with memory 1536, waiting up to 240s"
+step "boot as a microvm from kernel \"microvm-bzImage\" with \"console=ttyS0 root=/dev/vda rw rootfstype=ext4\" with a desktop with memory 1536, waiting up to 240s"
   boot
     machine "microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=on,graphics=off"
-    args [["-cpu", "Skylake-Client-v4"], ["-smp", "4"], ["-m", "1536"], ["-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off"], ["-device", "isa-serial,chardev=qga0"], ["-device", "virtio-vga,xres=1024,yres=768"], ["-audiodev", "none,id=snd0"], ["-device", "ich9-intel-hda"], ["-device", "hda-duplex,audiodev=snd0"], ["-drive", "file=arch.qcow2,if=none,format=qcow2,discard=unmap,id=target"], ["-device", "virtio-blk-device,drive=target"], ["-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no"], ["-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01"], ["-kernel", "arch-vmlinuz"], ["-initrd", "arch-initramfs"], ["-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4"]]
+    args [["-cpu", "Skylake-Client-v4"], ["-smp", "4"], ["-m", "1536"], ["-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off"], ["-device", "isa-serial,chardev=qga0"], ["-device", "virtio-vga,xres=1024,yres=768"], ["-audiodev", "none,id=snd0"], ["-device", "ich9-intel-hda"], ["-device", "hda-duplex,audiodev=snd0"], ["-drive", "file=arch.raw,if=none,format=raw,discard=unmap,id=target"], ["-device", "virtio-blk-device,drive=target"], ["-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no"], ["-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01"], ["-kernel", "microvm-bzImage"], ["-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4"]]
     timeout 240
 # THE KERNEL FOUND THE DISK AND USERSPACE STARTED.
 step "the console will say \"login\""
