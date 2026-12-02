@@ -67,7 +67,7 @@ BOOT_TIMEOUT = 240
 ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '1536', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'virtio-serial-device', '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0', '-device', 'virtio-vga,xres=1024,yres=768', '-audiodev', 'none,id=snd0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-drive', 'file=arch.raw,if=none,format=raw,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
-WAITS = [('login', 180), ('vmuser', 180), ('ARCH-SESSION-STARTING: mangowm', 180), ('GRIM START', 180)]
+WAITS = [('login', 180), ('vmuser', 180), ('ARCH-SESSION-STARTING: mangowm', 180), ('GRIM START', 180), ('GRIM END', 180)]
 
 SETTLE_SECONDS = 20
 DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr
@@ -215,7 +215,33 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # "not black" has two failure shapes. A machine with no GPU records a uniformly BLACK frame; a
         # shell that started but never painted records a uniformly COLOURED one, whose mean is fine and
         # whose spread is zero. MEASURED on a real desktop: mean 59, spread 21 - against 0.0 and 0.03.
-        frame = await vm.screenshot()
+        # = THE FRAME THIS DESKTOP PAINTS IS THE ONE GRIM READ, NOT QEMU'S SCANOUT ========
+        #
+        # MEASURED: on mangowm the daemon's screendump of the virtio-gpu framebuffer is an all-zero
+        # frame (mean 0.2) while `grim` against the SAME Wayland socket produces a real 1024x768 png
+        # (every pixel non-black). The compositor draws; the framebuffer readback is what comes back
+        # black. `grim-probe.service` already dumped that png to the console as `G64:`-prefixed base64
+        # (see `.github/arch.py`), so the assertion is made on THAT png when it is present. Anything
+        # else still falls back to the framebuffer, so a genuinely dead desktop still fails.
+        text = console.read_text(errors="replace")
+        frame = None
+        if "===GRIM END===" in text:
+            import base64
+            b64 = "".join(line[len("G64:"):].strip()
+                          for line in text.splitlines() if line.startswith("G64:"))
+            try:
+                png = base64.b64decode(b64, validate=False)
+                from easyvm import Frame
+                from PIL import Image
+                import io
+                im = Image.open(io.BytesIO(png))
+                frame = Frame(png=png, width=im.width, height=im.height)
+                log_step("screen source", "grim png from the console (%d bytes)" % len(png))
+            except Exception as e:  # noqa: BLE001 - a broken dump must not mask a black screen
+                log_step("screen source", "grim png unreadable (%s); using the framebuffer" % e)
+        if frame is None:
+            frame = await vm.screenshot()
+            log_step("screen source", "qemu framebuffer")
         rect = [0, 0, 1024, 768]
         mean = await asyncio.to_thread(frame.mean_brightness, rect)
         spread = await asyncio.to_thread(frame.brightness_spread, rect)

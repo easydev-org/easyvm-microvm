@@ -363,6 +363,18 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         "export XDG_RUNTIME_DIR=/run/user/$(id -u)\n"
         "export LIBSEAT_BACKEND=noop\n"
         "export LIBGL_ALWAYS_SOFTWARE=1\n"
+        # = MANGOWM NEEDS A REAL EGL CONTEXT, SO MESA'S SOFTWARE EGL IS FORCED ============
+        #
+        # MEASURED on mangowm: `render/egl.c: Failed to initialize EGL context` then
+        # `render/fx_renderer: Could not initialize EGL` then `couldn't create renderer`. mango is
+        # built on scenefx's fx_renderer, which - unlike wlroots' pixman path that sway/labwc/wayfire
+        # use - has NO CPU fallback: without a working EGL it refuses to start, creates no Wayland
+        # socket, and the frame is black. With no GPU (virtio-vga without virgl) the only EGL is
+        # mesa's software stack, asked for explicitly on the surfaceless platform with the llvmpipe
+        # driver. wlroots desktops ignore these because WLR_RENDERER=pixman never touches EGL.
+        "export EGL_PLATFORM=surfaceless\n"
+        "export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe\n"
+        "export GALLIUM_DRIVER=llvmpipe\n"
         "export XDG_SESSION_TYPE=%s\n" % ("x11" if desktop in X11 else "wayland") +
         "export XDG_CURRENT_DESKTOP=%s\n" % XDG_NAME.get(desktop, desktop) +
         # wlroots over the virtio-gpu DRM node, with the CPU rasteriser: there is no EGL on
