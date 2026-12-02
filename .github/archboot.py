@@ -86,8 +86,12 @@ def put(path: pathlib.Path, text: str) -> None:
 
 def write_files(tree: pathlib.Path, desktop: str) -> None:
     """Every file a finished guest needs, written directly - no chroot, no mount."""
-    # THE BOOT HOOK first: the oneshot that runs the seeder is the whole mechanism.
+    # THE BOOT HOOK first: the oneshot that runs the seeder is the whole mechanism. IT GOES IN
+    # BEFORE `mke2fs -d`, because that call SNAPSHOTS THE TREE into the disk - a unit written after
+    # it would exist only on the host.
     seedboot.ensure_network(tree)
+    seedboot.arm(tree, url="http://%s:%s/shared/easyvm-seed"
+                 % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), family="systemd")
     # HOSTNAME
     name = "easyvm-arch" if desktop == "0" else "easyvm-arch-" + desktop
     put(tree / "etc/hostname", name + "\n")

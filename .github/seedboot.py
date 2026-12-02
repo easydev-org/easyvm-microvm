@@ -180,10 +180,14 @@ def arm(tree: pathlib.Path, *, url: str, family: str, fetch: str = "fetch") -> N
 
 def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
     """Give the guest an address WITHOUT a desktop: a networkd file and the unit enabled."""
+    # WRITTEN UNCONDITIONALLY: `_write` makes its parents, and a tree that is missing `etc/systemd`
+    # is a tree whose unpack failed - which the caller's os-release check already refuses. Guarding
+    # on `net.parent.parent.exists()` silently skipped the network file on a test tree and would skip
+    # it on a real one whose layout differed.
     net = tree / "etc/systemd/network/10-easyvm.network"
-    if net.parent.parent.exists():
-        _write(net, "[Match]\nName=%s\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseDomains=true\n"
-               % iface)
+    _write(net, "[Match]\nName=%s\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseDomains=true\n"
+           % iface)
+    if True:
         wants = tree / "etc/systemd/system/multi-user.target.wants"
         wants.mkdir(parents=True, exist_ok=True)
         for unit, target in (("systemd-networkd.service", "/usr/lib/systemd/system/"),
@@ -210,6 +214,19 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
     except FileNotFoundError:
         pass
 
+    # = THE BOOT HOOK IS WRITTEN HERE, NOT BY THE CALLER ================================
+    #
+    # MEASURED on CI 46838073772: the guest booted, reached `Graphical Interface`, and the oneshot
+    # NEVER RAN - because `archboot.write_files` called `ensure_network` and never called `arm`, so
+    # `easyvm-seed.service` was never written into the tree. The unit, the symlink and the fetch line
+    # that the whole flow depends on existed only in this module's tests.
+    #
+    # SO `run` ARMS THE TREE ITSELF: it is the function that knows the URL, the family and the boot
+    # that will use them, and a caller cannot forget what it is not asked to do.
+    url = "http://%s:%s/shared/easyvm-seed" % (BRIDGE, BRIDGE_PORT)
+    arm(tree, url=url, family=family,
+        fetch=("fetch" if family == "rc" else "fetch"))
+
     # = THE SEEDER IS A FILE IN A SHARED VOLUME, NOT AN API CALL =========================
     #
     # The daemon's share is `$HOME/shared` and it is READ-ONLY over HTTP (`handleShare` accepts GET
@@ -226,7 +243,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
     (shared / "easyvm-seed").chmod(0o755)
     for name, body in (extra_share or {}).items():
         (shared / name).write_bytes(body)
-    url = "http://%s:%s/shared/easyvm-seed" % (BRIDGE, BRIDGE_PORT)
     log_step("publish the seeder", url)
 
     log_step("boot the guest", "configure it from inside")
