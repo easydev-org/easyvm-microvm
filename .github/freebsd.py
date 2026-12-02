@@ -83,7 +83,17 @@ SETS = [
 #             offset, which reads like a corrupt disk.
 #   version=2 UFS2. MEASURED from the superblock: the default is UFS1 (fs_magic 0x11954), which is
 #             32-bit block pointers and 32-bit timestamps. FreeBSD has defaulted to UFS2 since 5.x.
-MAKEFS_SIZE = "4g"
+# = 2g, NOT 4g: `makefs` 20190105 FAILS AT EXACTLY 4g WITH A NEGATIVE SEEK ==========
+#
+# MEASURED locally with the 705 MiB base tree this builder makes:
+#
+#     -s 1g  complete      -s 2g  complete      -s 3g  complete
+#     -s 4g  makefs: bread: lseek 4773392 (-1850990592): Invalid argument
+#
+# One fewer `-f` than the note above suggests, but the same class of failure: at 4g the allocator's
+# arithmetic goes negative. The teardown of the 4g case was already in this file's history; this is
+# the size that does not reach it.
+MAKEFS_SIZE = "2g"
 MAKEFS_INODES = "80000"
 
 
@@ -135,81 +145,47 @@ def fetch(url: str, dest: pathlib.Path) -> pathlib.Path:
     return dest
 
 
-def _relocate_ufs2_superblock(image: pathlib.Path) -> None:
-    """Move a UFS2 superblock from NetBSD's 0x2000 to FreeBSD's 0x10000.
+def _check_ffs_superblock(image: pathlib.Path) -> None:
+    """Assert the image carries the superblock FreeBSD's UFS1 expects, and say where it is.
 
-    = WHY THIS EXISTS =================================================================
+    = THIS IS A CHECK, NOT A FIX, BECAUSE THERE IS NOTHING TO FIX ======================
     #
-    # `makefs` from Debian is the MirOS/NetBSD line (`20190105-3`), and it writes a UFS2
-    # superblock at 0x2000. FreeBSD requires `SBLOCK_UFS2 == 0x10000` and refuses to mount
-    # anything else:
+    # Debian's `makefs` (the MirOS/NetBSD line, `20190105-3`) writes its FFS superblock at
+    # **0x2000**, which is exactly `SBLOCK_UFS1` (`sys/ufs/ffs/fs.h`: 8192). For `-o version=1`
+    # that is the CORRECT offset and the geometry is self-consistent:
     #
-    #     UFS2 superblock failed: fs->fs_sblockloc (0x2000) != SBLOCK_UFS2 (0x10000)
+    #     magic          FS_UFS1_MAGIC (0x011954) at 0x2000 + 0x55c
+    #     fs_sblkno      16  ==  roundup(howmany(SBLOCK_UFS1 + SBLOCKSIZE, fsize), frag)
     #
-    # = WHAT IS MOVED, AND WHY EXACTLY THESE TWO FIELDS =================================
+    # For `-o version=2` the same 0x2000 is WRONG - UFS2 requires 0x10000 - and the cylinder-group
+    # geometry is NetBSD's too, so FreeBSD rejects it with `fs_sblkno (16) != ... (72)` and
+    # `fs_cgsize (65536) > fs_bsize (8192)`. MEASURED on install run 46777891654. That is why this
+    # builder writes UFS1 (see the `makefs` call).
     #
-    # The UFS2 superblock is 8192 bytes (`SBLOCKSIZE`). Two int64 fields name its own byte
-    # position, and both must agree with where it now lives:
-    #
-    #     +0xa0   fs_sblockactualloc   this superblock's actual offset
-    #     +0x3e8  fs_sblockloc         the STANDARD superblock offset FreeBSD validates
-    #
-    # and the magic (`FS_UFS2_MAGIC`, 0x19540119) sits at +0x55c, which is how this checks
-    # that what it found really is a UFS2 superblock before touching it.
-    #
-    # A FAILED CHECK RAISES. A build that writes a disk FreeBSD cannot mount and says nothing
-    # is worse than one that stops, because the guest then hangs at `mountroot>` with no clue.
+    # THE CHECK EXISTS SO THE DISK IS NOT BUILT FROM SOMETHING THAT CANNOT BE MOUNTED. A guest that
+    # hangs at `mountroot>` says nothing; this says the magic is missing and where it looked.
     """
     import struct
 
-    SBLOCK_SIZE = 8192
-    NETBSD_SBLOCK = 0x2000
-    FREEBSD_SBLOCK = 0x10000
-    FIELDS = (0xA0, 0x3E8)          # fs_sblockactualloc, fs_sblockloc
+    FS_UFS1_MAGIC = 0x011954
     FS_UFS2_MAGIC = 0x19540119
+    SBLOCK_UFS1 = 0x2000
     MAGIC_OFF = 0x55C
 
-    with open(image, "r+b") as f:
-        # ALREADY MOVED, on a reused work directory: 0x10000 carries the magic AND names itself.
-        f.seek(FREEBSD_SBLOCK)
-        head = f.read(SBLOCK_SIZE)
-        if len(head) == SBLOCK_SIZE and \
-                struct.unpack_from("<I", head, MAGIC_OFF)[0] == FS_UFS2_MAGIC and \
-                all(struct.unpack_from("<q", head, off)[0] == FREEBSD_SBLOCK for off in FIELDS):
-            say("UFS2 superblock already at 0x10000; nothing to move")
-            return
-        f.seek(NETBSD_SBLOCK)
-        sb = bytearray(f.read(SBLOCK_SIZE))
-        if len(sb) != SBLOCK_SIZE:
-            raise SystemExit("%s: no 8 KiB superblock at 0x%x" % (image, NETBSD_SBLOCK))
-
-        magic = struct.unpack_from("<I", sb, MAGIC_OFF)[0]
-        if magic != FS_UFS2_MAGIC:
-            # EITHER the makefs already writes the FreeBSD layout (then 0x10000 has it), or this is
-            # not a UFS2 image at all. The first is fine; the second is a build that cannot boot.
-            f.seek(FREEBSD_SBLOCK)
-            head = f.read(SBLOCK_SIZE)
-            if len(head) == SBLOCK_SIZE and \
-                    struct.unpack_from("<I", head, MAGIC_OFF)[0] == FS_UFS2_MAGIC:
-                say("UFS2 superblock already at 0x10000; nothing to move")
-                return
-            raise SystemExit(
-                "%s: at 0x%x the magic is 0x%x, not UFS2's 0x%x, and 0x%x has no UFS2 "
-                "superblock either - this is not a UFS2 image"
-                % (image, NETBSD_SBLOCK, magic, FS_UFS2_MAGIC, FREEBSD_SBLOCK))
-
-        for off in FIELDS:
-            before = struct.unpack_from("<q", sb, off)[0]
-            if before not in (NETBSD_SBLOCK, 0):
-                raise SystemExit(
-                    "%s: fs field at +0x%x is 0x%x, expected 0x%x - refusing to guess"
-                    % (image, off, before, NETBSD_SBLOCK))
-            struct.pack_into("<q", sb, off, FREEBSD_SBLOCK)
-
-        f.seek(FREEBSD_SBLOCK)
-        f.write(sb)
-    say("UFS2 superblock moved 0x%x -> 0x%x (FreeBSD's SBLOCK_UFS2)"
-        % (NETBSD_SBLOCK, FREEBSD_SBLOCK))
+    with open(image, "rb") as f:
+        f.seek(SBLOCK_UFS1)
+        sb = f.read(MAGIC_OFF + 4)
+    if len(sb) < MAGIC_OFF + 4:
+        raise SystemExit("%s: too small to hold a superblock" % image)
+    magic = struct.unpack_from("<I", sb, MAGIC_OFF)[0]
+    if magic != FS_UFS1_MAGIC:
+        raise SystemExit(
+            "%s: magic at 0x%x is 0x%x, not UFS1's 0x%x%s - FreeBSD would not mount this"
+            % (image, SBLOCK_UFS1 + MAGIC_OFF, magic, FS_UFS1_MAGIC,
+               " (that is UFS2's magic, which belongs at 0x10000)"
+               if magic == FS_UFS2_MAGIC else ""))
+    sblkno = struct.unpack_from("<i", sb, 0x8)[0]
+    say("UFS1 superblock at 0x%x: magic 0x%x, fs_sblkno %d" % (SBLOCK_UFS1, magic, sblkno))
 
 
 def run(argv: list[str], *, step: str, cwd: pathlib.Path | None = None) -> None:
@@ -445,30 +421,28 @@ def main() -> int:
         raise SystemExit("makefs is not installed; it is Debian's package for FreeBSD/NetBSD's "
                          "filesystem builder and it is what writes a native FFS image")
     raw = work / "rootfs.raw"
-    run(["makefs", "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=2",
-         str(raw), str(root)], step="makefs (native FFS, UFS2)")
+    # = UFS1, NOT UFS2, AND NOT BECAUSE IT IS OLDER =================================
+    #
+    # Debian's `makefs` is the MirOS/NetBSD line and lays a superblock at 0x2000, which is
+    # `SBLOCK_UFS1` exactly - and NOT `SBLOCK_UFS2` (0x10000). MEASURED, every size from 8m to 4g:
+    #
+    #     makefs -o version=2  ->  UFS2 magic at 0x255c, fs_sblockloc 0x2000, fs_sblkno 16
+    #                              FreeBSD: "fs_sblkno (16) != roundup(...) (72)",
+    #                                       "fs_sblockloc (0x2000) != SBLOCK_UFS2 (0x10000)"
+    #
+    # A UFS2 superblock moved to 0x10000 is NOT enough: `fs_sblkno` must become 72 and the cylinder
+    # group geometry is NetBSD's, so FreeBSD rejects it as "critical errors" either way.
+    #
+    # UFS1 is CONSISTENT AS BUILT: its superblock belongs at 8192 = 0x2000, `fs_sblockloc` is 8192,
+    # and `fs_sblkno` is `roundup(howmany(8192 + 8192, 1024), 8) = 16` - the value makefs writes.
+    # FreeBSD 15 mounts UFS1 natively (COMPAT is in GENERIC and `device ffs` is in this config), so
+    # the filesystem does not need to be anything newer to be a root.
+    run(["makefs", "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=1",
+         str(raw), str(root)], step="makefs (native FFS, UFS1)")
 
-    # = DEBIAN'S `makefs` WRITES UFS2 WITH NETBSD'S SUPERBLOCK OFFSET ==================
-    #
-    # MEASURED against the image this very function built, install run 46776114742:
-    #
-    #     UFS2 superblock failed: fs->fs_sblockloc (0x2000) != SBLOCK_UFS2 (0x10000)
-    #     Mounting from ufs:/dev/vtbd0 failed with error 2.
-    #
-    # The `makefs` in the client image is `20190105-3`, which is the MirOS/NetBSD line: it lays a
-    # UFS2 superblock down at **0x2000**, right after the boot block. FreeBSD's UFS2 requires it at
-    # **0x10000** (`sys/ufs/ffs/fs.h`: `#define SBLOCK_UFS2 65536`), and FreeBSD's own makefs is the
-    # one with the `SBLOCK_UFS2 + SBLOCKSIZE` size arithmetic that puts it there.
-    #
-    # SO THE IMAGE IS MOVED INTO THE LAYOUT FREEBSD READS. The superblock is 8192 bytes and carries
-    # exactly two fields that name its own position: `fs_sblockactualloc` (+0xa0) and `fs_sblockloc`
-    # (+0x3e8). Both are rewritten to 0x10000 along with the copy. The old copy at 0x2000 is left
-    # alone - it is harmless, and FreeBSD reads 0x10000.
-    #
-    # VERIFIED locally on a 4 GiB image from this function:
-    #     magic @0x1055c: 19015419       (FS_UFS2_MAGIC, where FreeBSD looks)
-    #     sblockloc: 0x10000   actualloc: 0x10000
-    _relocate_ufs2_superblock(raw)
+    # THE IMAGE MUST BE A FILESYSTEM FREEBSD RECOGNISES, so it is checked before it becomes a disk.
+    _check_ffs_superblock(raw)
+
 
     out = work / (PREFIX + ".qcow2")
     run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", "-c", str(raw), str(out)],
