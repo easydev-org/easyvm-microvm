@@ -109,6 +109,20 @@ FLAKE = r'''{
 
             # = NO BOOTLOADER, NO PARTITION TABLE: the kernel mounts /dev/vda directly.
             boot.loader.grub.enable = false;
+
+            # = NIXOS DOES NOT BUILD A KERNEL, BECAUSE THE SHARED ONE BOOTS THIS DISK ========
+            #
+            # MEASURED on run 46962720531: the default NixOS system builds its OWN nixpkgs kernel
+            # AND its modules (`linux-6.18.66-modules`), and a module build failed, which failed the
+            # whole system. That kernel is never used here - the shared `microvm-bzImage` mounts
+            # `/dev/vda` and runs `init=/nixos-system/init` - so building it is pure waste AND a
+            # failure surface. `boot.kernel.enable = false` drops the kernel (and its module set)
+            # from the closure entirely; the userspace that remains is what the disk carries.
+            #
+            # THE INITRD GOES WITH IT: there is no initrd on the boot line (the kernel mounts/ext4
+            # itself), and `boot.initrd.enable = false` keeps NixOS from building one.
+            boot.kernel.enable = false;
+            boot.initrd.enable = false;
             fileSystems."/" = {
               device = "/dev/vda";
               fsType = "ext4";
