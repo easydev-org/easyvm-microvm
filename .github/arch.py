@@ -405,8 +405,16 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # autostart written under /etc/xdg would never have run.
         home = root / "home" / USER / ".config"
         home.mkdir(parents=True, exist_ok=True)
+        # THE COMMAND IS WRITTEN INLINE, NOT AS A SCRIPT, because the wayfire `[autostart]`
+        # value is EXECUTED AS A SHELL LINE. MEASURED on CI 46821980251: the run started
+        # `/opt/startup-client.sh` and the frame still had spread 0.0 - a script that `exec`s
+        # another program is one indirection more than this needs, and the shell line is what the
+        # shell builder wrote.
         (home / "wayfire.ini").write_text(
-            "[autostart]\nterm = /opt/startup-client.sh\n")
+            "[autostart]\n"
+            'term = foot -T "ARCH WAYFIRE MICROVM" -e sh -c '
+            "'echo ARCH WAYFIRE MICROVM; echo compositor: wayfire; "
+            "echo socket: $WAYLAND_DISPLAY; sleep 3600'\n")
         try:
             chroot(root, ["/bin/sh", "-c", "chown -R 1000:1000 /home/%s" % USER],
                    step="wayfire home ownership")
