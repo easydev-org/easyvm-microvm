@@ -303,22 +303,25 @@ def _assert_ufs2(image: pathlib.Path) -> None:
     import struct
 
     FS_UFS2_MAGIC = 0x19540119
-    SBLOCK_UFS1 = 0x2000       # NetBSD's superblock offset, which netbsd's own makefs uses
     MAGIC_OFF = 0x55C
-
-    with open(image, "rb") as f:
-        f.seek(SBLOCK_UFS1)
-        sb = f.read(MAGIC_OFF + 4)
-    if len(sb) < MAGIC_OFF + 4:
-        raise BuildError("ufs2", "%s: too small to hold a superblock" % image)
-    magic = struct.unpack_from("<I", sb, MAGIC_OFF)[0]
-    if magic != FS_UFS2_MAGIC:
-        raise BuildError(
-            "ufs2",
-            "%s: magic at 0x%x is 0x%x, not UFS2's 0x%x - `-o version=2` did not take effect. "
-            "This disk would boot as UFS1: 2 GiB file limit, 2038 timestamps."
-            % (image, SBLOCK_UFS1 + MAGIC_OFF, magic, FS_UFS2_MAGIC))
-    log("UFS2 superblock at 0x%x: magic 0x%x" % (SBLOCK_UFS1, magic))
+    # = THE FREEBSD TOOLCHAIN WRITES UFS2 AT 0x10000, NOT NETBSD's 0x2000 ==================
+    #
+    # MEASURED on run 46909112489: the FreeBSD toolchain's makefs put `netbsd.raw`'s magic at
+    # SBLOCK_UFS2 = 0x10000, so the old check at 0x2000 found 0x0 and refused it. UFS2 is
+    # SELF-DESCRIBING via `fs_sblockloc`, so the kernel locates the superblock wherever it is - the
+    # OFFSET is not what makes it UFS2, the MAGIC is. So BOTH placements are accepted, and the
+    # NetBSD guest boot in CI is what proves the FreeBSD-written layout mounts.
+    for label, off in (("FreeBSD SBLOCK_UFS2", 0x10000), ("SBLOCK_UFS1", 0x2000)):
+        with open(image, "rb") as f:
+            f.seek(off)
+            sb = f.read(MAGIC_OFF + 4)
+        if len(sb) >= MAGIC_OFF + 4 and struct.unpack_from("<I", sb, MAGIC_OFF)[0] == FS_UFS2_MAGIC:
+            log("UFS2 superblock at 0x%x (%s): magic 0x%x" % (off, label, FS_UFS2_MAGIC))
+            return
+    raise BuildError(
+        "ufs2",
+        "%s: no UFS2 magic at 0x10000 or 0x2000 - `-o version=2` did not take effect. "
+        "This disk would boot as UFS1: 2 GiB file limit, 2038 timestamps." % image)
 
 
 def _gunzip(path: pathlib.Path) -> bytes:
