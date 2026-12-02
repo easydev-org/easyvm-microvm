@@ -137,7 +137,8 @@ async def build(work: pathlib.Path, *, tree: pathlib.Path, disk: pathlib.Path, p
          str(raw), "4096M"], step="mke2fs (ext4 from a directory, no mount)")
 
     body = seeder(packages=packages, manager=manager, extra=extra)
-    vm = AsyncEasyVM(work)
+    vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
+                     work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
     text = await seedboot.run(vm, work, tree=tree, disk=raw.name,
                               args=qemu_args(raw, kernel, memory=memory),
                               script=body, family="systemd", boot_marker="Linux version")

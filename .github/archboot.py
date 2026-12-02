@@ -184,7 +184,8 @@ async def build(work: pathlib.Path, desktop: str) -> None:
 
     # THE SEEDER GOES INTO THE SHARE BEFORE THE BOOT: the guest has no network until it is up, and
     # the oneshot fetches from the bridge the moment it has an address.
-    vm = AsyncEasyVM(work)
+    vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
+                     work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
     await seedboot.run(
         vm, work, tree=tree, disk=raw.name,
         args=[
