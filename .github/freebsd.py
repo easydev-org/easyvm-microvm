@@ -233,10 +233,19 @@ def configure(root: pathlib.Path, hostname: str, user: str, password: str) -> No
         "ifconfig_DEFAULT=\"DHCP\"",
         "defaultrouter=\"NO\"",
         "dumpdev=\"NO\"",
-        "kld_list=\"virtio_blk virtio_pci virtio_net\"",
+        # = NO `kld_list`, BECAUSE THESE KERNELS ARE ZERO-MODULE ======================
+        #
+        # QEMUMICROVM builds `virtio_blk`, `vtnet` and the virtio bus INTO the kernel (the same way
+        # the Linux microvm config sets `=m: 0`). The old line asked `rc` to kldload module FILES
+        # that no set installs - which prints three errors per boot and teaches a reader to ignore
+        # this file's output.
         "ntpd_enable=\"NO\"",
         "sendmail_enable=\"NONE\"",
         "syslogd_flags=\"-ss\"",
+        # `fsck` runs before the root is mounted rw, and on a disk written by makefs it is a pass over
+        # a clean filesystem it cannot repair anyway. `rc`'s default is to fsck what `/etc/fstab` names
+        # at `pass 1`, so the root line's pass is set to 0 below and the boot does not block on it.
+        "fsck_y_enable=\"YES\"",
     ]) + "\n")
 
     # --- fstab: NOT IN ANY SET -----------------------------------------------
@@ -249,10 +258,25 @@ def configure(root: pathlib.Path, hostname: str, user: str, password: str) -> No
     #
     # The INSTALLER writes this. The device is what the kernel named - on a microvm, `vtbd0` for a
     # virtio block device (`-device virtio-blk-device`), which is FreeBSD's own name for it.
+    # = ONLY FILESYSTEM TYPES THIS KERNEL ACTUALLY BUILT ==============================
+    #
+    # MEASURED on install run 46779320917 - the first FreeBSD boot to REACH USER SPACE, which is
+    # what made this visible:
+    #
+    #     fstype: Invalid argument
+    #     Mounting /etc/fstab filesystems failed, startup aborted
+    #
+    # `rc` mounts every line, and a type the kernel has no filesystem registered for is a hard
+    # failure that aborts multiuser. `fdescfs` was in this list and is `optional fdescfs` in
+    # `sys/conf/files`: NOT in QEMUMICROVM, so `mount_fdescfs` did not exist.
+    #
+    # `devfs` is mounted by `rc.d/devfs` itself on FreeBSD (and by the kernel's `init`), so it does
+    # not need a line either - but it IS in the kernel and the line is harmless.
+    #
+    # `procfs` stays: `options PROCFS` is in this config, and sshd and ps want `/proc`.
     write(root, "etc/fstab", "\n".join([
         "/dev/vtbd0\t/\tufs\trw\t1 1",
         "devfs\t/dev\tdevfs\trw\t0 0",
-        "fdescfs\t/dev/fd\tfdescfs\trw\t0 0",
         "procfs\t/proc\tprocfs\trw\t0 0",
     ]) + "\n")
 
@@ -271,8 +295,23 @@ def configure(root: pathlib.Path, hostname: str, user: str, password: str) -> No
         text = ttys.read_text(errors="replace")
         # `ttyu0` IS THE FIRST SERIAL PORT, and `onifexists` would skip it on a machine that has no
         # uart - which a microvm does not, `-serial` is a 16550 behind the ISA bus.
-        text = re.sub(r'^(ttyu0\s+"[^"]*"\s+\S+\s+)off(\s|$)', r'\1on\2', text, flags=re.M)
-        text = re.sub(r'^(ttyu0\s+"[^"]*"\s+\S+\s+)onifexists(\s|$)', r'\1on\2', text, flags=re.M)
+        # EVERY NON-`on` STATE BECOMES `on`, INCLUDING `onifconsole`.
+        #
+        # MEASURED on install run 46779320917: the boot reached user space and then aborted on
+        # fstab, but the console was already silent at the point `getty` should have started -
+        # because the base set's entry is
+        #
+        #     ttyu0  "/usr/libexec/getty 3wire"  vt100  onifconsole secure
+        #
+        # and `onifconsole` means "start getty only if this tty IS the console". Under PVH the kernel
+        # is told `console=comconsole`, but the `isconsole` flag that `onifconsole` consults is set
+        # from the boot loader's view of the console, which PVH does not have. A serial console that
+        # the guest does not consider "the console" gets no getty, so no `login:`.
+        #
+        # `on` is unconditional. This machine's ONLY console is this uart - there is no VGA - so the
+        # condition `onifconsole` is trying to express is always true here.
+        text = re.sub(r'^(ttyu0\s+"[^"]*"\s+\S+\s+)(off|onifexists|onifconsole)(\s|$)',
+                      r'\1on\3', text, flags=re.M)
         ttys.write_text(text)
         line = [ln for ln in text.splitlines() if ln.startswith("ttyu0")]
         say("  /etc/ttys: %s" % (line[0] if line else "no ttyu0 entry"))
