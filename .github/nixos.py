@@ -329,39 +329,25 @@ def build_rootfs(work: pathlib.Path) -> pathlib.Path:
     return tree
 
 
-def bootstrap_script() -> str:
-    """The guest-side script. NixOS' /etc is read-only, so this only ENABLES and VALIDATES.
-
-    THE ACCOUNT AND sshd ARE IN THE EXPRESSION, not created here: a NixOS `/etc/passwd` is a store
-    symlink and `useradd` would write into a read-only tree. So the script's job is the two things
-    that are still a running-machine fact: make sure the services that carry the guest are up, and
-    print the marker the build waits for.
-    """
-    return """#!/bin/sh
-# easyvm-bootstrap.sh (nixos) — written by nixos.py, run INSIDE the guest as root on its first boot.
-set -ux
-systemctl start sshd 2>/dev/null || systemctl enable --now sshd 2>/dev/null || true
-systemctl enable --now qemu-guest-agent 2>/dev/null || true
-systemctl is-enabled sshd >/dev/null 2>&1 || echo "nixos: sshd not enabled" >&2
-if ! id %(user)s >/dev/null 2>&1; then echo "nixos: %(user)s account missing" >&2; fi
-sync
-echo EASYVM-BOOTSTRAP-DONE > /dev/console
-if command -v systemctl >/dev/null 2>&1; then systemctl poweroff; fi
-""" % {"user": USER}
-
-
 def boot_and_configure(work: pathlib.Path, tree: pathlib.Path, raw: pathlib.Path) -> None:
-    """Boot the disk on the shared kernel, let the guest finish, and wait for the marker."""
-    script = bootstrap_script()
-    local = tree / "opt/easyvm-bootstrap.sh"
-    local.parent.mkdir(parents=True, exist_ok=True)
-    local.write_text(script)
-    local.chmod(0o755)
-
+    # = THE GUEST NEEDS NO BOOTSTRAP SCRIPT, BECAUSE IT IS ALREADY CONFIGURED ================
+    #
+    # MEASURED on run 46963192058: the guest BOOTED - `Welcome to NixOS 27.05`, `Reached target
+    # Multi-User System`, `easyvm-nixos login: vmuser (automatic login)` - but `EASYVM-BOOTSTRAP-DONE`
+    # from the shared boot hook never appeared. The reason is NixOS itself: it builds `/etc` from the
+    # store at activation, so a unit `seedboot` writes into the TREE's `/etc/systemd/system` is not
+    # what `/etc` becomes at boot. sshd, vmuser and the network are all in the EXPRESSION already, so
+    # there is nothing for a first-boot script to do.
+    #
+    # SO THIS USES `run_marker`: no script, no share, no arming - it waits for a marker the disk
+    # already prints. `NIXOS-MICROVM-READY` comes from `microvm-proof.service`, whose ExecStart is a
+    # /nix/store coreutils binary: the line cannot appear unless /dev/vda was mounted and its store
+    # executed. That is the strongest evidence the artifact works, and it is what the walkthrough
+    # waits for too.
     vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
                      work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
-    asyncio.run(seedboot.run(
-        vm, work, tree=tree, disk=raw.name,
+    asyncio.run(seedboot.run_marker(
+        vm, work, disk=raw.name,
         args=[
             "-machine", MACHINE, "-cpu", "Skylake-Client-v4", "-smp", "4", "-m", "2048",
             "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
@@ -376,10 +362,7 @@ def boot_and_configure(work: pathlib.Path, tree: pathlib.Path, raw: pathlib.Path
             "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4 "
                        "init=/nixos-system/init pci=off",
         ],
-        script=script, family="systemd",
-        boot_marker="Linux version",
-        allow_skip=False,
-        fallback_login=False))
+        marker="NIXOS-MICROVM-READY"))
 
 
 def main() -> int:
