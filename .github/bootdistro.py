@@ -55,6 +55,7 @@ import argparse
 import asyncio
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 
@@ -268,9 +269,14 @@ def bootstrap_script(distro: str, spec: dict) -> str:
     # (e.g. ["/usr/bin/apt-get","install","-y","--no-install-recommends"]); the packages follow.
     install_argv = " ".join(spec["install"] + spec["packages"])
     # A pre-install step (opensuse removes a pattern that pins an older crypto policy).
+    # PRE-INSTALL, QUOTED. `spec["pre_install"]` is argv lists like
+    #   ["/bin/sh", "-c", "zypper -n remove patterns-base-fips || true"]
+    # and a naive " ".join produces `/bin/sh -c zypper -n remove ... || true` - which passes `zypper` as
+    # the -c SCRIPT and the rest as arguments, so the removal never runs and opensuse's crypto-policies
+    # conflict (not installable providers: openssh-clients) persists. MEASURED on run 46873188043.
     pre = ""
     for cmd in spec.get("pre_install") or []:
-        pre += " ".join(cmd) + "\n"
+        pre += " ".join(shlex.quote(a) if (" " in a or "|" in a or ";") else a for a in cmd) + "\n"
 
     # ENABLE + ACCOUNT, per INIT SYSTEM (not package-manager family): the unit/service name and the
     # enable command are the init's, and getting them wrong starts nothing.
