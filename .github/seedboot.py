@@ -155,11 +155,17 @@ RemainAfterExit=yes
 # `-w "%%{http_code}"` makes curl PRINT the code instead of failing, so the loop can tell a real
 # 404 (nothing to do -> SKIPPED, exit 0) from a connection that is not up yet (retry). `-f` is gone
 # because it would turn the 404 into a silent non-zero with no code to read.
+#
+# THE FETCH FALLS BACK TO wget, BECAUSE A MINIMAL FEDORA HAS NO curl. MEASURED on fedora-minimal run
+# 46857857648: the guest booted to `easyvm-fedora login:` and the unit did nothing for ten minutes -
+# Fedora's base image carries no `curl`, so `$(curl ...)` was empty and the loop counted to 30 and gave
+# up. busybox/coreutils `wget` is present, so it is tried when curl is not.
 ExecStart=/bin/sh -c '\
 set -x; \
+fetch() { if command -v curl >/dev/null 2>&1; then code=$(curl -sS -o /tmp/easyvm-bootstrap.sh -w "%%{http_code}" "%s" 2>/dev/null); [ -z "$code" ] && code=000; elif wget -q -O /tmp/easyvm-bootstrap.sh "%s" 2>/tmp/easyvm-fetch.err; then code=200; elif grep -q 404 /tmp/easyvm-fetch.err 2>/dev/null; then code=404; else code=000; fi; }; \
 i=0; \
 while [ $i -lt 30 ]; do \
-  code=$(curl -sS -o /tmp/easyvm-bootstrap.sh -w "%%{http_code}" "%s" 2>/dev/null); [ -z "$code" ] && code=000; \
+  fetch; \
   case "$code" in \
     200) break ;; \
     404) echo %s > /dev/console; exit 0 ;; \
@@ -173,7 +179,7 @@ StandardError=journal+console
 
 [Install]
 WantedBy=multi-user.target
-""" % (url, SKIPPED, FAIL, DONE, FAIL))
+""" % (url, url, SKIPPED, FAIL, DONE, FAIL))
     wants = tree / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     link = wants / (name + ".service")
