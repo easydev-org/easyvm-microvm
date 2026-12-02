@@ -230,7 +230,17 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # THE SERVER'S OWN LOG GOES TO THE CONSOLE TOO. MEASURED on CI 46821969784: Xorg exits and
         # `i3: Cannot open display` follows, and the reason is ONLY in /tmp/Xorg.0.log which the
         # walk cannot read. Piping through sed puts each line where a timeout can name it.
-        + ("/usr/lib/Xorg :0 -keeptty -novtswitch -ac -nolisten tcp -logfile /tmp/Xorg.0.log vt1 2>&1 | sed 's/^/xorg: /' &\n"
+        # = NO PIPE ON THE SERVER, BECAUSE A PIPE LOSES ITS OUTPUT =========================
+        #
+        # MEASURED on CI 46822761341: `... | sed 's/^/xorg: /' &` produced ZERO `xorg:` lines in
+        # console.log. The unit sets `StandardOutput=journal+console`, which the shell itself
+        # obeys - but the CHILD of a pipeline does not inherit that redirection the way the shell
+        # does, so the server's own words went nowhere. Fatal errors are on STDERR, so leaving the
+        # command bare is what reaches the console.
+        #
+        # `-logfile` still names a file, so the full server log exists for a live guest; the console
+        # gets the fatal lines, which are the ones a timeout has to name.
+        + ("/usr/lib/Xorg :0 -keeptty -novtswitch -ac -nolisten tcp -logfile /tmp/Xorg.0.log vt1 &\n"
            "i=0; while [ $i -lt 200 ]; do [ -S /tmp/.X11-unix/X0 ] && break; i=$((i+1)); sleep 0.1; done\n"
            "export DISPLAY=:0\n"
            "xsetroot -solid '#2f4f6f' 2>/dev/null || true\n"
