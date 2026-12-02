@@ -58,7 +58,7 @@ DESKTOP_PACKAGES = {
     "xfce": ["xfce4", "xfce4-goodies"],
     "xfce-wayland": ["xfce4", "xfce4-goodies", "labwc"],
     "lxqt": ["lxqt"],
-    "lxqt-wayland": ["lxqt", "labwc"],
+    "lxqt-wayland": ["lxqt", "lxqt-wayland-session", "labwc"],
     "mate": ["mate", "mate-extra"],
     "cinnamon": ["cinnamon"],
     "cinnamon-wayland": ["cinnamon"],

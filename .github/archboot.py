@@ -561,7 +561,16 @@ def _desktop_install_script(desktop: str, packages: list[str], session: dict[str
     parts += [
         "systemctl disable session.service desktop.service 2>/dev/null || true",
         "groupadd -f tty; id -nG %s | grep -qw tty || usermod -aG tty %s" % (USER, USER),
-        "pacman -S --noconfirm --needed --disable-download-timeout %s" % pkg,
+        # = A TRANSIENT MIRROR FAILURE MUST NOT PUBLISH A HALF-INSTALLED DESKTOP ============
+        #
+        # MEASURED on deepin: `pacman -S deepin` answered `failed to retrieve some files` once (a
+        # mirror blip), the script went on to DONE, and the disk was PUBLISHED with the desktop missing
+        # - so `session.service` had no `startdde` and the frame stayed black. The transaction is now
+        # RETRIED, and if it still fails the script EXITS NON-ZERO (no DONE, no poweroff), so the build
+        # fails instead of publishing an empty desktop.
+        "i=0; until pacman -S --noconfirm --needed --disable-download-timeout %s; do "
+        "i=$((i+1)); [ $i -ge 4 ] && { echo EASYVM-DESKTOP-PKGFAIL > /dev/console; exit 1; }; "
+        "echo \"pacman retry $i\"; sleep 5; done" % pkg,
         # THE PACKAGE CACHE IS THE BULK, NOT THE DESKTOP. MEASURED: deepin compressed to 3700 MiB and
         # plasma to 4211 MiB and both tripped the 2 GiB publish cap - while labwc (a light session) was
         # 461 MiB. The difference is `var/cache/pacman/pkg`, which holds every downloaded package a
@@ -656,11 +665,29 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
     async with budget(60 * 60, "install the desktop in the guest") as step:
         cmd = ("(command -v curl >/dev/null 2>&1 && curl -fsSL %s -o /tmp/desktop-install.sh) "
                "|| wget -q -O /tmp/desktop-install.sh %s; sh /tmp/desktop-install.sh" % (url, url))
+        # THE VERDICT IS THE GUEST'S OWN MARKER, NOT THE QGA RESET. A success prints
+        # EASYVM-DESKTOP-DONE then powers off (QGA resets - expected); a failure (pacman could not
+        # fetch, say) prints EASYVM-DESKTOP-PKGFAIL and `exit 1` WITHOUT powering off, so the build must
+        # STOP instead of publishing a desktop that did not install. MEASURED on deepin: a transient
+        # `failed to retrieve some files` once produced a published disk with no desktop.
         try:
             status, out = await qga_exec(cmd, timeout=3600)
             say("desktop-install status=%d tail=%s" % (status, (out or "")[-300:].replace("\n", " | ")))
+            if status != 0:
+                raise SystemExit("the desktop install exited %d in the guest; NOT publishing a "
+                                 "half-installed desktop. tail: %s" % (status, (out or "")[-800:]))
+        except SystemExit:
+            raise
         except Exception as e:  # noqa: BLE001 - the poweroff resets QGA; the guest is going down
-            say("desktop-install ended (expected if the guest powered off): %s" % e)
+            # A RESET IS ONLY ACCEPTABLE IF THE GUEST SAID DONE. Read the console; the marker is the
+            # evidence, the lost QGA answer is not.
+            say("desktop-install channel ended (expected on poweroff): %s" % e)
+            import pathlib as _pp
+            con = (_pp.Path(work) / "console.log")
+            txt = con.read_text(errors="replace") if con.exists() else ""
+            if "EASYVM-DESKTOP-DONE" not in txt:
+                raise SystemExit("the guest did not report EASYVM-DESKTOP-DONE; NOT publishing. "
+                                 "console tail: %s" % txt[-800:])
     import asyncio as _a
     await _a.sleep(10)
     try:
