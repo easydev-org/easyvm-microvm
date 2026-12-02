@@ -568,9 +568,25 @@ def _desktop_install_script(desktop: str, packages: list[str], session: dict[str
         # - so `session.service` had no `startdde` and the frame stayed black. The transaction is now
         # RETRIED, and if it still fails the script EXITS NON-ZERO (no DONE, no poweroff), so the build
         # fails instead of publishing an empty desktop.
-        "i=0; until pacman -S --noconfirm --needed --disable-download-timeout %s; do "
+        # = A MIRROR THAT HAS THE PACKAGES: `geo` SERVED 404s FOR ITS OWN INDEX ============
+        #
+        # MEASURED on deepin/phosh: `geo.mirror.pkgbuild.com` returned
+        # `dtk6widget-...: 404` and `gnome-shell-1:51.1: 404` for packages its database named. A single
+        # redirector that is momentarily out of sync fails every retry. The mirrorlist is REPLACED with
+        # two independent official mirrors (a Server line each - pacman tries them in order), so a
+        # stale/partial one is not the only source.
+        "printf 'Server = https://mirror.rackspace.com/archlinux/$repo/os/$arch\\n"
+        "Server = https://mirrors.kernel.org/archlinux/$repo/os/$arch\\n' "
+        "> /etc/pacman.d/mirrorlist",
+        # A STALE INDEX SERVES 404s, SO THE INDEX IS FORCED TO REFRESH BEFORE EACH TRY.
+        # MEASURED on deepin/phosh: `geo.mirror.pkgbuild.com` served a database that named packages the
+        # mirror did not have (`dtk6widget-...: 404`, `gnome-shell-1:51.1: 404`), so every retry hit the
+        # same 404. `-Syy` (double-y) re-downloads the database even when it looks current; then the
+        # fetch uses whatever the mirror really has.
+        "i=0; until { pacman -Syy --noconfirm --disable-download-timeout; "
+        "pacman -S --noconfirm --needed --disable-download-timeout %s; }; do "
         "i=$((i+1)); [ $i -ge 4 ] && { echo EASYVM-DESKTOP-PKGFAIL > /dev/console; exit 1; }; "
-        "echo \"pacman retry $i\"; sleep 5; done" % pkg,
+        "echo \"pacman retry $i\"; sleep 8; done" % pkg,
         # THE PACKAGE CACHE IS THE BULK, NOT THE DESKTOP. MEASURED: deepin compressed to 3700 MiB and
         # plasma to 4211 MiB and both tripped the 2 GiB publish cap - while labwc (a light session) was
         # 461 MiB. The difference is `var/cache/pacman/pkg`, which holds every downloaded package a
