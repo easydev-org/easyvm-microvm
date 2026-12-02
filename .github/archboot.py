@@ -133,6 +133,25 @@ usermod -aG wheel %s 2>/dev/null || true
 # THE UNITS
 systemctl enable sshd
 systemctl enable qemu-guest-agent 2>/dev/null || true
+# = THE DISK IS FOR A MICROVM, AND THE PARTS NOBODY READS ARE MOST OF IT ============
+#
+# MEASURED: the LXC tree unpacks to 803 MiB and this build published 402 MiB, and an `arch-minimal`
+# guest has no use for most of that. `du` on the tree before this cleanup:
+#
+#     118M  usr/share/locale    translations for languages this guest will never display
+#      83M  usr/share/man       manual pages a machine nobody logs into will never page
+#      46M  usr/share/vim        vim's runtime, for an editor the image does not promise
+#      27M  usr/share/doc        documentation
+#      24M  var/cache/pacman/pkg the packages just installed, kept for a reinstall that will not happen
+#
+# THE GUEST IS AN APPLIANCE: it boots, it answers ssh, and its root filesystem is published. A 400 MiB
+# image is 400 MiB fetched on every leg that uses it, and none of the above changes a single thing the
+# guest does. `pacman -Scc` is pacman's own cache cleaner (all packages and the unused database).
+rm -rf /usr/share/locale/* /usr/share/man/* /usr/share/doc/* 2>/dev/null || true
+rm -rf /usr/share/vim/vim*/doc 2>/dev/null || true
+pacman -Scc --noconfirm >/dev/null 2>&1 || true
+rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/* 2>/dev/null || true
+rm -rf /var/log/* /tmp/* 2>/dev/null || true
 echo EASYVM-SEED-DONE > /dev/console
 """ % (pkg, USER, USER, USER, PASSWORD, PASSWORD, USER)
 
