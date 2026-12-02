@@ -166,6 +166,15 @@ j=0; while [ $j -lt 120 ]; do
     (ip -4 addr 2>/dev/null || ifconfig -a 2>/dev/null) | grep -q "inet 172.30." && break
     j=$((j+1)); sleep 1
 done
+if ! (ip -4 addr 2>/dev/null || ifconfig -a 2>/dev/null) | grep -q "inet 172.30."; then
+    # NO LEASE: dump the network state so the reason is visible, not guessed.
+    echo "--- easyvm: no lease, network diagnostic ---" > /dev/console
+    { ip link 2>&1 || ifconfig -a 2>&1; } > /dev/console
+    { systemctl status systemd-networkd --no-pager -l 2>&1 | tail -15; } > /dev/console
+    { networkctl status 2>&1 | tail -20; } > /dev/console
+    { ls -la /etc/systemd/network/ 2>&1; } > /dev/console
+    echo "--- end diagnostic ---" > /dev/console
+fi
 i=0
 while [ $i -lt 30 ]; do
     fetch
