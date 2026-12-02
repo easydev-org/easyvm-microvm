@@ -48,6 +48,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import seedboot
 from guestcfg import BRIDGE, USER
+from seedboot import BRIDGE_PORT
 
 from easyvm.asyncvm import AsyncEasyVM, budget
 
@@ -505,30 +506,76 @@ def _desktop_unit_name(desktop: str) -> str:
     return "session.service"
 
 
-async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathlib.Path) -> None:
-    """Build `desktop` on the published `arch-minimal` disk, driving the guest through QEMU's QGA.
+def _desktop_install_script(desktop: str, packages: list[str], session: dict[str, str]) -> str:
+    """A self-contained `desktop-install.sh` the guest fetches from the share and runs as root.
 
-    = WHY QGA, AND NOT OFFLINE IMAGE EDITS =============================================
-    #
-    # Editing the published ext4 offline (debugfs) proved unreliable: debugfs edits do not update the
-    # ext4 journal, so a `needs_recovery` boot replays it and RESURRECTS a file just deleted (the base
-    # marker), and `e2fsck -fy` does the same (MEASURED: runs 46901256116 and 46902635753). `arch-minimal`
-    # ALREADY ships and enables `qemu-guest-agent`, so the base disk is BOOTED and the desktop is
-    # installed by running commands THROUGH QGA - a virtio-serial channel that needs no network and no
-    # account. The image is never edited on the host; the guest's own `pacman` and `systemctl` do the work.
+    EVERYTHING IS IN THE SHARE: this script and `wall.png`, both served from
+    `http://172.30.0.1:8080/shared/`. The guest is BOOTED (the arch-minimal base disk) and QGA runs
+    ONE command - fetch this script and `sh` it. The script does the whole desktop layer:
+
+        download wall.png from the share          (the rainbow the X11 session paints with feh)
+        write the session files (heredocs)         (session.service, desktop.service, /opt/*.sh, configs)
+        add vmuser to tty                          (Xorg cannot switch VT without it)
+        pacman -S the desktop packages             the guest's own manager
+        systemctl enable each unit                 recreate the wants in the guest
+        sync; poweroff                             a clean disk to publish
+
+    WRITING THE FILES HERE, IN THE GUEST, IS WHY THIS EXISTS: injecting them from the host was fragile
+    (debugfs journal resurrection) and one base64 round-trip per file over QGA was a dozen calls. One
+    heredoc script in the share is one fetch and the guest's own shell writes them exactly.
     """
+    pkg = " ".join(packages)
+    units = sorted({rel.rsplit("/", 1)[-1] for rel in session
+                    if rel.startswith("/etc/systemd/system/") and rel.endswith(".service")
+                    and "/.wants/" not in rel})
+    enable = " ".join("systemctl enable %s 2>/dev/null || true;" % u for u in units)
+
+    # THE FILE-WRITING PART: for each staged file, a `mkdir -p` + a quoted heredoc. A quoted heredoc
+    # (`<<'EOF'`) writes the text verbatim - no variable expansion - so `$`, backticks and quotes in the
+    # unit files and session scripts survive exactly.
+    parts = ["#!/bin/sh", "set -eux",
+             "BASE=http://%s:%s/shared" % (BRIDGE, BRIDGE_PORT),
+             # 1. the wallpaper
+             'mkdir -p /opt',
+             '(command -v curl >/dev/null 2>&1 && curl -fsSL "$BASE/wall.png" -o /opt/wall.png) '
+             '|| (command -v wget >/dev/null 2>&1 && wget -q -O /opt/wall.png "$BASE/wall.png") || true',
+             # 2. the session files, verbatim
+             ]
+    for i, (rel, text) in enumerate(sorted(session.items())):
+        d = "/".join(rel.split("/")[:-1]) or "/"
+        mode = "755" if rel.endswith(".sh") else "644"
+        parts.append("mkdir -p '%s'" % d)
+        parts.append("cat > '%s' <<'EASYVM_EOF_%d'" % (rel, i))
+        parts.append(text.rstrip("\n"))
+        parts.append("EASYVM_EOF_%d" % i)
+        parts.append("chmod %s '%s'" % (mode, rel))
+    # 3. tty group, 4. packages, 5. enable, 6. flush + power off
+    parts += [
+        "groupadd -f tty; id -nG %s | grep -qw tty || usermod -aG tty %s" % (USER, USER),
+        "pacman -S --noconfirm --needed --disable-download-timeout %s" % pkg,
+        enable,
+        "sync",
+        "echo EASYVM-DESKTOP-DONE > /dev/console",
+        "(systemctl poweroff || shutdown -p now) >/dev/null 2>&1 &",
+        "exit 0",
+    ]
+    return "\n".join(parts) + "\n"
+
+
+async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathlib.Path) -> None:
+    """Build `desktop` on the published `arch-minimal` disk: put install.sh + wall.png in the SHARE,
+    boot the base disk, and run the one script over QGA. See `_desktop_install_script`."""
     from easyvm.oci import Registry
     import arch as _arch
 
     packages = list(_arch.DESKTOP_PACKAGES[desktop])
     if desktop in _arch.X11:
-        packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "mesa", "dbus",
+        packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "mesa", "dbus", "feh",
                      "xterm", "fastfetch", "ttf-dejavu", "ttf-liberation"]
     else:
         packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation"]
-    pkgs = " ".join(packages)
 
-    # 1. THE BASE DISK: pull `arch.raw.zst` and unpack it SPARSE to a 128 GiB arch.raw. NO edits.
+    # 1. THE BASE DISK: pull `arch.raw.zst` and unpack it SPARSE to the 128 GiB arch.raw. NO edits.
     raw = work / "arch.raw"
     packed_in = work / "arch-minimal.raw.zst"
     repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", os.environ.get("GITHUB_REPOSITORY", ""))
@@ -540,7 +587,18 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
         say("unpacking the base disk (zstd -d --sparse)")
         run(["zstd", "-d", "-q", "-f", "--sparse", str(packed_in), "-o", str(raw)], step="zstd -d")
 
-    # 2. BOOT the base disk.
+    # 2. THE SHARE: the desktop script + the wallpaper. `run`'s share is `<work>/shared`, served at
+    #    http://172.30.0.1:8080/shared/ by the daemon (HOME=/work).
+    session = _session_staging(desktop)
+    shared = work / "shared"
+    shared.mkdir(parents=True, exist_ok=True)
+    (shared / "desktop-install.sh").write_text(_desktop_install_script(desktop, packages, session))
+    (shared / "desktop-install.sh").chmod(0o755)
+    import base64 as _b64
+    (shared / "wall.png").write_bytes(_b64.b64decode(WALL_PNG_B64))
+    say("published desktop-install.sh (+wall.png) for %s to the share" % desktop)
+
+    # 3. BOOT the base disk and run the script over QGA.
     vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
                      work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
     async with budget(10 * 60, "boot the base disk") as step:
@@ -549,12 +607,7 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
                         overlay=False, timeout_sec=10 * 60)
         step.note("qemu answered")
 
-    # 3. WAIT FOR QGA BY USING IT. A state flag can be absent in the client's own version (the CI
-    # container is easyvm-client v0.0.5, whose AsyncEasyVM has no qga() and whose state may omit
-    # qga_ready), so the honest test is to SEND a command through the daemon's `qga` endpoint and read
-    # the answer. `_post` exists on every client version.
-    # THE DAEMON'S `qga` COMMAND TAKES A `text` VERB: `ping`, `info`, or `exec <shell line>` (the rest
-    # of the line is run as `sh -c`). MEASURED: `text:"true"` is refused with `does not know "true"`.
+    # QGA verb protocol: text is `ping` | `info` | `exec <shell line>` (rest run as `sh -c`).
     async def qga_ping() -> bool:
         doc = await vm._post({"command": "qga", "text": "ping", "timeout_sec": 20})
         return bool(doc.get("ok"))
@@ -570,76 +623,22 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
             try:
                 if await qga_ping():
                     break
-            except Exception as e:  # noqa: BLE001 - any refusal means "not yet"
+            except Exception as e:  # noqa: BLE001
                 step.note("qga not ready: %s" % e)
             await step.sleep(3)
     say("qemu-guest-agent is up")
 
-    async def run_in_guest(cmd: str, timeout: float = 120.0, step_name: str = "") -> str:
-        status, out = await qga_exec(cmd, timeout=timeout)
-        say("qga[%s] status=%d" % (step_name or cmd[:40], status))
-        return out
-
-    # 3a. the session files, written by the guest (no host-side image edit)
-    session = _session_staging(desktop)
-    for rel, text in session.items():
-        import base64
-        b64 = base64.b64encode(text.encode()).decode()
-        mkdir = "/".join(rel.split("/")[:-1]) or "/"
-        await run_in_guest("mkdir -p '%s' && echo %s | base64 -d > '%s' && chmod %s '%s'"
-                           % (mkdir, b64, rel, "755" if rel.endswith(".sh") else "644", rel),
-                           step_name="write %s" % rel)
-    # 3a-bis-0. THE RAINBOW WALLPAPER the X11 session paints with feh (see arch.py desktop.sh). It is
-    # injected even for a Wayland desktop: harmless, and one code path.
-    await run_in_guest("mkdir -p /opt && echo %s | base64 -d > /opt/wall.png" % WALL_PNG_B64,
-                       step_name="write /opt/wall.png")
-
-    # 3a-bis. PUT vmuser IN THE `tty` GROUP. MEASURED on run 46916336622, from the Xorg.0.log the
-    # build now dumps:
-    #
-    #     (WW) xf86OpenConsole: VT_ACTIVATE failed: Operation not permitted
-    #     (EE) Fatal server error: xf86OpenConsole: Switching VT failed
-    #
-    # Xorg runs as vmuser and cannot switch the virtual console without membership in `tty` (the group
-    # that owns /dev/tty*), so it aborted and i3 had no display. `arch.py` (the old chroot builder) did
-    # exactly this with `chroot groupadd -f tty; usermod -aG tty vmuser`, which STAGING could not run
-    # (the chroot fails on the Linux host for lack of /bin/sh in the staging tree) - so it is done HERE,
-    # in the guest, where usermod is the real one.
-    await run_in_guest("groupadd -f tty; id -nG %s | grep -qw tty || usermod -aG tty %s" % (USER, USER),
-                       step_name="add %s to tty" % USER)
-
-    # 3b. install the desktop packages with the guest's own pacman (a real machine).
-    async with budget(45 * 60, "install the desktop packages") as step:
-        out = await run_in_guest(
-            "pacman -S --noconfirm --needed --disable-download-timeout %s 2>&1" % pkgs,
-            timeout=int(45 * 60), step_name="pacman -S %s" % desktop)
-        say("pacman tail: %s" % out[-300:].replace("\n", " | "))
-
-    # 3c. ENABLE EVERY UNIT THE SESSION WROTE, not just the main one. MEASURED on run 46913849955: X
-    # started fine (Xorg.0.log shows modeset(0) initialized, DPMS enabled) and vmuser was logged in
-    # (`[vmuser@easyvm-arch ~]$`), but `ARCH-SESSION-STARTING: i3` never printed - because the X11
-    # session is TWO units (`session.service` runs Xorg, `desktop.service` runs i3 under it), and only
-    # the file for `desktop.service` was injected; its wants symlink was not, so i3 never started.
-    # `systemctl enable` recreates the wants from each unit's `[Install]`, so every unit the staging
-    # produced is enabled by name.
-    units = sorted({rel.rsplit("/", 1)[-1] for rel in session
-                    if rel.startswith("/etc/systemd/system/") and rel.endswith(".service")
-                    and "/.wants/" not in rel})
-    if units:
-        await run_in_guest(" ".join("systemctl enable %s 2>/dev/null || true;" % u for u in units)
-                           + " sync", timeout=120, step_name="enable " + " ".join(units))
-    # AND POWER OFF IN A SEPARATE, FIRE-AND-FORGET COMMAND. MEASURED: `poweroff` inside the same
-    # `exec` line tears the guest down before `guest-exec-status` answers, so the channel resets with
-    # `connection reset by peer` even though the install and enable SUCCEEDED (run 46906031543 - pacman
-    # exited 0, post-transaction hooks ran). So poweroff is launched detached from QGA's own lifecycle
-    # (`systemd-run` if present, else a backgrounded shutdown), and the reset it causes is EXPECTED.
-    try:
-        await vm._post({"command": "qga",
-                        "text": "exec (systemctl poweroff || shutdown -p now) >/dev/null 2>&1 & exit 0",
-                        "timeout_sec": 30})
-    except Exception:  # noqa: BLE001 - the guest is going down; the reset is the signal, not a failure
-        pass
-    # give the guest time to flush and actually power off before the daemon stops qemu
+    # 4. ONE COMMAND: fetch the script from the share and run it. It prints EASYVM-DESKTOP-DONE and
+    #    powers off; the QGA reset from the poweroff is expected, so a non-ok answer is tolerated.
+    url = "http://%s:%s/shared/desktop-install.sh" % (BRIDGE, BRIDGE_PORT)
+    async with budget(60 * 60, "install the desktop in the guest") as step:
+        cmd = ("(command -v curl >/dev/null 2>&1 && curl -fsSL %s -o /tmp/desktop-install.sh) "
+               "|| wget -q -O /tmp/desktop-install.sh %s; sh /tmp/desktop-install.sh" % (url, url))
+        try:
+            status, out = await qga_exec(cmd, timeout=3600)
+            say("desktop-install status=%d tail=%s" % (status, (out or "")[-300:].replace("\n", " | ")))
+        except Exception as e:  # noqa: BLE001 - the poweroff resets QGA; the guest is going down
+            say("desktop-install ended (expected if the guest powered off): %s" % e)
     import asyncio as _a
     await _a.sleep(10)
     try:
@@ -647,7 +646,7 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
     except Exception:  # noqa: BLE001
         pass
 
-    # 4. PUBLISH the sparse raw as a zstd stream (the transport sends apparent bytes).
+    # 5. PUBLISH the sparse raw as a zstd stream.
     allocated = raw.stat().st_blocks * 512 / 1048576
     say("compressing %s (%.0f MiB allocated of 128 GiB sparse) -> .zst, DESKTOP=%s"
         % (raw.name, allocated, desktop))
