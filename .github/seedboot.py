@@ -518,10 +518,34 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
     existing = tree / "etc/systemd/network/eth0.network"
     if existing.exists():
         _write(existing, net_body)
+
+    # = THE RESOLVER IS THE DAEMON, WHICH RUNS DNS ON THE BRIDGE ========================
+    #
+    # THE DAEMON SERVES DNS ON 172.30.0.1. So `/etc/resolv.conf` is a REAL FILE that names only that
+    # address - no 1.1.1.1 fallback that a guest with no route would fail to reach, no systemd stub.
+    #
+    # MEASURED on opensuse-minimal: even once the address was set, zypper answered
+    # `Couldn't resolve host cdn.opensuse.org` - because `systemd-resolved` had taken `/etc/resolv.conf`
+    # over as a symlink to `127.0.0.53` (an empty stub with no upstream). resolved MASKS the file it was
+    # asked to point at the daemon. So resolved is DISABLED here and the file is written literally.
+    resolv = tree / "etc/resolv.conf"
+    if resolv.is_symlink() or resolv.exists():
+        resolv.unlink()
+    resolv.write_text("nameserver %s\n" % BRIDGE)
+    # MASK systemd-resolved so nothing rewrites resolv.conf back to the 127.0.0.53 stub on boot.
+    for base in ("/usr/lib/systemd/system/", "/lib/systemd/system/"):
+        if (tree / base / "systemd-resolved.service").exists():
+            mask = tree / "etc/systemd/system/systemd-resolved.service"
+            if mask.exists() or mask.is_symlink():
+                mask.unlink()
+            mask.symlink_to("/dev/null")
+            break
+
     wants = tree / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     # networkd may live under /usr/lib or /lib depending on the distribution; enable it wherever it is.
-    for unit in ("systemd-networkd.service", "systemd-networkd.socket", "systemd-resolved.service"):
+    # systemd-resolved is deliberately NOT enabled - see above.
+    for unit in ("systemd-networkd.service", "systemd-networkd.socket"):
         for base in ("/usr/lib/systemd/system/", "/lib/systemd/system/"):
             if (tree / base / unit).exists():
                 link = wants / unit

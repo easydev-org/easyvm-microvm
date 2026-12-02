@@ -167,16 +167,13 @@ def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
                  % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), family=boot_family)
     say("boot hook written (family=%s)" % boot_family)
 
-    # = A RESOLVER IN THE TREE, BEFORE THE GUEST FETCHES ANYTHING =======================
+    # = THE RESOLVER IS THE DAEMON'S OWN DNS SERVER ====================================
     #
-    # The unpacked tree's `/etc/resolv.conf` is a symlink to a systemd stub that does not exist. The
-    # guest's oneshot needs to reach the BRIDGE by address (172.30.0.1), which needs no resolver - but
-    # the guest's own package manager then fetches from a mirror BY NAME, which does. So the resolver
-    # names the bridge first (the daemon's own forwarder) and a public resolver as fallback.
-    put(tree / "etc/resolv.conf", "nameserver %s\nnameserver 1.1.1.1\n" % BRIDGE)
-    if (tree / "etc/systemd").is_dir():
-        put(tree / "etc/systemd/resolved.conf.d/99-easyvm.conf",
-            "[Resolve]\nDNS=%s\nFallbackDNS=\n" % BRIDGE)
+    # THE DAEMON SERVES DNS ON 172.30.0.1, so `/etc/resolv.conf` names only it. A REAL FILE, not the
+    # tree's symlink to a systemd stub that does not exist in an unpacked root, and `ensure_network`
+    # has already masked systemd-resolved so nothing rewrites it to 127.0.0.53 on boot. This is the
+    # line that lets a guest's package manager resolve `cdn.opensuse.org` and every other mirror name.
+    put(tree / "etc/resolv.conf", "nameserver %s\n" % BRIDGE)
 
     # HOSTNAME
     put(tree / "etc/hostname", "easyvm-%s\n" % prefix)
