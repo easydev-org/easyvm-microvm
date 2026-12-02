@@ -88,7 +88,7 @@ jobs:
           {
             "name": "arch-deepin",
             "script": "prepare/arch-deepin/walkthrough.py",
-            "assets": {"arch-vmlinuz": "rootfs-arch-deepin-vmlinuz", "arch-initramfs": "rootfs-arch-deepin-initramfs", "arch.qcow2": "rootfs-arch-deepin-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.qcow2": "rootfs-arch-deepin-disk"},
             "pull": "",
             "out": "",
             "publish": "",

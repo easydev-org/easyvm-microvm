@@ -29,8 +29,7 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
-from busybox import get as get_busybox
-from guestcfg import build_resolver, configure_guest
+from guestcfg import build_resolver, configure_guest, fetch_tarball, lxc_rootfs_url
 
 # THE SESSION IN `DESKTOP` DECIDES THE CAPTURE PATH, WHICH IS TWO FAMILIES.
 #
@@ -76,35 +75,6 @@ DESKTOP_PACKAGES = {
 }
 
 
-# THE RELEASE IS PART OF THE URL, so it is named once.
-ARCH_BOOTSTRAP = ("https://geo.mirror.pkgbuild.com/iso/2026.11.01/"
-                  "archlinux-bootstrap-2026.11.01-x86_64.tar.zst")
-
-
-def _fetch_bootstrap(zst: pathlib.Path, tar: pathlib.Path) -> None:
-    """Fetch the Arch bootstrap tarball and turn its `.zst` into a plain `.tar`.
-
-    `unpack_image` runs `tar` and takes a `.tar`; the bootstrap is zstd-compressed. `zstd -dc` is the
-    tool, and it is checked for by name so a missing one says which package to install rather than
-    failing inside a pipe.
-    """
-    import shutil
-    import subprocess
-    import urllib.request
-
-    if not zst.exists():
-        log("fetch %s" % ARCH_BOOTSTRAP)
-        with urllib.request.urlopen(ARCH_BOOTSTRAP, timeout=600) as r, open(zst, "wb") as f:
-            shutil.copyfileobj(r, f, 1 << 20)
-    log("bootstrap: %d MiB" % (zst.stat().st_size >> 20))
-    if shutil.which("zstd") is None:
-        raise BuildError("bootstrap", "zstd is not installed; it is needed to read the Arch tarball")
-    with open(tar, "wb") as out:
-        r = subprocess.run(["zstd", "-dc", str(zst)], stdout=out, check=False)
-    if r.returncode != 0 or not tar.exists() or tar.stat().st_size == 0:
-        raise BuildError("bootstrap", "zstd could not decompress %s" % zst.name)
-
-
 def build(work: pathlib.Path, desktop: str) -> None:
     """The five steps, in order, each naming itself when it fails."""
     work = pathlib.Path(work)
@@ -115,31 +85,26 @@ def build(work: pathlib.Path, desktop: str) -> None:
 
     # --- 1. the root tree ---------------------------------------------------------------
     #
-    # = THE OFFICIAL BOOTSTRAP TARBALL, NOT A CONTAINER IMAGE ==========================
+    # = FROM images.linuxcontainers.org, LIKE EVERY OTHER ROW =========================
     #
-    # `archlinux:latest` WAS A DOCKER IMAGE. Arch publishes no cloud tarball, but it DOES publish
-    # `archlinux-bootstrap-<release>-x86_64.tar.zst` beside every ISO - the same minimal root
-    # filesystem the installer uses, with `pacman` in it and nothing else. MEASURED on 2026-12-01:
-    # the current release is 2026.11.01, the file is 86 MiB, and `chroot root.x86_64 /bin/sh` runs
-    # `pacman 7.1.0` in it.
+    # This was the distribution's own `archlinux-bootstrap-<release>-x86_64.tar.zst`. LXC publishes
+    # the same system as `rootfs.tar.xz`, and it is PLAINER: MEASURED 2026-12-02, the LXC tree is
+    # 46014 entries starting `./bin`, `./boot/`, `./etc/` - no `root.x86_64/` subdirectory to move
+    # out of, no `.zst` to decompress first, and a mirrorlist that is ALREADY A SERVER LINE
+    # (`Server = http://mirrors.kernel.org/archlinux/$repo/os/$arch`) instead of the installer's
+    # template of comments.
     #
-    # TWO DIFFERENCES FROM EVERY OTHER ROOTFS HERE, AND BOTH ARE HANDLED BELOW:
-    #   * it unpacks into a `root.x86_64/` SUBDIRECTORY, so the tree is that child;
-    #   * it is `.tar.zst`, which `unpack_image` cannot read (`tar` handles it, but the function takes
-    #     a `.tar`).
-    archive = work / "arch-bootstrap.tar"
+    # SO THREE PIECES OF THIS BUILDER GO AWAY: `_fetch_bootstrap`, the `root.x86_64/` rename, and the
+    # mirrorlist that had to be written because the bootstrap's was all comments. What is left is the
+    # same as every other distribution - fetch a tarball, unpack it.
+    url = lxc_rootfs_url("archlinux", "current")
+    archive = work / "arch-rootfs.tar.xz"
     if not archive.exists():
-        _fetch_bootstrap(work / "arch-bootstrap.tar.zst", archive)
-    unpack_image(archive, work / "bootstrap-out")
-    bootstrap_root = work / "bootstrap-out" / "root.x86_64"
-    if not bootstrap_root.is_dir():
-        raise BuildError("bootstrap", "no root.x86_64/ in the Arch bootstrap tarball")
-    # MOVED, NOT COPIED: the tree is 86 MiB and this is the only place it will be.
-    if root.exists():
-        import shutil as _shutil
-        _shutil.rmtree(root)
-    bootstrap_root.rename(root)
+        fetch_tarball(url, archive)
+    unpack_image(archive, root)
 
+    # THE MIRRORLIST IS STILL CHECKED AND REWRITTEN IF IT IS A TEMPLATE, because a future LXC build
+    # could ship the same all-comments file the vendor tarball did. This is cheap and names the case.
     # = THE BOOTSTRAP'S MIRRORLIST IS A FILE OF COMMENTS ==============================
     #
     # MEASURED on run 46679873120 (arch-minimal): after switching to the official bootstrap tarball,
@@ -225,12 +190,36 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # THE LINK IS REMOVED, not written through. `unlink` with `missing_ok` covers both a link that is
     # there and one that is not, and then a regular empty file takes its place.
     mtab.unlink(missing_ok=True)
-    mtab.write_text("")
+    # = A REAL LINE, NOT AN EMPTY FILE, BECAUSE `libmount` PARSES IT =================
+    #
+    # MEASURED on the LXC tree, 2026-12-02: with an EMPTY `/etc/mtab`, every `pacman -S` of a package
+    # that is not already current answered
+    #
+    #     error: could not determine filesystem mount points
+    #     error: failed to commit transaction (unexpected error)
+    #
+    # and installed nothing. pacman 7 links `libmount`, which reads the mount table to decide where a
+    # transaction may write; an empty file parses to "no filesystems" and the transaction is refused.
+    # MEASURED: adding the root line below made the same command install.
+    #
+    # THE LINE DESCRIBES THIS CHROOT, WHICH IS TRUE: one filesystem, `/`, read-write, no mount
+    # options. It is not a fiction to satisfy a parser - it is the answer `/proc/self/mounts` would
+    # give for a tree that has no mounts inside it.
+    mtab.write_text("/dev/vda / ext4 rw,relatime 0 0\n")
 
     build_resolver(root)
 
     # --- 2. the packages ----------------------------------------------------------------
-    packages = ["linux", "openssh", "e2fsprogs"] + DESKTOP_PACKAGES[desktop]
+    #
+    # NO `linux` AND NO `mkinitcpio`: the shared kernel is consumed, not installed. Removing them also
+    # removes a prompt the LXC tree used to raise - `linux` depends on a virtual `initramfs`
+    # capability, three packages provide it (`mkinitcpio`, `booster`, `dracut`), and pacman asked
+    # which one on a build with no stdin. MEASURED 2026-12-02, with the LXC tree:
+    #
+    #     :: There are 3 providers available for initramfs:
+    #     Enter a number (default=1):
+    #     ... Errors occurred, no packages were upgraded.
+    packages = ["openssh", "e2fsprogs"] + DESKTOP_PACKAGES[desktop]
     # = PACMAN'S SANDBOX USER DOES NOT EXIST IN A FRESH BOOTSTRAP ==================
     #
     # MEASURED on run 46681528210:
@@ -242,80 +231,53 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # INSTALL time by the installer, not present in the tarball), so inside this chroot it has no
     # account to switch to and every download fails. `--disable-sandbox` is pacman's own switch for
     # exactly this: build environments that run pacman as root with no such user.
+    # = THE LXC TREE SHIPS NO KEYRING, SO EVERY DOWNLOAD ANSWERS "keyring is not writable" ===
+    #
+    # MEASURED on the LXC tree, 2026-12-02: `pacman -S openssh` answered
+    #
+    #     downloading required keys...
+    #     error: keyring is not writable
+    #     error: required key missing from keyring
+    #
+    # `etc/pacman.d/gnupg/` DOES NOT EXIST in the LXC tree. The vendor bootstrap tarball carries a
+    # populated keyring; LXC's does not, because LXC builds its images with `pacman -r` against a
+    # keyring it owns and then discards it.
+    #
+    # SO IT IS INITIALISED HERE, exactly as the distribution's own install guide does it:
+    # `pacman-key --init` makes the local keyring, `--populate archlinux` fills it with the Arch
+    # master keys from `/usr/share/pacman/keyrings/` (which the tree DOES carry). MEASURED: after
+    # these two commands, `pacman -S` downloaded and installed.
+    #
+    # `/dev/null` MUST EXIST FIRST - `gpg` opens it to silence itself - and `device_nodes` above is
+    # what makes it. A build that skipped that step would fail here with an error naming neither.
+    if not (root / "etc/pacman.d/gnupg").exists():
+        chroot(root, ["pacman-key", "--init"], step="pacman-key init")
+        chroot(root, ["pacman-key", "--populate", "archlinux"], step="pacman-key populate")
+        log("pacman keyring initialised")
+
     chroot(root, ["pacman", "-Sy", "--noconfirm", "--quiet", "--disable-sandbox"],
            step="pacman sync")
     install = chroot(root, ["pacman", "-S", "--noconfirm", "--quiet", "--disable-sandbox"]
                      + packages,
                      step="pacman install", capture=True)
 
-    # THE TEST IS "DID THE KERNEL ARRIVE", NOT "DID PACMAN EXIT ZERO".
+    # = NO KERNEL IS INSTALLED, AND THAT IS THE POINT ==================================
     #
-    # MEASURED, and it cost six builds: `systemd-tmpfiles` needs /proc and the journal catalog hook
-    # wants a file this image does not ship, so pacman prints `error: command failed to execute
-    # correctly` twice and STILL INSTALLS EVERYTHING. An exit-code check refused six good builds in a
-    # row - the opposite of the bug it was written to catch, which was a download failure that left
-    # no kernel at all.
-    kernels = sorted((root / "usr/lib/modules").glob("*/vmlinuz"))
-    if not kernels:
-        log("pacman output:\n%s" % (install.stdout or install.stderr or "")[-3000:])
-        raise BuildError("pacman install", "no vmlinuz under usr/lib/modules - a download failure")
-    kver = kernels[0].parent.name
-    log("kernel %s, %d package(s)" % (kver, len(packages)))
-
-    # `depmod` RUNS HERE BECAUSE THE PACKAGE'S OWN HOOK DOES NOT.
+    # EVERY OTHER DISTRIBUTION IN THIS REPOSITORY CONSUMES THE ONE SHARED KERNEL. `microvm-bzImage` is
+    # built once by `.github/kernel.py` (Linux 7.3.7, Firecracker's microvm config, `=m: 0`) and
+    # pulled by every Linux distribution; a distribution's job here is a ROOT FILESYSTEM.
     #
-    # `modprobe virtio-gpu` is how the guest gets /dev/dri/card0, and modprobe reads `modules.dep` -
-    # generated by a pacman hook that fails in a chroot. MEASURED: without this every one of the
-    # twenty-five desktops booted a BLACK FRAME, and all of them measured 0.7231 - qemu's empty
-    # framebuffer to four decimal places - while the workflow called it a success because the walk
-    # had FINISHED.
-    chroot(root, ["/sbin/depmod", kver], step="depmod")
-    modules_dep = root / "usr/lib/modules" / kver / "modules.dep"
-    if not modules_dep.exists():
-        modules_dep = root / "lib/modules" / kver / "modules.dep"
-    if "virtio-gpu" not in modules_dep.read_text(errors="replace"):
-        raise BuildError("depmod", "modules.dep has no virtio-gpu; the GPU could never load")
-
-    # --- 3. the initramfs ---------------------------------------------------------------
+    # arch was the last holdout: it installed `linux` and `mkinitcpio`, ran `depmod`, hand-built an
+    # initramfs with `.github/make-initramfs.py`, and shipped `arch-vmlinuz` + `arch-initramfs` beside
+    # the disk. That is a SECOND kernel in an image where every other row has one shared, and it
+    # brought three tools and two known-fragile steps (a `mkinitcpio` provider prompt, and an
+    # initramfs builder) to do what the shared kernel does by having virtio built in.
     #
-    # = THREE TOOLS WERE TRIED HERE AND ONLY THE THIRD CAN WORK IN A CONTAINER =========
-    #
-    # 1  `/sbin/mkinitfs -o ... -F ext4` (what this builder shipped): ALPINE'S TOOL. MEASURED on run
-    #    46668770498, `mkinitfs: exit 127  No such file or directory` - and the history for both
-    #    arch-minimal and arch-gnome is 2 failures and nothing else, so this line had never passed.
-    #
-    # 2  `mkinitcpio -P` (arch's own): MEASURED on run 46669546049,
-    #
-    #        ==> ERROR: /proc must be mounted!
-    #
-    #    - and this container CANNOT mount /proc (no CAP_SYS_ADMIN). `make-initramfs.py`'s own
-    #    docstring says the same thing about dracut and mkinitcpio: "refuses outright with ERROR:
-    #    /proc must be mounted".
-    #
-    # 3  `.github/make-initramfs.py`: THE ONE WRITTEN FOR THIS. It builds a cpio from the modules on
-    #    disk with a static busybox, so it needs no /proc, no /dev/fd and no mount at all. It is what
-    #    fedora and leap already use.
-    #
-    # THE MODULES ARE NAMED EXPLICITLY, which is the whole reason a hand-built initramfs is correct
-    # here: a microvm's root device does not exist until `virtio_blk` claims it, and `virtio_gpu` is
-    # what makes a desktop microvm's console anything but black.
-    initramfs = work / "initramfs.img"
-    # THE STATIC BUSYBOX AN INITRAMFS NEEDS, from this package first and the vendor last. See
-    # `.github/busybox.py`: it is published because busybox.net answered two jobs with a failure in
-    # one day, and it is verified either way.
-    busybox = get_busybox(work / "busybox",
-                          repository=os.environ.get("EASYVM_PACKAGE", "easydev-org/easyvm-microvm"),
-                          token=os.environ.get("GITHUB_TOKEN", ""))
-    run([sys.executable, str(work / ".github/make-initramfs.py"),
-         "--busybox", str(busybox),
-         "--kver", kver,
-         "--modules-dir", str(root / "usr/lib/modules" / kver),
-         "--out", str(initramfs), "--root", "/dev/vda", "--fstype", "ext4",
-         "--module", "virtio_pci", "--module", "virtio_blk", "--module", "virtio_net",
-         "--module", "ext4", "--module", "virtio_gpu"],
-        step="make-initramfs")
-    if not initramfs.exists() or initramfs.stat().st_size == 0:
-        raise BuildError("make-initramfs", "no initramfs was written")
+    # THE DESKTOP SESSIONS DO NOT NEED IT EITHER: `kernel.py` sets `CONFIG_DRM=y`,
+    # `CONFIG_DRM_VIRTIO_GPU=y` and `CONFIG_FRAMEBUFFER_CONSOLE=y`, so the GPU is IN the shared image -
+    # which is stronger than a module that has to be loaded, and is why the black-frame failure this
+    # file used to guard against cannot happen here.
+    log("%d package(s), no kernel (the shared microvm-bzImage is used)" % len(packages))
 
     # = 3b. THE GUEST ITSELF: accounts, sshd, autologin, the screen, locale, UTC, DNS, qga ==
     #
@@ -343,10 +305,13 @@ def build(work: pathlib.Path, desktop: str) -> None:
     to_qcow2(raw, work / "arch.qcow2")
     raw.unlink(missing_ok=True)
 
-    # --- 5. the three files the boot step names -----------------------------------------
-    (work / "arch-vmlinuz").write_bytes(kernels[0].read_bytes())
-    (work / "arch-initramfs").write_bytes(initramfs.read_bytes())
-    need_files(work, ["arch-vmlinuz", "arch-initramfs", "arch.qcow2"])
+    # --- 5. the ONE file this build makes -----------------------------------------------
+    #
+    # THE KERNEL IS CONSUMED, NOT PRODUCED. `arch-vmlinuz` and `arch-initramfs` were this build's own
+    # and are gone with the `linux` package: `SHARED_KERNEL["arch"]` in `.github/make-artifacts.py`
+    # puts `microvm-bzImage` in the workflow's `assets` and the walkthrough's `NEEDS`, the same way
+    # every other Linux distribution gets it.
+    need_files(work, ["arch.qcow2"])
 
 
 if __name__ == "__main__":
@@ -358,4 +323,4 @@ if __name__ == "__main__":
     except BuildError as e:
         print("::error::%s" % e, file=sys.stderr)
         sys.exit(1)
-    log("done: arch-vmlinuz, arch-initramfs, arch.qcow2 (DESKTOP=%s)" % session)
+    log("done: arch.qcow2 (DESKTOP=%s)" % session)

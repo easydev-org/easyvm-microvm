@@ -62,14 +62,13 @@ SHARED_KERNEL = {
     # walkthrough's `NEEDS` - the two places a CONSUMER is described - and never in `MINIMAL_FILES`,
     # which is what a build PRODUCES.
     "alpine": "microvm-bzImage",
+    "arch": "microvm-bzImage",
     "debian": "microvm-bzImage",
     "fedora": "microvm-bzImage",
     "opensuse": "microvm-bzImage",
     "ubuntu": "microvm-bzImage",
     "void": "microvm-bzImage",
     "void-musl": "microvm-bzImage",
-    # arch ships its OWN kernel (`.github/arch.py` installs `linux` and builds an initramfs) because
-    # its kernel has modules; it consumes nothing shared.
     # FreeBSD boots its own kernel, built from FreeBSD's `QEMUMICROVM` config by
     # `.github/freebsd-kernel.py` - a Linux bzImage cannot boot a FreeBSD userland.
     "freebsd": "freebsd-kern.bin",
@@ -106,7 +105,7 @@ MINIMAL_FILES = {
     "void-musl": ["void-musl.qcow2"],
     # arch still ships its own kernel: `.github/arch.py` installs `linux` and builds an initramfs
     # because arch's kernel has modules. It is the one row left that is not `pkgdistro.py`.
-    "arch": ["arch-vmlinuz", "arch-initramfs", "arch.qcow2"],
+    "arch": ["arch.qcow2"],
     "netbsd": ["netbsd-MICROVM", "netbsd.qcow2"],
 }
 

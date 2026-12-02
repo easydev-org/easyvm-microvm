@@ -88,7 +88,7 @@ jobs:
           {
             "name": "arch-qtile",
             "script": "prepare/arch-qtile/walkthrough.py",
-            "assets": {"arch-vmlinuz": "rootfs-arch-qtile-vmlinuz", "arch-initramfs": "rootfs-arch-qtile-initramfs", "arch.qcow2": "rootfs-arch-qtile-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.qcow2": "rootfs-arch-qtile-disk"},
             "pull": "",
             "out": "",
             "publish": "",

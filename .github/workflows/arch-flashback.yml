@@ -88,7 +88,7 @@ jobs:
           {
             "name": "arch-flashback",
             "script": "prepare/arch-flashback/walkthrough.py",
-            "assets": {"arch-vmlinuz": "rootfs-arch-flashback-vmlinuz", "arch-initramfs": "rootfs-arch-flashback-initramfs", "arch.qcow2": "rootfs-arch-flashback-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.qcow2": "rootfs-arch-flashback-disk"},
             "pull": "",
             "out": "",
             "publish": "",

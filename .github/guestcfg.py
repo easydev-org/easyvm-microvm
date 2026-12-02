@@ -447,7 +447,12 @@ def _guest_agent(root: pathlib.Path, family: str) -> None:
             _chroot(root, ["apk", "add", "--no-cache", "qemu-guest-agent"],
                     step="apk add qemu-guest-agent")
         elif family in ("arch",):
-            _chroot(root, ["pacman", "-S", "--noconfirm", "--needed", "qemu-guest-agent"],
+            # `--disable-sandbox` FOR THE SAME REASON `arch.py` USES IT: pacman 7 drops privileges to
+            # an `alpm` user that a chroot has no account for, so every download fails with
+            # "switching to sandbox user 'alpm' failed". MEASURED on the arch build: without this the
+            # guest agent was the one package that did not install.
+            _chroot(root, ["pacman", "-S", "--noconfirm", "--needed", "--disable-sandbox",
+                           "qemu-guest-agent"],
                     step="pacman qemu-guest-agent")
         else:
             pm = "apt-get" if family in ("debian",) else ("dnf" if family == "fedora" else "zypper")

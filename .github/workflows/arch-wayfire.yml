@@ -88,7 +88,7 @@ jobs:
           {
             "name": "arch-wayfire",
             "script": "prepare/arch-wayfire/walkthrough.py",
-            "assets": {"arch-vmlinuz": "rootfs-arch-wayfire-vmlinuz", "arch-initramfs": "rootfs-arch-wayfire-initramfs", "arch.qcow2": "rootfs-arch-wayfire-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.qcow2": "rootfs-arch-wayfire-disk"},
             "pull": "",
             "out": "",
             "publish": "",

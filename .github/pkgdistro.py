@@ -50,23 +50,10 @@ DISTRIBUTIONS = {
         #     /sbin/apk install: exit 5: required by: world[openssh]
         #
         # because a container image's apk database is not the set a fresh rootfs has.
+        # 3.24 IS THE NEWEST STABLE. 3.25 exists as a directory but its only minirootfs is
+        # `3.25.0_rc1`, a release candidate - and an rc's package set changes before the release, so a
+        # green run today would prove nothing about next week's bytes.
         "lxc": {"distro": "alpine", "release": "3.24"},
-        "image": None,
-        # = 3.24.4 IS THE NEWEST STABLE, AND 3.25 IS NOT OUT YET ======================
-        #
-        # MEASURED on 2026-12-01: `dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/` EXISTS -
-        # so a version check that only asked for the directory would have said "3.25 is there" - but
-        # its only minirootfs is `3.25.0_rc1`, a release candidate. The newest RELEASED minirootfs is
-        # 3.24.4.
-        #
-        # A RELEASE CANDIDATE IS THE WRONG INPUT FOR A LEG THAT MUST PASS THREE TIMES: an rc's
-        # package set changes before the release, so a green run today proves nothing about the
-        # bytes next week. The version is pinned to the exact file for the same reason.
-        #
-        # WHEN 3.25 SHIPS, this line is the only change - and `alpine-release` in the built guest is
-        # what a run reports, so the bump is visible in the log rather than assumed.
-        "minirootfs": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/"
-                      "alpine-minirootfs-3.24.4-x86_64.tar.gz",
         "prefix": "alpine",
         # = NO `linux-virt`, AND NO INITRAMFS, BECAUSE THE KERNEL IS OURS =================
         #

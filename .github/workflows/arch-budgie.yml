@@ -88,7 +88,7 @@ jobs:
           {
             "name": "arch-budgie",
             "script": "prepare/arch-budgie/walkthrough.py",
-            "assets": {"arch-vmlinuz": "rootfs-arch-budgie-vmlinuz", "arch-initramfs": "rootfs-arch-budgie-initramfs", "arch.qcow2": "rootfs-arch-budgie-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.qcow2": "rootfs-arch-budgie-disk"},
             "pull": "",
             "out": "",
             "publish": "",

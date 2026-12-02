@@ -88,7 +88,7 @@ jobs:
           {
             "name": "arch-mangowm",
             "script": "prepare/arch-mangowm/walkthrough.py",
-            "assets": {"arch-vmlinuz": "rootfs-arch-mangowm-vmlinuz", "arch-initramfs": "rootfs-arch-mangowm-initramfs", "arch.qcow2": "rootfs-arch-mangowm-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.qcow2": "rootfs-arch-mangowm-disk"},
             "pull": "",
             "out": "",
             "publish": "",

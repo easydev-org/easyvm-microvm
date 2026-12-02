@@ -19,9 +19,7 @@
 
 = THE TAGS ============================================================================
 
-arch-vmlinuz                       rootfs-arch-cinnamon-wayland-vmlinuz
-    arch-initramfs                     rootfs-arch-cinnamon-wayland-initramfs
-    arch.qcow2                         rootfs-arch-cinnamon-wayland-disk
+arch.qcow2                         rootfs-arch-cinnamon-wayland-disk
 
     ONE TAG PER FILE. They are independent downloads - the disk is the big one - and a re-push of an
     unchanged kernel transfers nothing because the registry already has that digest.
@@ -39,7 +37,7 @@ from easyvm.assets import push_many
 from easyvm.oci import Registry
 
 # THE FILES THIS ARTIFACT PRODUCES, and the tag each one publishes to.
-OUTPUTS = [('rootfs-arch-cinnamon-wayland-vmlinuz', 'arch-vmlinuz'), ('rootfs-arch-cinnamon-wayland-initramfs', 'arch-initramfs'), ('rootfs-arch-cinnamon-wayland-disk', 'arch.qcow2')]
+OUTPUTS = [('rootfs-arch-cinnamon-wayland-disk', 'arch.qcow2')]
 
 BUILD_SCRIPT = '.github/arch.py'
 # THE VARIABLE THE SCRIPT READS FOR ITS VARIANT, and the value: `DESKTOP=gnome`, `DESKTOP=1`, or

@@ -88,7 +88,7 @@ jobs:
           {
             "name": "arch-lxqt-wayland",
             "script": "prepare/arch-lxqt-wayland/walkthrough.py",
-            "assets": {"arch-vmlinuz": "rootfs-arch-lxqt-wayland-vmlinuz", "arch-initramfs": "rootfs-arch-lxqt-wayland-initramfs", "arch.qcow2": "rootfs-arch-lxqt-wayland-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.qcow2": "rootfs-arch-lxqt-wayland-disk"},
             "pull": "",
             "out": "",
             "publish": "",

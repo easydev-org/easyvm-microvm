@@ -88,7 +88,7 @@ jobs:
           {
             "name": "arch-minimal",
             "script": "prepare/arch-minimal/walkthrough.py",
-            "assets": {"arch-vmlinuz": "rootfs-arch-minimal-vmlinuz", "arch-initramfs": "rootfs-arch-minimal-initramfs", "arch.qcow2": "rootfs-arch-minimal-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.qcow2": "rootfs-arch-minimal-disk"},
             "pull": "",
             "out": "",
             "publish": "",

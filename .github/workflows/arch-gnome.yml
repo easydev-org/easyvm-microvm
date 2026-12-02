@@ -88,7 +88,7 @@ jobs:
           {
             "name": "arch-gnome",
             "script": "prepare/arch-gnome/walkthrough.py",
-            "assets": {"arch-vmlinuz": "rootfs-arch-gnome-vmlinuz", "arch-initramfs": "rootfs-arch-gnome-initramfs", "arch.qcow2": "rootfs-arch-gnome-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.qcow2": "rootfs-arch-gnome-disk"},
             "pull": "",
             "out": "",
             "publish": "",
