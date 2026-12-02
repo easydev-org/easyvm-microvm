@@ -653,6 +653,31 @@ def _autologin_and_screensaver(root: pathlib.Path, family: str, session: str) ->
            "[Desktop Entry]\nType=Application\nName=easyvm: keep the screen on\n"
            'Exec=sh -c "xset s off; xset -dpms; xset s noblank"\n'
            "X-GNOME-Autostart-enabled=true\nNoDisplay=true\n")
+    # = THE DESKTOP WALKS WAIT FOR `vmuser` ON THE CONSOLE ==========================
+    #
+    # MEASURED on CI run 46814278060 (the first arch-i3 leg with a working kernel and a working
+    # beacon): the guest reached
+    #
+    #     Arch Linux 7.3.7 (ttyS0)
+    #
+    #     easyvm-arch-i3 login:
+    #
+    # and SAT THERE. `serial-getty@ttyS0.service` was running `agetty`, which waits for a typed
+    # username - so the `('vmuser', 180)` wait could never pass, and no desktop session ever started.
+    #
+    # THE WAIT IS FOR AN AUTOLOGIN THAT WAS NEVER CONFIGURED. `_autologin_and_screensaver` writes
+    # GDM's, SDDM's and lightdm's autologin files, but a session with NO DISPLAY MANAGER (i3, sway,
+    # hyprland, labwc, wayfire, qtile...) is started by shell/profile, and the TTY it starts on needs
+    # `agetty --autologin`. That is this override.
+    #
+    # IT IS FOR THE SERIAL CONSOLE ONLY, because that is the console these microvms have: `-serial`
+    # is ttyS0, and `console=ttyS0` makes systemd create `serial-getty@ttyS0.service`.
+    if session and session != "0":
+        _write(root, "etc/systemd/system/serial-getty@ttyS0.service.d/50-easyvm-autologin.conf",
+               "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin %s --keep-baud 115200,57600,38400,9600 %%I $TERM\n"
+               % USER)
+        log("  serial-getty@ttyS0 autologin as %s" % USER)
+
     # = THE BEACON THE WALKTHROUGH WAITS FOR, WHICH NOTHING USED TO WRITE ==============
     #
     # MEASURED on 2026-12-02: every `arch-<session>-microvm/steps/desktop.py` waits for a line

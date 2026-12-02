@@ -107,7 +107,7 @@ def _bare_to_abs(name: str, daemon_work: str) -> str:
 def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
     """The argv with the files it names made absolute for the DAEMON.
 
-    THE WALK NAMES FILES WITHOUT A DIRECTORY - `file=arch.qcow2`, and `arch-vmlinuz` as the value
+    THE WALK NAMES FILES WITHOUT A DIRECTORY - `file=arch.qcow2`, and `microvm-bzImage` as the value
     after `-kernel` - because qemu ran in the work directory. `launch` takes a verbatim argv and
     resolves nothing, so every path in it is joined to the daemon's own work path here, and the
     client's `remote_path` translation then leaves them alone (they are already `/work`).

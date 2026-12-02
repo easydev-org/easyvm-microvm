@@ -29,7 +29,7 @@ import sys
 from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
-from guestcfg import build_resolver, configure_guest, fetch_tarball, lxc_rootfs_url
+from guestcfg import USER, build_resolver, configure_guest, fetch_tarball, lxc_rootfs_url
 
 # THE SESSION IN `DESKTOP` DECIDES THE CAPTURE PATH, WHICH IS TWO FAMILIES.
 #
@@ -73,6 +73,135 @@ DESKTOP_PACKAGES = {
     "mangowm": ["mangowm"],
     "phosh": ["phosh"],
 }
+
+
+# = THE SESSION COMMAND, PER DESKTOP, AND WHY IT IS A UNIT AND NOT A PROMPT ====
+#
+# A desktop with a DISPLAY MANAGER (GNOME's GDM, Plasma's SDDM, lightdm) starts its session
+# itself, and `_autologin_and_screensaver` in `guestcfg` writes the autologin file for those.
+# THE OTHERS HAVE NO MANAGER AT ALL: sway, i3, hyprland, labwc, wayfire, qtile, mangowm and
+# every wlroots compositor are started by a shell, and a microvm has nobody to type into a
+# `login:` prompt.
+#
+# SO EACH IS A SYSTEMD UNIT that runs `session.sh` as vmuser on a VT. That is not a preference -
+# it is what the properties below are for, each measured by the shell builder this replaced
+# (`.github/arch-rootfs.sh`, deleted in 2eb0863):
+#
+#   User= / PAMName=login    a plain `User=` unit has NO logind session, and cinnamon-wayland
+#                            answered "Could not get session id for session" then respawned
+#                            forever until PAMName=login made pam_systemd register one.
+#   TTYPath=/dev/tty1        muffin calls logind's ActivateSession and logind refuses a session
+#                            with no TTY (`loginctl` showed TTY= empty); with a VT it is a local
+#                            VT switch rather than an interactive authorisation.
+#   ExecStartPre mknod       the image's /dev is static and systemd mounts a tmpfs over it, so
+#                            /dev/tty1 is NOT there until something makes it.
+SESSION_COMMANDS = {
+    # SWAY IS THE FIRST ONE BUILT, AND THE SIMPLEST: pure Wayland, wlroots, no session manager,
+    # no dbus requirement. Its config draws a BAR WITH A FIXED STRING, which is the assertion
+    # the walk makes - a compositor with no backend still reaches a login prompt, so a check for
+    # "login" alone would pass on a machine that never drew.
+    "sway": "exec sway --config /etc/sway/config",
+}
+
+SWAY_CONFIG = """# THE BAR IS THE ASSERTION. A compositor that cannot create a backend still reaches a login
+# prompt, so a walkthrough that only checks "login" would pass on a machine that never drew.
+# swaybar draws text this file controls, and that text can only appear if sway started, found
+# an output and rendered.
+output * bg #3366cc solid_color
+bar {
+    position top
+    height 40
+    status_command while true; do echo "ARCH SWAY MICROVM"; sleep 5; done
+    colors {
+        background #223344
+        statusline #ffffff
+    }
+}
+"""
+
+
+def _session_service(root: pathlib.Path, desktop: str) -> None:
+    """Write `session.service` + `/opt/session.sh` for a desktop with no display manager.
+
+    THE MARKER IS THE POINT. `session.sh` prints `ARCH-SESSION-STARTING: <desktop>` to stdout -
+    which the unit sends to `journal+console`, so it lands on ttyS0 and in `console.log` - and THE
+    WALKTHROUGH WAITS FOR EXACTLY THAT LINE. MEASURED in the shell builder's own history: a walk
+    that waited for the compositor's own name timed out even though the compositor was running,
+    because compositors write to the journal and the GPU and never to the serial port.
+    """
+    if desktop not in SESSION_COMMANDS:
+        # GNOME and the display-manager sessions are configured by `guestcfg`'s autologin files and
+        # are not built yet; returning here keeps `arch.py` correct for them by omission rather than
+        # writing a unit that would start a second session beside the manager's.
+        log("  session: %s starts from its display manager (or is not implemented yet)" % desktop)
+        return
+
+    systemd = root / "etc/systemd/system"
+    systemd.mkdir(parents=True, exist_ok=True)
+
+    # THE DEVICE AND THE RUNTIME DIR ARE WAITED FOR, NOT ASSUMED, and both waits are in the script
+    # because the timing differs per machine. See `arch-rootfs.sh` for the two measurements.
+    (root / "opt").mkdir(parents=True, exist_ok=True)
+    session = root / "opt/session.sh"
+    session.write_text(
+        "#!/bin/sh\n"
+        "# Written by arch.py. The marker below is what the walkthrough waits for.\n"
+        "i=0\n"
+        "while [ $i -lt 100 ]; do [ -e /dev/dri/card0 ] && break; i=$((i+1)); sleep 0.1; done\n"
+        "if [ ! -e /dev/dri/card0 ]; then echo 'session: /dev/dri/card0 never appeared' >&2; fi\n"
+        # logind owns /run/user/<uid>; creating it as root makes every child refuse it.
+        "i=0\n"
+        "while [ $i -lt 300 ] && [ ! -d /run/user/$(id -u) ]; do i=$((i+1)); sleep 0.1; done\n"
+        "export XDG_RUNTIME_DIR=/run/user/$(id -u)\n"
+        "export LIBSEAT_BACKEND=noop\n"
+        "export LIBGL_ALWAYS_SOFTWARE=1\n"
+        "export XDG_SESSION_TYPE=wayland\n"
+        "export XDG_CURRENT_DESKTOP=%s\n" % desktop +
+        # wlroots over the virtio-gpu DRM node, with the CPU rasteriser: there is no EGL on
+        # hardware here, so pixman is the renderer that works.
+        "export WLR_BACKENDS=drm\n"
+        "export WLR_RENDERER=pixman\n"
+        "export WLR_LIBINPUT_NO_DEVICES=1\n"
+        "export WLR_XWAYLAND=\n"
+        "unset DISPLAY\n"
+        "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop +
+        "%s\n" % SESSION_COMMANDS[desktop]
+    )
+    session.chmod(0o755)
+
+    if desktop == "sway":
+        cfg = root / "etc/sway"
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / "config").write_text(SWAY_CONFIG)
+
+    (systemd / "session.service").write_text(
+        "[Unit]\n"
+        "Description=easyvm desktop session\n"
+        "After=systemd-user-sessions.service\n\n"
+        "[Service]\n"
+        "User=%s\n"
+        "Environment=HOME=/home/%s\n"
+        "PAMName=login\n"
+        "TTYPath=/dev/tty1\n"
+        "TTYReset=no\n"
+        "TTYVHangup=no\n"
+        "ExecStartPre=/bin/sh -c 'mkdir -p /dev; [ -e /dev/tty1 ] || mknod /dev/tty1 c 4 1; "
+        "chmod 620 /dev/tty1; chown root:tty /dev/tty1 2>/dev/null || true'\n"
+        "ExecStart=/opt/session.sh\n"
+        "Restart=always\n"
+        "RestartSec=3\n"
+        "StandardOutput=journal+console\n"
+        "StandardError=journal+console\n\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n" % (USER, USER)
+    )
+    wants = systemd / "multi-user.target.wants"
+    wants.mkdir(parents=True, exist_ok=True)
+    link = wants / "session.service"
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to("/etc/systemd/system/session.service")
+    log("  session.service: %s via /opt/session.sh" % desktop)
 
 
 def build(work: pathlib.Path, desktop: str) -> None:
@@ -298,6 +427,10 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # organisation's contract asks for. A CONSOLE GUEST HAS SESSION "0", so it is not `easyvm-arch-0`.
     distro = "arch" if desktop == "0" else "arch-" + desktop
     configure_guest(root, family="arch", distro=distro, session=desktop)
+
+    # THE DESKTOP ITSELF, FOR THE SESSIONS THAT HAVE NO DISPLAY MANAGER.
+    if desktop != "0":
+        _session_service(root, desktop)
 
     # --- 4. the disk --------------------------------------------------------------------
     raw = work / "rootfs.raw"
