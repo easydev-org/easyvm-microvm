@@ -370,16 +370,16 @@ StandardError=journal+console
 WantedBy=multi-user.target
 """
     _debugfs_write(image, "/etc/systemd/system/easyvm-desktop.service", unit.encode(), 0o644)
-    # enable it by writing the wants symlink with `ln`
-    import tempfile
-    script = ("mkdir /etc/systemd/system/multi-user.target.wants\n"
-              "rm /etc/systemd/system/multi-user.target.wants/easyvm-desktop.service\n"
-              "ln /etc/systemd/system/easyvm-desktop.service "
-              "/etc/systemd/system/multi-user.target.wants/easyvm-desktop.service\n")
-    r = subprocess.run(["debugfs", "-w", "-f", "-", str(image)],
-                       input=script, capture_output=True, text=True)
-    if r.returncode != 0:
-        raise SystemExit("debugfs enable failed: %s" % (r.stderr or r.stdout)[-300:])
+    # = ENABLE BY A REAL FILE IN .wants, BECAUSE `debugfs symlink` IS BROKEN HERE ==========
+    #
+    # MEASURED: `debugfs symlink <target> <link>` silently creates nothing in debugfs 1.47.2 (the wants
+    # dir stays empty), and `debugfs ln` makes a HARD link the unit loader does not follow - either way
+    # the unit never loaded (run 46899540242: no ExecStartPre echo). systemd, scanning
+    # `multi-user.target.wants/`, adds whatever name it finds there to the target's Wants and then loads
+    # `easyvm-desktop.service` from the unit search path. So the unit is also WRITTEN (as a regular
+    # file) under the wants dir: the Wants entry exists, and the real unit is in /etc/systemd/system.
+    _debugfs_write(image, "/etc/systemd/system/multi-user.target.wants/easyvm-desktop.service",
+                   unit.encode(), 0o644)
 
 
 async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathlib.Path) -> None:
