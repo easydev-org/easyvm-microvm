@@ -414,7 +414,11 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "          python3 -m pip install --quiet \"git+https://github.com/easydev-org/easyvm-client.git@main\"\n"
             "          export GITHUB_TOKEN=\"${{ github.token }}\"\n"
             "          PYTHONUNBUFFERED=1 python3 .github/freebsd-toolchain.py --work \"$EASYVM_WORK\" --pull\n"
-            "          mf=$(ls \"$EASYVM_WORK\"/freebsd-obj/**/legacy/bin/makefs 2>/dev/null | head -1)\n"
+            # FIND, NOT `ls **`: bash `**` is `globstar`, OFF by default in `sh`/`bash -c`, so the
+            # `ls .../**/legacy/bin/makefs` check matched nothing and failed EVERY BSD build with
+            # "the toolchain has no bootstrap makefs" (MEASURED, runs 46908405107 and 46908420516) even
+            # though the artifact is verified to contain it.
+            "          mf=$(find \"$EASYVM_WORK/freebsd-obj\" -path '*/legacy/bin/makefs' -type f 2>/dev/null | head -1)\n"
             "          [ -x \"$mf\" ] || { echo 'the toolchain has no bootstrap makefs'; exit 1; }\n"
             "          echo \"bootstrap makefs: $mf\"\n"
         )
