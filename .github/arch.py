@@ -153,9 +153,26 @@ XDG_NAME = {
 #     wayfire  [autostart] in ~/.config/wayfire.ini  (NOT /etc/xdg - measured: it does not read it)
 #     hyprland exec-once in its config file
 #     others   no hook; the session command starts the compositor and a client is launched beside it
+# = THE CLIENT IS A TERMINAL RUNNING `fastfetch`, ON BOTH PROTOCOLS ==================
+#
+# A TERMINAL AND A FONT ARE PART OF A DESKTOP, not something this build adds to test it: every
+# session here would ship one. So the test costs nothing extra and displays REAL information - the
+# system's own summary - rather than a synthetic image.
+#
+#     Wayland  foot  -e fastfetch
+#     X11      xterm -e fastfetch
+#
+# `fastfetch` depends on `glibc` and `yyjson` only; the terminal brings the font rendering. The walk
+# asserts "the screen is not black" and "not one flat colour", which a terminal full of text satisfies
+# by construction.
 STARTUP_CLIENT = """#!/bin/sh
 # Written by arch.py: the client that proves the compositor drew something.
-exec foot -T "ARCH %(upper)s MICROVM" -e sh -c 'echo ARCH %(upper)s MICROVM; echo compositor: %(name)s; echo socket: $WAYLAND_DISPLAY; sleep 3600'
+exec foot -T "ARCH %(upper)s MICROVM" -e fastfetch
+"""
+
+X11_CLIENT = """#!/bin/sh
+# Written by arch.py: the X11 client that proves the session drew something.
+exec xterm -T "ARCH %(upper)s MICROVM" -geometry 100x40 -e fastfetch
 """
 
 SWAY_CONFIG = """# THE BAR IS THE ASSERTION. A compositor that cannot create a backend still reaches a login
@@ -373,6 +390,9 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
     # long-running processes: `session.sh` execs Xorg and stays the server, and `desktop.sh` runs
     # the session manager UNDER `dbus-run-session` once the X socket exists.
     if desktop in X11:
+        (root / "opt/x11-client.sh").write_text(
+            X11_CLIENT % {"upper": desktop.upper().replace("-", " ")})
+        (root / "opt/x11-client.sh").chmod(0o755)
         desktop_sh = root / "opt/desktop.sh"
         desktop_sh.write_text(
             "#!/bin/sh\n"
@@ -391,7 +411,12 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
             "# colour (MEASURED: i3 came up at mean 0.2 until this was re-applied).\n"
             "( for d in 12 25 45; do sleep $d; xsetroot -solid '#2f4f6f' 2>/dev/null || true; done ) &\n"
             "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop +
-            "exec dbus-run-session -- sh -c '%s ; wait'\n" % SESSION_COMMANDS[desktop]
+            # THE TEST CLIENT, IN THE SESSION'S OWN BUS AND DISPLAY: an xterm running fastfetch.
+            # Backgrounded with a short delay so the window manager has a chance to take the root
+            # window and manage it; without the delay the term maps before the WM exists and i3
+            # places it as an unmanaged override-redirect window.
+            "exec dbus-run-session -- sh -c '( sleep 4; /opt/x11-client.sh ) & %s ; wait'\n"
+            % SESSION_COMMANDS[desktop]
         )
         desktop_sh.chmod(0o755)
         (systemd / "desktop.service").write_text(
@@ -781,7 +806,10 @@ def build(work: pathlib.Path, desktop: str) -> None:
                      # `dbus-run-session` IS IN `dbus`, and the session manager runs under it.
                      # MEASURED by the shell builder: without a session bus XFCE printed "Unable
                      # to contact settings server" and drew a dialog instead of a desktop.
-                     "dbus"]
+                     "dbus",
+                     # THE TEST CLIENT AND ITS TWO ORDINARY DEPENDENCIES: a terminal, a font and
+                     # fastfetch. Every desktop here ships all three already.
+                     "xterm", "fastfetch", "ttf-dejavu", "ttf-liberation"]
     else:
         # = A WAYLAND DESKTOP WITH NOTHING ON IT IS A BLACK FRAME ======================
         #
@@ -801,7 +829,9 @@ def build(work: pathlib.Path, desktop: str) -> None:
         #
         # and exited. The image had no font at all. `ttf-dejavu` is what every desktop here already
         # needs and what makes `monospace` resolve.
-        packages += ["foot", "ttf-dejavu", "ttf-liberation"]
+        # A TERMINAL, A FONT AND fastfetch - all three are ordinary desktop components, so the
+        # test client costs nothing this image would not already ship.
+        packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation"]
     # = PACMAN'S SANDBOX USER DOES NOT EXIST IN A FRESH BOOTSTRAP ==================
     #
     # MEASURED on run 46681528210:
