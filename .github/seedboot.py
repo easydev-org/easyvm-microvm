@@ -323,33 +323,41 @@ exec sleep infinity
     svdir = tree / "etc/sv/easyvm-bootstrap"
     svdir.mkdir(parents=True, exist_ok=True)
     _write(svdir / "run", body, 0o755)
-    # = `/var/service` IS A SYMLINK IN VOID'S TREE, SO `mkdir` ON IT RAISES =================
+
+    # = ENABLE IT WHERE runsvdir ACTUALLY SCANS ==========================================
     #
-    # MEASURED on void-minimal run 46857848360: `FileExistsError: '/.../root/var/service'`. In Void,
-    # `/var/service` is a symlink to `/etc/runit/runsvdir/current` (or `default`); `mkdir` follows
-    # nothing and fails on the existing link. Resolve it: write the enable-link into the REAL directory
-    # the symlink points at, which is where runsvdir actually scans.
-    var = tree / "var/service"
-    target = var
-    if var.is_symlink():
-        # The link is ABSOLUTE inside the guest (targets `/etc/runit/...`); resolve it against the tree.
-        link_target = os.readlink(var)
-        resolved = tree / link_target.lstrip("/")
-        if resolved.parent.exists() or resolved.exists():
-            resolved.mkdir(parents=True, exist_ok=True)
-            target = resolved
-        else:
-            # A DANGLING LINK: the runsvdir directory it names is not in this tree. Replace the link
-            # with a real directory so the enable-link has somewhere to live and runsvdir still scans
-            # `/var/service` (which now IS that directory).
-            var.unlink()
-            var.mkdir(parents=True, exist_ok=True)
-    else:
-        var.mkdir(parents=True, exist_ok=True)
-    link = target / "easyvm-bootstrap"
+    # MEASURED on void-minimal run 46859589823: the guest booted to `easyvm-void login:` with its
+    # address, but the bootstrap NEVER RAN - the service was not in the directory runsvdir reads.
+    # Void's runsvdir is started by `/etc/runit/2` with `runsvdir -P /var/service`, and `/var/service`
+    # is a SYMLINK to `/etc/runit/runsvdir/current` (or `default`). A link written into `/var/service`
+    # only takes effect if that resolves; a link written into the SYMLINK TARGET takes effect only if
+    # the symlink points there. The robust move is to write into the REAL directory runsvdir reads and
+    # to ALSO make `/var/service` resolve to it.
+    real = tree / "etc/runit/runsvdir/default"
+    real.mkdir(parents=True, exist_ok=True)
+    link = real / "easyvm-bootstrap"
     if link.exists() or link.is_symlink():
         link.unlink()
     link.symlink_to("/etc/sv/easyvm-bootstrap")
+
+    # `/var/service` MUST RESOLVE TO the directory just written. If it is a symlink, leave it (Void's
+    # own). If it is a real directory, link the service there too. If it is a DANGLING symlink, repoint
+    # it at `/etc/runit/runsvdir/default` so `/var/service/<svc>` finds what we just wrote.
+    var = tree / "var/service"
+    if var.is_symlink():
+        target = os.readlink(var)
+        resolved = (tree / target.lstrip("/"))
+        if not resolved.exists():
+            var.unlink()
+            var.symlink_to("/etc/runit/runsvdir/default")
+    elif var.is_dir():
+        l2 = var / "easyvm-bootstrap"
+        if l2.exists() or l2.is_symlink():
+            l2.unlink()
+        l2.symlink_to("/etc/sv/easyvm-bootstrap")
+    else:
+        var.parent.mkdir(parents=True, exist_ok=True)
+        var.symlink_to("/etc/runit/runsvdir/default")
 
 
 def arm(tree: pathlib.Path, *, url: str, family: str, fetch: str = "fetch") -> None:
