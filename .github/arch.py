@@ -227,7 +227,10 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # SO THE SERVER IS XORG ON `/dev/dri/card0` (`-keeptty -novtswitch vt1`, which is what lets
         # it take the VT the unit gave it), and the root window is painted by `xsetroot` because a
         # window manager alone draws nothing into virtio-gpu (mean 0.0000) until a client paints.
-        + ("/usr/lib/Xorg :0 -keeptty -novtswitch -ac -nolisten tcp -logfile /tmp/Xorg.0.log vt1 &\n"
+        # THE SERVER'S OWN LOG GOES TO THE CONSOLE TOO. MEASURED on CI 46821969784: Xorg exits and
+        # `i3: Cannot open display` follows, and the reason is ONLY in /tmp/Xorg.0.log which the
+        # walk cannot read. Piping through sed puts each line where a timeout can name it.
+        + ("/usr/lib/Xorg :0 -keeptty -novtswitch -ac -nolisten tcp -logfile /tmp/Xorg.0.log vt1 2>&1 | sed 's/^/xorg: /' &\n"
            "i=0; while [ $i -lt 200 ]; do [ -S /tmp/.X11-unix/X0 ] && break; i=$((i+1)); sleep 0.1; done\n"
            "export DISPLAY=:0\n"
            "xsetroot -solid '#2f4f6f' 2>/dev/null || true\n"
