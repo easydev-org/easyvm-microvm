@@ -96,11 +96,45 @@ DESKTOP_PACKAGES = {
 #   ExecStartPre mknod       the image's /dev is static and systemd mounts a tmpfs over it, so
 #                            /dev/tty1 is NOT there until something makes it.
 SESSION_COMMANDS = {
-    # SWAY IS THE FIRST ONE BUILT, AND THE SIMPLEST: pure Wayland, wlroots, no session manager,
-    # no dbus requirement. Its config draws a BAR WITH A FIXED STRING, which is the assertion
-    # the walk makes - a compositor with no backend still reaches a login prompt, so a check for
-    # "login" alone would pass on a machine that never drew.
-    "sway": "exec sway --config /etc/sway/config",
+    # WAYLAND, wlroots. Each draws something, or the walk's screen check fails.
+    "sway":           "exec sway --config /etc/sway/config",
+    "labwc":          "exec labwc",
+    "wayfire":        "exec wayfire",
+    "mangowm":        "exec mango",
+    "hyprland":       "exec Hyprland",
+    "qtile-wayland":  "exec qtile start",
+    "lxqt-wayland":   "exec startlxqtwayland",
+    "xfce-wayland":   "exec startxfce4 --wayland",
+    "budgie":         "exec startbudgielabwc",
+    "phosh":          "exec phosh-session",
+    "gnome":          "exec /usr/bin/gnome-session",
+    # X11, driven by Xorg on the GPU (or Xvfb when the driver refuses - see the note below).
+    "i3":             "exec i3",
+    "xfce":           "exec xfce4-session",
+    "lxqt":           "exec startlxqt",
+    "mate":           "exec mate-session",
+    "cinnamon":       "exec cinnamon-session",
+    "enlightenment":  "exec enlightenment_start",
+    "deepin":         "exec startdde",
+    "flashback":      "exec gnome-flashback-metacity",
+    "plasma":         "exec startplasma-x11",
+    "plasma-mobile":  "exec startplasma-x11",
+    "plasma-bigscreen": "exec startplasma-x11",
+    # NOT IMPLEMENTED: these need the display manager (GNOME's GDM, Plasma's SDDM) or extra
+    # plumbing (plasma-wayland's kwin, cinnamon-wayland's muffin). They keep the guestcfg
+    # autologin and are added when that path is built.
+}
+
+# = `XDG_CURRENT_DESKTOP` IS CASE-SENSITIVE FOR THE MENUS ==========================
+#
+# MEASURED by the shell builder: budgie's panel is `OnlyShowIn=Budgie`, a case-sensitive test, and
+# exporting the lowercase name left it unstarted - a bare labwc with "Config errors detected" over
+# an empty desktop. Every desktop whose session files key off this name gets its own spelling.
+XDG_NAME = {
+    "budgie": "Budgie", "xfce": "XFCE", "xfce-wayland": "XFCE",
+    "lxqt": "LXQt", "lxqt-wayland": "LXQt",
+    "plasma": "KDE", "plasma-mobile": "KDE", "plasma-bigscreen": "KDE",
+    "cinnamon": "X-Cinnamon", "cinnamon-wayland": "X-Cinnamon",
 }
 
 SWAY_CONFIG = """# THE BAR IS THE ASSERTION. A compositor that cannot create a backend still reaches a login
@@ -155,19 +189,72 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         "export XDG_RUNTIME_DIR=/run/user/$(id -u)\n"
         "export LIBSEAT_BACKEND=noop\n"
         "export LIBGL_ALWAYS_SOFTWARE=1\n"
-        "export XDG_SESSION_TYPE=wayland\n"
-        "export XDG_CURRENT_DESKTOP=%s\n" % desktop +
+        "export XDG_SESSION_TYPE=%s\n" % ("x11" if desktop in X11 else "wayland") +
+        "export XDG_CURRENT_DESKTOP=%s\n" % XDG_NAME.get(desktop, desktop) +
         # wlroots over the virtio-gpu DRM node, with the CPU rasteriser: there is no EGL on
-        # hardware here, so pixman is the renderer that works.
+        # hardware here, so pixman is the renderer that works. X11 sessions do not read these.
         "export WLR_BACKENDS=drm\n"
         "export WLR_RENDERER=pixman\n"
         "export WLR_LIBINPUT_NO_DEVICES=1\n"
         "export WLR_XWAYLAND=\n"
         "unset DISPLAY\n"
-        "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop +
+        # = AN X11 SESSION IS XORG ON THE REAL GPU, NOT Xvfb ==========================
+        #
+        # `Xvfb` WAS THE CHOICE WHEN A MICROVM HAD NO GPU, and it is WRONG now: it renders into a
+        # private heap, and qemu's VNC/scanout exports THE DISPLAY DEVICE. An X server that draws
+        # somewhere else shows a text console while the desktop runs where nobody can see it.
+        # MEASURED by the shell builder, quoted in its note.
+        #
+        # SO THE SERVER IS XORG ON `/dev/dri/card0` (`-keeptty -novtswitch vt1`, which is what lets
+        # it take the VT the unit gave it), and the root window is painted by `xsetroot` because a
+        # window manager alone draws nothing into virtio-gpu (mean 0.0000) until a client paints.
+        + ("/usr/lib/Xorg :0 -keeptty -novtswitch -ac -nolisten tcp -logfile /tmp/Xorg.0.log vt1 &\n"
+           "i=0; while [ $i -lt 200 ]; do [ -S /tmp/.X11-unix/X0 ] && break; i=$((i+1)); sleep 0.1; done\n"
+           "export DISPLAY=:0\n"
+           "xsetroot -solid '#2f4f6f' 2>/dev/null || true\n"
+           if desktop in X11 else "")
+        + "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop +
         "%s\n" % SESSION_COMMANDS[desktop]
     )
     session.chmod(0o755)
+
+    # = THE MODESETTING DRIVER NEEDS GLAMOR, AND GLAMOR NEEDS 32bpp ==================
+    #
+    # MEASURED by the shell builder, from the driver's own strings:
+    #
+    #     Cannot use glamor with 24bpp packed fb
+    #
+    # and a screen that defaults to depth 24 hands glamor exactly that. virtio-gpu's framebuffer
+    # (`virtio_gpudrmfb`) formats on XRGB8888, so the screen is asked for depth 24 AT 32bpp rather
+    # than left to default. Without this, modesetting loads and draws nothing.
+    if desktop in X11:
+        xconf = root / "usr/share/X11/xorg.conf.d"
+        xconf.mkdir(parents=True, exist_ok=True)
+        (xconf / "20-glamor.conf").write_text(
+            'Section "Device"\n'
+            '    Identifier  "virtio-gpu"\n'
+            '    Driver      "modesetting"\n'
+            '    Option      "AccelMethod" "glamor"\n'
+            'EndSection\n'
+            '\n'
+            'Section "Screen"\n'
+            '    Identifier  "virtio-screen"\n'
+            '    Device      "virtio-gpu"\n'
+            '    DefaultDepth 24\n'
+            '    SubSection "Display"\n'
+            '        Depth 24\n'
+            '        Modes "1024x768"\n'
+            '    EndSubSection\n'
+            'EndSection\n')
+
+    # XORG WANTS TO OPEN THE VT, which needs the `tty` group.
+    if desktop in X11:
+        try:
+            chroot(root, ["/bin/sh", "-c",
+                          "groupadd -f tty; id -nG %s | grep -qw tty || usermod -aG tty %s" % (USER, USER)],
+                   step="tty group")
+        except Exception as e:  # noqa: BLE001 - a missing group is a report, not a lost build
+            log("  tty group: %s" % e)
 
     if desktop == "sway":
         cfg = root / "etc/sway"
@@ -349,6 +436,16 @@ def build(work: pathlib.Path, desktop: str) -> None:
     #     Enter a number (default=1):
     #     ... Errors occurred, no packages were upgraded.
     packages = ["openssh", "e2fsprogs"] + DESKTOP_PACKAGES[desktop]
+    # AN X11 SESSION NEEDS THE X SERVER AND THE TOOLS THAT SEED ITS ROOT WINDOW.
+    #
+    # `xorg-xsetroot` is not optional: MEASURED by the shell builder, a window manager alone
+    # paints NOTHING and qemu's virtio-gpu receives no frame at all (mean 0.0000) until a client
+    # draws into it; `xsetroot -solid` is that client for the sessions whose own session manager
+    # does not paint a background. `xorg-server-xvfb` is kept for the same reason the shell
+    # builder kept it: it is the fallback when the modesetting driver refuses the GPU.
+    if desktop in X11:
+        packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "xorg-server-xvfb",
+                     "mesa"]
     # = PACMAN'S SANDBOX USER DOES NOT EXIST IN A FRESH BOOTSTRAP ==================
     #
     # MEASURED on run 46681528210:
