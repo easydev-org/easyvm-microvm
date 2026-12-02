@@ -315,10 +315,10 @@ done
 if [ "$code" != 200 ]; then echo %(fail)s > /dev/console; sleep 5; exec sleep infinity; fi
 # RUN THE SCRIPT WITH ITS OUTPUT GOING TO THE SERIAL CONSOLE, so a failure names the command that
 # failed (runsv otherwise swallows stdout). `set -x` is inside the script itself.
-# THE EXIT STATUS IS THE SCRIPT'S, NOT tee's: capture it before the pipe (POSIX sh has no pipefail).
-sh -x /tmp/easyvm-bootstrap.sh > /tmp/easyvm-bootstrap.log 2>&1
+# RUN IT WITH ITS OUTPUT ON THE SERIAL CONSOLE, and its exit status deciding DONE/FAILED. A `run`
+# script's stdout goes to runsv's log, not ttyS0, so it is redirected explicitly.
+sh -x /tmp/easyvm-bootstrap.sh </dev/null >>/dev/console 2>&1
 rc=$?
-cat /tmp/easyvm-bootstrap.log > /dev/console 2>/dev/null || true
 if [ "$rc" = 0 ]; then
     touch /var/lib/easyvm-bootstrapped; echo %(done)s > /dev/console
 else
