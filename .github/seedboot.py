@@ -70,6 +70,19 @@ from easyvm.progress import step as log_step
 # above ran, and this one ran after them".
 DONE = "EASYVM-BOOTSTRAP-DONE"
 FAIL = "EASYVM-BOOTSTRAP-FAILED"
+# = THE CIRCUIT BREAKER: THE SCRIPT IS ABSENT, SO NOTHING IS DONE - AND THAT IS NOT AN ERROR =====
+#
+# A guest that arrives at its first boot and finds NO `easyvm-bootstrap.sh` on the share has been
+# handed a disk that needs no configuration (a console image with nothing to install, say). The
+# old unit retried the fetch for two minutes and then FAILED, turning "there is nothing to do" into
+# a 120 s hang and a red build. The breaker distinguishes the three cases the fetcher can see:
+#
+#     HTTP 200            the script is there -> run it
+#     HTTP 404            it is DEFINITELY not there -> print SKIPPED, exit 0, do nothing
+#     connection refused  the network is not up YET -> retry a bounded number of times, then FAIL
+#
+# SKIPPED is a SUCCESS: the disk is left exactly as the distribution shipped it.
+SKIPPED = "EASYVM-BOOTSTRAP-SKIPPED"
 
 # HOW LONG THE WHOLE CONFIGURATION MAY TAKE. A desktop is hundreds of packages over a bridge; the
 # install legs this replaces measured twenty minutes for the package step alone.
@@ -136,13 +149,31 @@ RemainAfterExit=yes
 # `sh -c` SO THE CURL AND THE INTERPRETER ARE ONE COMMAND. MEASURED in the sd-linux seeder: a pipe
 # typed on a console loses characters, but a pipe WRITTEN IN A FILE has no line discipline to lose
 # them. Fetch to a file first anyway, so a failed fetch names itself instead of an empty script.
-ExecStart=/bin/sh -c 'set -x; i=0; while [ $i -lt 60 ]; do curl -fsSL -o /tmp/easyvm-bootstrap.sh "%s" && break; i=$((i+1)); sleep 2; done; [ -s /tmp/easyvm-bootstrap.sh ] || { echo %s > /dev/console; exit 1; }; sh /tmp/easyvm-bootstrap.sh && { touch /var/lib/easyvm-bootstrapped; echo %s > /dev/console; } || echo %s > /dev/console'
+#
+# = THE FETCH DISCRIMINATES 200 / 404 / NO-NETWORK (SEE `SKIPPED`) ==========================
+#
+# `-w "%%{http_code}"` makes curl PRINT the code instead of failing, so the loop can tell a real
+# 404 (nothing to do -> SKIPPED, exit 0) from a connection that is not up yet (retry). `-f` is gone
+# because it would turn the 404 into a silent non-zero with no code to read.
+ExecStart=/bin/sh -c '\
+set -x; \
+i=0; \
+while [ $i -lt 30 ]; do \
+  code=$(curl -sS -o /tmp/easyvm-bootstrap.sh -w "%%{http_code}" "%s" 2>/dev/null); [ -z "$code" ] && code=000; \
+  case "$code" in \
+    200) break ;; \
+    404) echo %s > /dev/console; exit 0 ;; \
+    *) i=$((i+1)); sleep 2 ;; \
+  esac; \
+done; \
+if [ "$code" != 200 ]; then echo %s > /dev/console; exit 1; fi; \
+sh /tmp/easyvm-bootstrap.sh && { touch /var/lib/easyvm-bootstrapped; echo %s > /dev/console; } || echo %s > /dev/console'
 StandardOutput=journal+console
 StandardError=journal+console
 
 [Install]
 WantedBy=multi-user.target
-""" % (url, FAIL, DONE, FAIL))
+""" % (url, SKIPPED, FAIL, DONE, FAIL))
     wants = tree / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     link = wants / (name + ".service")
@@ -165,14 +196,26 @@ def arm_rc(tree: pathlib.Path, *, url: str, fetch: str = "fetch", rc_conf_key: s
     #   NetBSD   /usr/bin/ftp    - present in `base.tar.xz`; `ftp -o <file> <url>` is its form
     """
     body = """#!/bin/sh
-# Written by easyvm's seedboot.py. Fetches the seeder and runs it as root, once.
+# Written by easyvm's seedboot.py. Fetches easyvm-bootstrap.sh and runs it as root, once.
+# = THE CIRCUIT BREAKER (SEE `SKIPPED`) ==============================================
+# A 404 means the script is DEFINITELY NOT on the share: print SKIPPED and do nothing. A failed
+# CONNECT means the network is not up yet: retry a FEW times, then FAIL. The old loop retried 60x2s
+# and treated a missing file the same as a slow one, so "nothing to do" was a two-minute hang.
 [ -f /var/lib/easyvm-bootstrapped ] && exit 0
 mkdir -p /var/lib
 set -x
-%s -o /tmp/easyvm-bootstrap.sh "%s" || { echo %s > /dev/console; exit 1; }
+i=0
+while [ $i -lt 12 ]; do
+  out=$(%s -o /tmp/easyvm-bootstrap.sh "%s" 2>&1) && break
+  case "$out" in
+    *404*|*"Not Found"*|*"not found"*) echo %s > /dev/console; exit 0 ;;
+  esac
+  i=$((i+1)); sleep 2
+done
+[ -s /tmp/easyvm-bootstrap.sh ] || { echo %s > /dev/console; exit 1; }
 sh /tmp/easyvm-bootstrap.sh && { touch /var/lib/easyvm-bootstrapped; echo %s > /dev/console; } || echo %s > /dev/console
 exit 0
-""" % (fetch, url, FAIL, DONE, FAIL)
+""" % (fetch, url, SKIPPED, FAIL, DONE, FAIL)
     _write(tree / "etc/rc.local", body, 0o755)
     # THE HOOK IS RUN ONLY WHEN ENABLED ON SOME rc's; FreeBSD runs it unconditionally when executable,
     # NetBSD follows `rc_local_enable`. Writing the flag is harmless where it is unused.
@@ -214,13 +257,20 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: str, args: list[str],
               script: str, family: str, boot_marker: str, extra_share: dict[str, bytes] | None = None,
-              boot_budget: int = BOOT_BUDGET, seed_budget: int = SEED_BUDGET) -> str:
+              boot_budget: int = BOOT_BUDGET, seed_budget: int = SEED_BUDGET,
+              allow_skip: bool = False) -> str:
     """Boot `tree` as a disk, run `script` inside the guest, and return the console text.
 
     `args` is the qemu argv naming the disk and kernel; the caller builds it because the machine type
     and the transports differ per protocol. `boot_marker` is a string the boot always prints (the
     kernel's own `Linux version`, or the BSD's `Copyright`), used only to tell "qemu started" from
     "qemu did not".
+
+    `allow_skip` GOVERNS THE CIRCUIT BREAKER. `run` always writes the script to the share just before
+    the boot, so a guest that reports SKIPPED found no file - an impossible state UNLESS the caller
+    deliberately wrote no script. The default (False) treats SKIPPED as a FAILURE, because a build
+    that silently installed nothing publishes an unusable disk. A caller that legitimately has
+    nothing to do passes `allow_skip=True` and gets the console text back with no error.
     """
     work = pathlib.Path(work)
     console = work / "console.log"
@@ -258,7 +308,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
     (shared / "easyvm-bootstrap.sh").chmod(0o755)
     for name, body in (extra_share or {}).items():
         (shared / name).write_bytes(body)
-    log_step("publish the seeder", url)
+    log_step("publish easyvm-bootstrap.sh", url)
 
     log_step("boot the guest", "configure it from inside")
     async with budget(boot_budget, "the guest boots") as step:
@@ -273,8 +323,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
             except FileNotFoundError:
                 text = ""
             if DONE in text:
-                log_step("the seeder finished")
+                log_step("the bootstrap finished")
                 break
+            if SKIPPED in text:
+                # THE CIRCUIT BREAKER FIRED: no script on the share, so the guest did nothing and
+                # said so. See the `SKIPPED` note at the top of this module.
+                if allow_skip:
+                    log_step("the bootstrap was SKIPPED (no script on the share) - nothing to do")
+                    break
+                raise SystemExit(
+                    "the guest reported %s: there was no easyvm-bootstrap.sh on the share, but this "
+                    "run wrote one, so the share is not being served. The disk was NOT configured."
+                    % SKIPPED)
             if FAIL in text:
                 fail_seen = text[-4000:]
                 break
