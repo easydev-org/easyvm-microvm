@@ -281,6 +281,12 @@ def _display_manager(root: pathlib.Path, desktop: str) -> None:
         "  for f in \"$RUNTIME\"/wayland-*; do case \"$f\" in *.lock) continue;; esac; "
         "[ -S \"$f\" ] && { WL=${f##*/}; break; }; done\n"
         "  [ -n \"$WL\" ] && break\n"
+        # = PLASMA IS X11 HERE (`startplasma-x11`): no Wayland socket will EVER appear =====
+        # MEASURED on plasma run: dm-capture waited 300 s for a wayland-* socket that a startplasma-x11
+        # session never creates. So an X11 socket on the DM's seat is accepted too, and `WL` becomes
+        # `x11` (the marker is just the session name for plasma, so the value does not matter).
+        "  for x in /tmp/.X11-unix/X*; do [ -S \"$x\" ] && { WL=x11; break; }; done\n"
+        "  [ -n \"$WL\" ] && break\n"
         "  i=$((i+1)); sleep 0.1\n"
         "done\n"
         "if [ -z \"$WL\" ]; then\n"
