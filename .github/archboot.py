@@ -160,11 +160,20 @@ systemctl enable qemu-guest-agent 2>/dev/null || true
 # THE GUEST IS AN APPLIANCE: it boots, it answers ssh, and its root filesystem is published. A 400 MiB
 # image is 400 MiB fetched on every leg that uses it, and none of the above changes a single thing the
 # guest does. `pacman -Scc` is pacman's own cache cleaner (all packages and the unused database).
+# `-Scc` ASKS TWICE AND READS STDIN, which on a oneshot is not a terminal - MEASURED: the build
+# published 407 MiB with the cleanup in place, so the `pacman -Scc` line was blocking or being
+# skipped and the four `rm`s after a `set -e` never ran. The plain `rm`s are first and need no input;
+# the cache is a directory, so it is emptied the same way rather than by pacman's own prompt.
 rm -rf /usr/share/locale/* /usr/share/man/* /usr/share/doc/* 2>/dev/null || true
 rm -rf /usr/share/vim/vim*/doc 2>/dev/null || true
-pacman -Scc --noconfirm >/dev/null 2>&1 || true
 rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/* 2>/dev/null || true
 rm -rf /var/log/* /tmp/* 2>/dev/null || true
+# FLUSH BEFORE THE MARKER: the disk is about to be read on another machine, and page cache that never
+# reached the block device is a disk that lost the cleanup. `sync` is the syscall; the marker follows
+# it, so a caller that sees EASYVM-SEED-DONE knows the bytes are on the medium.
+sync
+# AND pacman's database of installed files is kept - `pacman -Q` must still work - but its cache
+# directory is not, which is what the line above empties.
 echo EASYVM-SEED-DONE > /dev/console
 """ % (pkg, USER, USER, USER, PASSWORD, PASSWORD, USER)
 
