@@ -143,6 +143,29 @@ def write_files(tree: pathlib.Path, desktop: str) -> None:
             out.append("SigLevel = Never")
     conf.write_text("\n".join(out) + "\n")
     say("pacman.conf: SigLevel = Never (throwaway HTTPS build guest)")
+
+    # = A DESKTOP GUEST MUST START ITS SESSION, AND NOTHING ELSE DOES THAT =============
+    #
+    # MEASURED on arch-i3 run 46847901798: the guest booted, sshd answered, `login:` appeared on the
+    # serial console - and the walk then waited out its 180 s budget for `vmuser`, because NOTHING
+    # STARTED THE DESKTOP. `.github/arch.py` (the old chroot builder) wired the session with
+    # `guestcfg._autologin_and_screensaver` and `arch._session_service`; the boot-based builder only
+    # installed the packages. Both of those are PURE FILE WRITES into the tree - no chroot, no boot -
+    # so they run here, before `mke2fs -d` snapshots the tree into the disk.
+    #
+    #   _autologin_and_screensaver  the serial-getty autologin (`agetty --autologin vmuser`) and the
+    #                               no-blank/no-lock files, so the console is a session, not a prompt
+    #   _session_service            `session.service` + `/opt/session.sh`, which prints
+    #                               `ARCH-SESSION-STARTING: <desktop>` - the exact line the walk waits for
+    #
+    # THE DISPLAY-MANAGER DESKTOPS (gnome, plasma, …) take `arch._display_manager` through the same
+    # `_session_service`, which is why it is called and not re-implemented.
+    if desktop != "0":
+        import arch as _arch
+        from guestcfg import _autologin_and_screensaver
+        _autologin_and_screensaver(tree, "arch", desktop)
+        _arch._session_service(tree, desktop)
+        say("session wired for %s (autologin + session.service)" % desktop)
     say("files written for %s" % name)
 
 
