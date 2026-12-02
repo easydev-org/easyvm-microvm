@@ -868,3 +868,59 @@ def assert_published_size(packed) -> None:
             % (packed.name, size / 1048576))
     print("seedboot: %s is %.0f MiB (under the 2 GiB limit)"
           % (packed.name, size / 1048576), flush=True)
+
+
+async def run_marker(vm, work, *, disk: str, args: list[str], marker: str,
+                     timeout: int = 45 * 60, boot_budget: int = BOOT_BUDGET) -> str:
+    """Boot an EXISTING disk and wait for `marker` on its console - no arming, no share.
+
+    This is for a disk that configures ITSELF on boot from a unit already inside it (the arch desktop,
+    which is built on top of the arch-minimal base disk and carries its own `easyvm-desktop.service`).
+    Unlike `run`, there is no script to place in the share, no rc.local to write, no tree to snapshot -
+    the image is already complete and is only being driven once so its own one-shot can install the
+    desktop packages. Prints DONE-style markers itself; the caller only waits for `marker`.
+    """
+    import asyncio as _a
+    import pathlib as _p
+    import re as _re
+    from easyvm.progress import step as _log
+
+    work = _p.Path(work)
+    console = work / "console.log"
+    try:
+        console.unlink()
+    except FileNotFoundError:
+        pass
+
+    _log("boot the guest", "waiting for %s" % marker)
+    async with budget(boot_budget, "the guest boots") as step:
+        await vm.launch(disk=disk, args=args, overlay=False, timeout_sec=boot_budget)
+        step.note("qemu answered")
+
+    async with budget(timeout, "the guest finishes its own bootstrap") as step:
+        while True:
+            try:
+                text = console.read_text(errors="replace")
+            except FileNotFoundError:
+                text = ""
+            if marker in text:
+                _log("the guest finished", marker)
+                break
+            if FAIL in text:
+                raise SystemExit("the guest FAILED inside:\n%s" % text[-8000:])
+            clean = _re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", text)
+            clean = _re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", clean)
+            tail = clean[-400:].replace("\n", " | ") if clean else "(no console yet)"
+            step.note("waiting for %s; tail: %s" % (marker, tail))
+            await step.sleep(3.0)
+
+    try:
+        await vm.acpi("power")
+        await _a.sleep(5)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        await vm.stop()
+    except Exception:  # noqa: BLE001
+        pass
+    return console.read_text(errors="replace")

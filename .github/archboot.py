@@ -260,12 +260,206 @@ systemctl poweroff
 """ % (pkg, USER, USER, USER, PASSWORD, PASSWORD, USER)
 
 
+DESKTOP_MARKER = "EASYVM-DESKTOP-DONE"
+BASE_TAG = "rootfs-arch-minimal-disk"
+
+
+def _session_staging(desktop: str) -> dict[str, str]:
+    """The SESSION FILES for `desktop`, as {guest_path: text}, produced without a tree.
+
+    `arch._session_service` and `guestcfg._autologin_and_screensaver` write into a DIRECTORY. They are
+    pure file writes, so they are pointed at a throwaway staging tree here and every file they create
+    is collected as (relative path -> text). Those are then written INTO the base ext4 image with
+    `debugfs`, which copies a host file in without mounting anything.
+    """
+    import tempfile
+    import arch as _arch
+    from guestcfg import _autologin_and_screensaver
+    staging = pathlib.Path(tempfile.mkdtemp(prefix="archsess-"))
+    _autologin_and_screensaver(staging, "arch", desktop)
+    _arch._session_service(staging, desktop)
+    out: dict[str, str] = {}
+    for f in sorted(staging.rglob("*")):
+        if f.is_file() and not f.is_symlink():
+            rel = "/" + str(f.relative_to(staging))
+            try:
+                out[rel] = f.read_text()
+            except UnicodeDecodeError:
+                pass
+    return out
+
+
+def _desktop_bootstrap(desktop: str, packages: list[str]) -> str:
+    """The one-shot that runs ON THE ALREADY-BOOTSTRAPPED base disk to install the desktop.
+
+    THE BASE IS DONE. `arch-minimal` already ran `pacman -Syu`, created vmuser, enabled sshd/qga and
+    left `/var/lib/easyvm-bootstrapped`. So this script installs ONLY the desktop packages and starts
+    nothing else - the session files are already injected into the image. It prints a DIFFERENT marker
+    (`EASYVM-DESKTOP-DONE`) so it cannot be confused with the base bootstrap.
+    """
+    pkg = " ".join(packages)
+    return """#!/bin/sh
+# easyvm desktop bootstrap - runs on the arch-minimal base disk, installs the desktop packages.
+set -eux
+i=0
+until pacman -S --noconfirm --needed --disable-download-timeout %s; do
+    i=$((i+1)); [ $i -ge 3 ] && exit 1; echo "pacman retry $i"; sleep 5
+done
+systemctl enable %s 2>/dev/null || true
+sync
+echo %s > /dev/console
+systemctl poweroff
+""" % (pkg, "easyvm-desktop" , DESKTOP_MARKER)
+
+
+def _debugfs_write(image: pathlib.Path, guest_path: str, data: bytes, mode: int = 0o644) -> None:
+    """Write `data` to `guest_path` inside the ext4 `image`, WITHOUT mounting it.
+
+    `debugfs -w -R 'write <hostfile> <guestpath>'` copies a host file in. The parent directory must
+    exist; `mkdir` makes it. A file that is already there (the base disk) is removed first so `write`
+    cannot fail on "File exists". The mode is set with `sif <path> mode`.
+    """
+    import tempfile
+    parent = str(pathlib.Path(guest_path).parent)
+    with tempfile.NamedTemporaryFile(delete=False) as tf:
+        tf.write(data); host = tf.name
+    try:
+        cmds = []
+        # make every parent component
+        parts = [p for p in parent.split("/") if p]
+        cur = ""
+        for part in parts:
+            cur = cur + "/" + part
+            cmds.append("mkdir %s" % cur)
+        cmds.append("rm %s" % guest_path)
+        cmds.append("write %s %s" % (host, guest_path))
+        cmds.append("sif %s mode 0%o" % (guest_path, mode))
+        script = "\n".join(cmds) + "\n"
+        r = subprocess.run(["debugfs", "-w", "-f", "-", str(image)],
+                           input=script, capture_output=True, text=True)
+        # debugfs prints errors to stderr but exits 0 even for some of them; the caller verifies by read
+        if r.returncode != 0:
+            raise SystemExit("debugfs write %s failed: %s" % (guest_path, (r.stderr or r.stdout)[-300:]))
+    finally:
+        os.unlink(host)
+
+
+def _inject_desktop(image: pathlib.Path, desktop: str, packages: list[str]) -> None:
+    """Put the session files, the desktop bootstrap and its unit into the base ext4 image."""
+    # 1. the session files (autologin + session.service + /opt/session.sh), from the arch helpers
+    for rel, text in _session_staging(desktop).items():
+        _debugfs_write(image, rel, text.encode(), 0o755 if rel.endswith(".sh") else 0o644)
+    # 2. the desktop bootstrap script + local copy
+    body = _desktop_bootstrap(desktop, packages)
+    _debugfs_write(image, "/opt/easyvm-desktop-bootstrap.sh", body.encode(), 0o755)
+    # 3. a unit that runs it once on first boot (its own marker, independent of the base bootstrap)
+    unit = """[Unit]
+Description=easyvm: install the desktop on the base arch disk
+After=network.target
+Wants=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sh -c 'echo EASYVM-DESKTOP-UNIT-STARTED > /dev/console'
+ExecStart=/bin/sh /opt/easyvm-desktop-bootstrap.sh
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
+"""
+    _debugfs_write(image, "/etc/systemd/system/easyvm-desktop.service", unit.encode(), 0o644)
+    # enable it by writing the wants symlink with `ln`
+    import tempfile
+    script = ("mkdir /etc/systemd/system/multi-user.target.wants\n"
+              "rm /etc/systemd/system/multi-user.target.wants/easyvm-desktop.service\n"
+              "ln /etc/systemd/system/easyvm-desktop.service "
+              "/etc/systemd/system/multi-user.target.wants/easyvm-desktop.service\n")
+    r = subprocess.run(["debugfs", "-w", "-f", "-", str(image)],
+                       input=script, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("debugfs enable failed: %s" % (r.stderr or r.stdout)[-300:])
+
+
+async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathlib.Path) -> None:
+    """Build `desktop` on top of the published `arch-minimal` disk. See `build()`'s branch."""
+    from easyvm.oci import Registry
+    import arch as _arch
+
+    packages = list(_arch.DESKTOP_PACKAGES[desktop])
+    if desktop in _arch.X11:
+        packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "mesa", "dbus",
+                     "xterm", "fastfetch", "ttf-dejavu", "ttf-liberation"]
+    else:
+        packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation"]
+
+    # 1. THE BASE DISK: pull `arch.raw.zst` and unpack it SPARSE to a 128 GiB arch.raw.
+    raw = work / "arch.raw"
+    packed_in = work / "arch-minimal.raw.zst"
+    repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", os.environ.get("GITHUB_REPOSITORY", ""))
+    reg = Registry("ghcr.io", repo.lower(), token=os.environ.get("GITHUB_TOKEN", ""))
+    if not raw.exists():
+        if not packed_in.exists():
+            say("pulling %s -> %s" % (BASE_TAG, packed_in.name))
+            reg.pull(BASE_TAG, packed_in)
+        say("unpacking the base disk (zstd -d --sparse)")
+        run(["zstd", "-d", "-q", "-f", "--sparse", str(packed_in), "-o", str(raw)], step="zstd -d")
+
+    # 2. INJECT the session files, the desktop bootstrap and its unit (debugfs, no mount).
+    say("injecting the desktop session + bootstrap into %s (debugfs)" % raw.name)
+    _inject_desktop(raw, desktop, packages)
+
+    # 3. BOOT and install the desktop packages; wait for the DESKTOP marker.
+    vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
+                     work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
+    await seedboot.run_marker(
+        vm, work, disk=raw.name,
+        args=[
+            "-machine", MACHINE, "-cpu", "Skylake-Client-v4", "-smp", "4", "-m", "2048",
+            "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+            "-device", "virtio-serial-device",
+            "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+            "-serial", "file:console.log",
+            "-drive", "file=%s,if=none,format=raw,discard=unmap,id=target" % raw.name,
+            "-device", "virtio-blk-device,drive=target",
+            "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+            "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
+            "-kernel", kernel.name,
+            "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
+        ],
+        marker=DESKTOP_MARKER,
+        timeout=45 * 60)
+
+    # 4. PUBLISH the sparse raw as a zstd stream (the transport sends apparent bytes).
+    allocated = raw.stat().st_blocks * 512 / 1048576
+    say("compressing %s (%.0f MiB allocated of 128 GiB sparse) -> .zst, DESKTOP=%s"
+        % (raw.name, allocated, desktop))
+    packed = raw.with_name(raw.name + ".zst")
+    run(["zstd", "-T0", "-3", "-q", "-f", "-o", str(packed), str(raw)], step="zstd")
+    seedboot.assert_published_size(packed)
+    raw.unlink(missing_ok=True)
+    say("done: %s (%.0f MiB allocated, %.0f MiB on the wire, DESKTOP=%s)"
+        % (packed.name, allocated, packed.stat().st_size >> 20, desktop))
+
+
 async def build(work: pathlib.Path, desktop: str) -> None:
     work = pathlib.Path(work)
     tree = work / "root"
     kernel = work / KERNEL
     if not kernel.exists():
         raise SystemExit("no %s in %s - pull the shared kernel first" % (KERNEL, work))
+
+    # = A DESKTOP IS BUILT ON THE ALREADY-PUBLISHED arch-minimal DISK =====================
+    #
+    # A desktop does NOT re-fetch the LXC rootfs and re-install the base system. It takes the published
+    # `rootfs-arch-minimal-disk` (`arch.raw.zst`), unpacks it sparse, injects the session files and a
+    # desktop-only bootstrap with `debugfs` (no mount), boots it, installs the DESKTOP PACKAGES ONLY,
+    # and republishes. The base system (pacman -Syu, vmuser, sshd, qga, network, DNS, machine-id) is
+    # already on that disk - it is the point of `arch-minimal` existing.
+    if desktop != "0":
+        await _build_desktop_on_base(work, desktop, kernel)
+        return
 
     # --- 1. THE SOURCE, UNPACKED (tar, no mount) --------------------------------------
     #
