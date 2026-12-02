@@ -95,7 +95,17 @@ BUILDERS = {
     "arch": (".github/arch.py", "DESKTOP", "0"),
     "freebsd": (".github/freebsd.py", None, None),
     "netbsd": (".github/netbsd.py", None, None),
-    "ubuntu": (".github/debuntu.py", "DISTRO", "ubuntu"),
+    # = THE PACKAGE-MANAGER DISTRIBUTIONS ALL GO THROUGH ONE BUILDER ===================
+    #
+    # `pkgdistro.py` was written for alpine and now covers every distribution whose input is a
+    # rootfs TREE plus a package manager: alpine (minirootfs), void (ROOTFS), and debian, fedora,
+    # ubuntu, opensuse (images.linuxcontainers.org `rootfs.tar.xz`). `.github/debuntu.py` remains for
+    # the apt-from-scratch path and is no longer named here - ubuntu comes from LXC like the rest.
+    "debian": (".github/pkgdistro.py", "DISTRO", "debian"),
+    "fedora": (".github/pkgdistro.py", "DISTRO", "fedora"),
+    "opensuse": (".github/pkgdistro.py", "DISTRO", "opensuse"),
+    "ubuntu": (".github/pkgdistro.py", "DISTRO", "ubuntu"),
+    "void": (".github/pkgdistro.py", "DISTRO", "void"),
 }
 
 # THE ARCH SESSIONS, from `arch-rootfs.sh`'s own list. Each is its own artifact.

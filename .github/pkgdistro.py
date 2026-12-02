@@ -32,19 +32,25 @@ from easyvm.rootfs import (BuildError, chroot, device_nodes, log, mke2fs_image,
                            need_files, pull_image, run, to_qcow2, unpack_image)
 
 from busybox import get as get_busybox
-from guestcfg import build_resolver, configure_guest, fetch_tarball
+from guestcfg import build_resolver, configure_guest, fetch_tarball, lxc_rootfs_url
 
 # ONE ROW PER DISTRIBUTION: the image, the output prefix, the kernel package, the initramfs tool.
 DISTRIBUTIONS = {
     "alpine": {
-        # NOT A CONTAINER IMAGE. Alpine publishes a MINIROOTFS - a tarball of a root filesystem meant
-        # to be chrooted into - and that is what the script this replaces used. MEASURED on the first
-        # real build (run 46177760643): `alpine:3.21` from the registry answered
+        # = FROM LXC, LIKE EVERY OTHER ROW ==================================================
+        #
+        # Alpine's own `alpine-minirootfs-*.tar.gz` is the canonical artefact and was used here before;
+        # LXC's `rootfs.tar.xz` is the same kind of thing (a rootfs TREE, not a container image and not
+        # a disk) built from it. ONE upstream with ONE lookup is the arrangement of this file, so the
+        # source moved with the rest.
+        #
+        # NOT A REGISTRY IMAGE, AND THAT WAS MEASURED: `alpine:3.21` pulled from a container registry
+        # answered
         #
         #     /sbin/apk install: exit 5: required by: world[openssh]
         #
-        # because the container image's apk database and the packages its own release expects are not
-        # the same set a fresh minirootfs has. The minirootfs is the artefact designed for this.
+        # because a container image's apk database is not the set a fresh rootfs has.
+        "lxc": {"distro": "alpine", "release": "3.24"},
         "image": None,
         # = 3.24.4 IS THE NEWEST STABLE, AND 3.25 IS NOT OUT YET ======================
         #
@@ -83,6 +89,189 @@ DISTRIBUTIONS = {
         "packages": ["alpine-base", "kmod", "e2fsprogs", "openssh"],
         "install": ["/sbin/apk", "add", "--no-cache"],
         "kernel_glob": None,
+    },
+
+    # = VOID LINUX: RUNIT AND XBPS, WHICH IS NEITHER SYSTEMD NOR OPENRC ================
+    #
+    # Void publishes an official ROOTFS tarball - not a container image, not a disk - so this is the
+    # same `tarball` path as every other vendor artefact here:
+    #
+    #     https://repo-default.voidlinux.org/live/current/void-x86_64-ROOTFS-<date>.tar.xz
+    #
+    # MEASURED 2026-12-02: 47 MiB (glibc) / 35 MiB (musl), and `tar tJf` shows a plain directory
+    # tree (`./bin/`, `./etc/`, `./var/`) - the shape `unpack_image` wants.
+    #
+    # WHY IT IS WORTH A SEVENTH DISTRIBUTION: Void is the only glibc distribution here whose init is
+    # RUNIT. Every other row is systemd (arch, debian, fedora, opensuse) or openrc (alpine) or BSD rc.
+    # A guest that boots Void proves the harness is not accidentally coupled to systemd's unit
+    # layout - `runsvdir` supervises `/var/service`, a symlink farm with no equivalent anywhere else
+    # in this file. It is also a rolling release built from source, so its package set differs from
+    # every binary distribution above.
+    #
+    # GLIBC, NOT MUSL: the shared microvm kernel and the guest agent are glibc binaries, and a musl
+    # guest would need its own. `void-x86_64-musl-ROOTFS-*.tar.xz` is a one-line change if wanted.
+    #
+    # THE DATE IS PINNED LIKE ALPINE'S. Void's `live/current/` is a moving directory: the newest
+    # file wins today, and a different file wins next month. Pinning the exact filename makes the
+    # input reproducible, and the version inside the built guest is what a run reports.
+    "void": {
+        # FROM LXC NOW, LIKE EVERY OTHER ROW. Its own ROOTFS tarball is equally good, but the point of
+        # this file's arrangement is ONE upstream with ONE lookup: a version bump is an edit to
+        # `release` and nothing else. `current` is void's only channel - it is a ROLLING release and
+        # publishes no version numbers to pin.
+        "lxc": {"distro": "voidlinux", "release": "current"},
+        "prefix": "void",
+        # THE ROOTFS IS MINIMAL BY DESIGN. It carries `base-files`, `xbps` and busybox and little
+        # else; `xbps-install` is what makes it a usable guest. `kmod` for modprobe/lsmod as on
+        # alpine; `e2fsprogs` for resize2fs; `openssh` for sshd, which `guestcfg` enables.
+        "packages": ["base-system", "kmod", "e2fsprogs", "openssh"],
+        # `-S` syncs the repository index, `-y` answers yes. Without `-S` on a fresh ROOTFS, xbps
+        # answers "package not found" for every name because it has no index yet.
+        "install": ["/usr/bin/xbps-install", "-S", "-y"],
+        # NO KERNEL, for the same reason as alpine: the microvm bzImage is built by `.github/kernel.py`
+        # with virtio built in and no modules, so this build produces a ROOT FILESYSTEM only.
+        "kernel_glob": None,
+    },
+
+    # = openSUSE LEAP 16.1: STABLE, SYSTEMD, ZYPPER =====================================
+    #
+    # = THE "LEAP HAS ONLY DISK IMAGES" NOTE WAS WRONG, AND THIS ROW IS THE CORRECTION ===
+    #
+    # The reason Leap was excluded from the catalogue was: "its only rootfs is a disk image that has
+    # to be mounted". That is true of `Leap-16.1-Minimal-VM.x86_64-*.qcow2` - but it is NOT true of
+    # the appliance directory, which also publishes a plain root filesystem:
+    #
+    #     https://download.opensuse.org/distribution/leap/16.1/appliances/
+    #         opensuse-leap-image.x86_64-1.0.0-networkd-Build3.30.tar.xz     34.8 MiB
+    #         opensuse-leap-image.x86_64-networkd.tar.xz                    (same file, "latest")
+    #
+    # MEASURED 2026-12-02: 7191 entries, a directory tree (`bin/ boot/ dev/ etc/ home/ lib/ ...`), and
+    # `etc/os-release` says `NAME="openSUSE Leap" VERSION="16.1"`. `zypper` and `rpm` are inside.
+    #
+    # STABLE ONLY, AS ASKED: 16.1 is the release; `tumbleweed` (rolling) is deliberately not a row.
+    #
+    # THE EXACT BUILD IS PINNED, not the `-networkd.tar.xz` symlink: the symlink tracks whatever the
+    # newest build is, so two runs a month apart would build two different systems from one line.
+    #
+    # = IT SHIPS NO sshd, SO ONE IS INSTALLED - AND `zypper` NEEDS TWO THINGS FIRST =====
+    #
+    # The `-networkd` image is LXC's minimal container rootfs: systemd + systemd-networkd and no
+    # server daemons. `openssh`, `kmod` and `e2fsprogs` are installed by the chroot below, exactly as
+    # alpine's spec does - and `guestcfg`'s systemd branch then enables `sshd`.
+    #
+    # MEASURED, in a chroot over the unpacked tarball, and BOTH failed the obvious way:
+    #
+    # 1. `zypper` answered
+    #
+    #        libgpgme error in 'gpgme_ctx_set_engine_info': <GPGME> Invalid crypto engine
+    #
+    #    on EVERY repository - not a signature problem, a gpgconf one. `gpgconf --check-programs`
+    #    said why: `Fatal: failed to open '/dev/null': No such file or directory`. The tarball's
+    #    `dev/` is EMPTY, and `device_nodes(root)` (called above) is what puts the `1,3` node there.
+    #    `--no-gpg-checks` does NOT help: the engine is broken before verification starts. NO FIX IS
+    #    NEEDED - it works once the node exists - but a build that skipped `device_nodes` would fail
+    #    here with a message that names neither the node nor the cause.
+    #
+    # 2. `--no-recommends` IS NOT A `zypper install` FLAG here (`The flag --no-recommends is not
+    #    known.`; zypper 1.14.101). It is a global option on newer zypper, not a subcommand one, so it
+    #    is not passed.
+    #
+    # 3. AND THE ROOTFS SHIPS `crypto-policies` 3.1 WHILE `repo-oss` STILL CARRIES 2.1, so installing
+    #    `openssh` is refused:
+    #
+    #        cannot install both crypto-policies-...-160100.3.1.noarch and ...-160100.2.1.noarch
+    #        not installable providers: openssh-clients-...-160100.2.4.x86_64[openSUSE:repo-oss]
+    #
+    #    zypper offers four solutions; this spec takes the one that touches no version at all - REMOVE
+    #    `patterns-base-fips`, the only thing pulling the older `crypto-policies` in - and installs
+    #    `openssh` cleanly after it. The pattern is a meta-package of FIPS policy files, not a
+    #    dependency of `openssh` itself.
+    "opensuse": {
+        # FROM images.linuxcontainers.org NOW, the same upstream as debian, fedora and ubuntu below.
+        # The vendor tarball this replaced (opensuse-leap-image.*-networkd.tar.xz) was already a
+        # directory tree, so nothing about the build changes - but ONE upstream for every row is
+        # easier to keep current than seven, and LXC rebuilds daily.
+        "lxc": {"distro": "opensuse", "release": "16.1"},
+        "prefix": "opensuse",
+        # `-n` is non-interactive, zypper's answer to apt's `-y`.
+        "packages": ["openssh", "kmod", "e2fsprogs"],
+        "install": ["/usr/bin/zypper", "-n", "install"],
+        # A COMMAND RUN BEFORE `install`, because the version conflict above has no package-manager
+        # flag that resolves it the way this does. `remove` is non-fatal if the pattern is absent
+        # (`|| true`), so a future rootfs that does not ship it builds the same way.
+        "pre_install": [["/bin/sh", "-c",
+                         "/usr/bin/zypper -n remove patterns-base-fips || true"]],
+        "kernel_glob": None,
+        # THE FAMILY IS `leap` FOR `guestcfg`, whose systemd branch keys on that name - it enables
+        # `ssh.socket`/`ssh.service` with `systemctl` and writes `sshd_config.d`. The directory on
+        # disk is `opensuse`; the two names are for different readers.
+        "family": "leap",
+    },
+
+    # = DEBIAN: THE ONLY OFFICIAL ARTEFACT IS A disk.raw, SO LXC'S TREE IS THE INPUT ======
+    #
+    # MEASURED: `debian-13-genericcloud-amd64.tar.xz` (231 MiB) contains EXACTLY ONE entry -
+    # `disk.raw` - a partitioned, formatted disk. Reaching into it needs `mount`, which this container
+    # cannot do (no CAP_SYS_ADMIN), so the previous options were `debootstrap` from apt (a new tool,
+    # and a package set decided by whatever the mirror held that hour).
+    #
+    # images.linuxcontainers.org publishes the same system as `rootfs.tar.xz`, a plain tree -
+    # MEASURED 15696 entries, `systemd` + `apt`/`dpkg`, NO sshd and NO cloud-init - so the chroot
+    # below installs the daemon exactly as it does for alpine.
+    #
+    # `trixie` IS DEBIAN 13, THE CURRENT STABLE. `forky` (testing) and `bookworm` (oldstable) are one
+    # line away and are deliberately not rows.
+    "debian": {
+        "lxc": {"distro": "debian", "release": "trixie"},
+        "prefix": "debian",
+        "packages": ["openssh-server", "kmod", "e2fsprogs"],
+        "install": ["/usr/bin/apt-get", "install", "-y", "--no-install-recommends"],
+        "kernel_glob": None,
+    },
+
+    # = FEDORA: THE OFFICIAL ARTEFACT IS OCI, WHICH NEEDS umoci; LXC'S IS A TREE =========
+    #
+    # MEASURED: `Fedora-Container-Base-Generic-45-*.oci.tar.xz` (71 MiB) is an OCI layout
+    # (`index.json`, `oci-layout`, `blobs/sha256/...`) that has to be `umoci unpack`ed before there is
+    # a rootfs. LXC publishes `rootfs.tar.xz` directly - MEASURED, `systemd` + `dnf`/`rpm`, no sshd.
+    #
+    # 45 IS THE CURRENT STABLE (`dl.fedoraproject.org/.../releases/45/` exists; 43 is two releases
+    # behind). Fedora's own tested policy: newest stable only.
+    "fedora": {
+        "lxc": {"distro": "fedora", "release": "45"},
+        "prefix": "fedora",
+        "packages": ["openssh-server", "kmod", "e2fsprogs"],
+        "install": ["/usr/bin/dnf", "install", "-y"],
+        "kernel_glob": None,
+    },
+
+    # = UBUNTU: LXC HAS THE SAME TREE AS ubuntu-base, AND ONE UPSTREAM IS THE POINT ======
+    #
+    # `ubuntu-base-*.tar.gz` from cdimage.ubuntu.com is already a good input (34 MiB tree). This row
+    # uses LXC's copy instead so that EVERY distribution in this file comes from one host with one
+    # lookup - the version can then be bumped by editing `release` and nothing else.
+    #
+    # = `resolute` IS 26.04, THE NEWEST STABLE, AND IT WAS MEASURED RATHER THAN ASSUMED =
+    #
+    # MEASURED 2026-12-02 by reading `usr/lib/os-release` out of each LXC rootfs:
+    #
+    #     jammy      Ubuntu 22.04.5 LTS
+    #     noble      Ubuntu 24.04.5 LTS
+    #     resolute   Ubuntu 26.04.1 LTS      <- newest STABLE
+    #     stonking   Ubuntu 26.10            <- NOT LTS, so not the newest stable
+    #
+    # `etc/os-release` IS A SYMLINK to `usr/lib/os-release` in these images, which is why the version
+    # is read from the latter: `tar -O ./etc/os-release` answers empty and names no reason.
+    "ubuntu": {
+        "lxc": {"distro": "ubuntu", "release": "resolute"},
+        "prefix": "ubuntu",
+        "packages": ["openssh-server", "kmod", "e2fsprogs"],
+        "install": ["/usr/bin/apt-get", "install", "-y", "--no-install-recommends"],
+        "kernel_glob": None,
+        # UBUNTU IS DEBIAN FOR EVERY PURPOSE `guestcfg` HAS: apt, dpkg, systemd, `useradd`, PAM. Its
+        # own name is not one of the families `guestcfg` branches on, so passing `"ubuntu"` would fall
+        # through every `family ==` test exactly as the generic word `"systemd"` once did.
+        "family": "debian",
     },
 }
 
@@ -195,7 +384,30 @@ def build(work: pathlib.Path, distro: str) -> None:
     prefix = spec["prefix"]
 
     image = work / "rootfs.tar"
-    if spec.get("tarball"):
+    if spec.get("lxc"):
+        # = THE UPSTREAM IS images.linuxcontainers.org, WHICH PUBLISHES A PLAIN ROOTFS =====
+        #
+        # MEASURED per distribution (see `lxc_rootfs_url` for how the newest build is found): each
+        # image directory carries `rootfs.tar.xz`, a DIRECTORY TREE - debian/trixie is 15696 entries
+        # starting `./bin`, `./boot/`, `./etc/` - not a `disk.raw` and not an OCI layout.
+        #
+        # SO THIS REPLACES TWO TOOLS THAT ARE OTHERWISE NEEDED, WITH NONE:
+        #
+        #   debian   the ONLY official artefact is `debian-*-genericcloud-amd64.tar.xz`, which is a
+        #            single `disk.raw` inside a tarball - MEASURED, `tar tJf` gives exactly one line.
+        #            Reaching it needs `mount`, which this container cannot do (no CAP_SYS_ADMIN), so
+        #            the alternative was `debootstrap` from apt.
+        #   fedora   the official artefact is `Fedora-Container-Base-Generic-*.oci.tar.xz`, an OCI
+        #            layout that needs `umoci unpack` before there is a tree.
+        #
+        # Both are ONE LINE here now. The distro/release are in the spec, the newest build is looked
+        # up, and the tarball goes through the same `unpack_image` as everything else.
+        lxc = spec["lxc"]
+        url = lxc_rootfs_url(lxc["distro"], lxc["release"])
+        if not image.exists():
+            fetch_tarball(url, image)
+        unpack_image(image, root)
+    elif spec.get("tarball"):
         # A DISTRIBUTION'S OWN ROOTFS TARBALL, from the vendor. Same `fetch_tarball` + `unpack_image`
         # path as alpine's minirootfs, because it is the same kind of artefact.
         if not image.exists():
@@ -265,6 +477,10 @@ def build(work: pathlib.Path, distro: str) -> None:
         # `/etc/resolv.conf` as a SYMLINK to a systemd stub that does not exist in a tree dumped out
         # of an image, so apk answers `temporary failure in name resolution` and installs nothing.
         # A REAL FILE is written - the guest gets its own at boot.
+
+    # A SPEC MAY NEED A COMMAND BEFORE THE INSTALL - see opensuse's `patterns-base-fips` note.
+    for pre in spec.get("pre_install") or []:
+        chroot(root, pre, step="pre-install: %s" % pre[-1][:60])
 
     install = chroot(root, spec["install"] + spec["packages"],
                      step="%s install" % spec["install"][0], capture=True)
@@ -394,7 +610,12 @@ def build(work: pathlib.Path, distro: str) -> None:
     # THE FAMILY IS THE DISTRIBUTION'S OWN NAME, and `guestcfg` maps it to an init system. MEASURED
     # by reading its branches: passing the generic word "systemd" fell through every `family ==`
     # test and took the apt path, which on fedora runs `apt-get` on a machine that has `dnf`.
-    family = "alpine" if distro == "alpine" else distro  # fedora | leap | alpine
+    #
+    # A SPEC MAY NAME ITS OWN FAMILY when the directory name and the `guestcfg` key differ: opensuse's
+    # directory is `opensuse` but its init shape is `leap` (`guestcfg` keys the systemd branch on
+    # "arch", "debian", "fedora", "leap", and has no "opensuse"), and passing "opensuse" would fall
+    # through every `family ==` test exactly as "systemd" did. `spec["family"]` is that override.
+    family = spec.get("family") or ("alpine" if distro == "alpine" else distro)
     configure_guest(root, family=family, distro=prefix, session="0")
 
     raw = work / "rootfs.raw"

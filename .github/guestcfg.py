@@ -514,6 +514,28 @@ def _locale_and_zone(root: pathlib.Path, family: str) -> None:
     log("  time zone UTC, locale en_US.UTF-8")
 
 
+def _systemd_network(root: pathlib.Path) -> None:
+    """A `.network` file, because systemd-networkd ships WITHOUT one and takes no lease.
+
+    = MEASURED ON THE openSUSE LEAP 16.1 ROOTFS ==================================
+    #
+    # `etc/systemd/system/multi-user.target.wants/systemd-networkd.service` is a symlink - networkd is
+    # ENABLED - and `etc/systemd/network/` is EMPTY. A guest booted from it brings up `lo`, starts
+    # networkd, and networkd has no configuration, so `eth0` never asks for a DHCP lease and the
+    # machine has no address. LXC's own yaml for every systemd distribution writes exactly this file
+    # (`files: - path: /etc/systemd/network/eth0.network`, `DHCP=ipv4`), and this is the same fact.
+    #
+    # IT IS WRITTEN FOR EVERY SYSTEMD GUEST, not just opensuse: arch, debian, fedora and ubuntu take
+    # the same shape, and a file nobody reads costs nothing. The interface is named `eth0` because
+    # that is what the microvm's virtio-net device is called in a guest with no udev naming scheme;
+    # `Match Name=eth0` is a filter, not a rename, so a guest that names it differently is unaffected.
+    """
+    if not (root / "etc/systemd").is_dir():
+        return
+    _write(root, "etc/systemd/network/10-easyvm.network",
+           "[Match]\nName=eth0\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseDomains=true\n")
+
+
 def _dns(root: pathlib.Path) -> None:
     """The resolver names the bridge, which is the daemon's own forwarder."""
     _write(root, "etc/resolv.conf", "nameserver %s\nnameserver 1.1.1.1\n" % BRIDGE)
@@ -716,6 +738,47 @@ def fetch_tarball(url: str, dest: pathlib.Path, *, attempts: int = 3) -> pathlib
     raise BuildError("fetch %s" % dest.name, "unreachable")
 
 
+LXC_IMAGES = "https://images.linuxcontainers.org/images"
+
+
+def lxc_rootfs_url(distro: str, release: str, arch: str = "amd64") -> str:
+    """The `rootfs.tar.xz` of the NEWEST build of a linuxcontainers.org image.
+
+    = WHY THIS EXISTS ==================================================================
+    #
+    # `images.linuxcontainers.org` publishes, per distribution/release/architecture/variant, one
+    # directory per BUILD (`20261201_05:24/`) holding `rootfs.tar.xz`, `rootfs.squashfs`,
+    # `disk.qcow2`, `incus.tar.xz` and `meta.tar.xz`. `rootfs.tar.xz` is a PLAIN DIRECTORY TREE -
+    # MEASURED, `tar tJf` on debian/trixie gives `./bin`, `./boot/`, `./etc/` and 15696 entries - which
+    # is exactly the shape `unpack_image` wants and needs NO MOUNT and NO debootstrap.
+    #
+    # = THE `latest` SYMLINK DOES NOT WORK, AND THIS IS WHY THE DIRECTORY IS LISTED ==
+    #
+    # MEASURED: `.../default/latest/rootfs.tar.xz` answers 302 to a MIRROR host
+    # (`sgp1mirror01.do.images.linuxcontainers.org`), and THAT host answers 404 for the path. So the
+    # newest build is found by reading the directory listing and taking the greatest dated name.
+    #
+    # A DIRECTORY LISTING IS NOT AN API, so parse it as narrowly as it can be: only `/href="` values
+    # of the exact shape `YYYYMMDD_HH:MM/`. Anything else - the `delta-*.vcdiff` entries, the parent
+    # link, mirror chrome - is ignored, and `max()` on the date is stable because the format sorts.
+    """
+    import urllib.request
+
+    base = "%s/%s/%s/%s/default/" % (LXC_IMAGES, distro, release, arch)
+    log("lxc: listing %s" % base)
+    with urllib.request.urlopen(base, timeout=120) as r:
+        page = r.read().decode("utf-8", "replace")
+    builds = sorted(set(re.findall(r'href="(\d{8}_\d{2}%3A\d{2})/"', page)))
+    if not builds:
+        raise BuildError("lxc %s/%s" % (distro, release),
+                         "no dated build directory under %s (page had %d bytes)"
+                         % (base, len(page)))
+    build = builds[-1]
+    url = "%s%s/rootfs.tar.xz" % (base, build)
+    log("lxc: %s/%s newest build is %s" % (distro, release, build.replace("%3A", ":")))
+    return url
+
+
 # THE FILES AN ALPINE GUEST NEEDS THAT `apk add` DOES NOT WRITE, AND EACH ONE IS A MEASURED FAILURE.
 INITTAB = """::sysinit:/sbin/openrc sysinit
 ::sysinit:/sbin/openrc boot
@@ -891,6 +954,7 @@ def configure_guest(root: pathlib.Path, *, family: str, distro: str, session: st
     _guest_agent(root, family)
     _name(root, hostname)
     _locale_and_zone(root, family)
+    _systemd_network(root)
     _dns(root)
     _autologin_and_screensaver(root, family, session)
     _empty_homes(root, family)
