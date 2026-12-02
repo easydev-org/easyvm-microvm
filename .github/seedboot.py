@@ -317,9 +317,30 @@ exec sleep infinity
     svdir = tree / "etc/sv/easyvm-bootstrap"
     svdir.mkdir(parents=True, exist_ok=True)
     _write(svdir / "run", body, 0o755)
+    # = `/var/service` IS A SYMLINK IN VOID'S TREE, SO `mkdir` ON IT RAISES =================
+    #
+    # MEASURED on void-minimal run 46857848360: `FileExistsError: '/.../root/var/service'`. In Void,
+    # `/var/service` is a symlink to `/etc/runit/runsvdir/current` (or `default`); `mkdir` follows
+    # nothing and fails on the existing link. Resolve it: write the enable-link into the REAL directory
+    # the symlink points at, which is where runsvdir actually scans.
     var = tree / "var/service"
-    var.mkdir(parents=True, exist_ok=True)
-    link = var / "easyvm-bootstrap"
+    target = var
+    if var.is_symlink():
+        # The link is ABSOLUTE inside the guest (targets `/etc/runit/...`); resolve it against the tree.
+        link_target = os.readlink(var)
+        resolved = tree / link_target.lstrip("/")
+        if resolved.parent.exists() or resolved.exists():
+            resolved.mkdir(parents=True, exist_ok=True)
+            target = resolved
+        else:
+            # A DANGLING LINK: the runsvdir directory it names is not in this tree. Replace the link
+            # with a real directory so the enable-link has somewhere to live and runsvdir still scans
+            # `/var/service` (which now IS that directory).
+            var.unlink()
+            var.mkdir(parents=True, exist_ok=True)
+    else:
+        var.mkdir(parents=True, exist_ok=True)
+    link = target / "easyvm-bootstrap"
     if link.exists() or link.is_symlink():
         link.unlink()
     link.symlink_to("/etc/sv/easyvm-bootstrap")
