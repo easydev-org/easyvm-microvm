@@ -168,6 +168,28 @@ def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
                  % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), family=boot_family)
     say("boot hook written (family=%s)" % boot_family)
 
+    # = A REAL /etc/machine-id, OR FEDORA RUNS `systemctl preset-all` AND DISABLES OUR UNIT ====
+    #
+    # MEASURED from the fedora-45 LXC rootfs: `/etc/machine-id` contains the literal string
+    # `uninitialized`, and systemd treats that (like an empty id) as "Detected first boot". On first boot
+    # systemd runs `systemctl preset-all`, and fedora's `/usr/lib/systemd/system-preset/99-default-disable.preset`
+    # is `disable *`. So EVERY unit not explicitly enabled BY A PRESET is disabled - including the
+    # `easyvm-bootstrap.service` we enabled by hand in multi-user.target.wants. That is why the guest
+    # reaches `login:` but the unit never runs, and why only fedora of the seven is affected: debian,
+    # ubuntu, arch and opensuse ship no `disable *` preset, and alpine (openrc) and void (runit) do not
+    # use systemd presets at all.
+    #
+    # FIX: write a REAL 32-hex machine-id, so systemd sees "Detected initialized system, this is not the
+    # first boot" and skips preset-all - our enabled unit survives. A real machine-id is the normal state
+    # of a configured machine; every systemd guest gets one, which is harmless and correct.
+    import uuid as _uuid
+    mid = tree / "etc/machine-id"
+    mid.parent.mkdir(parents=True, exist_ok=True)
+    if mid.is_symlink() or mid.exists():
+        mid.unlink()
+    mid.write_text(_uuid.uuid4().hex + "\n")
+    say("machine-id: a real id, so systemd skips first-boot preset-all")
+
     # = THE RESOLVER IS THE DAEMON'S OWN DNS SERVER ====================================
     #
     # THE DAEMON SERVES DNS ON 172.30.0.1, so `/etc/resolv.conf` names only it. A REAL FILE, not the
