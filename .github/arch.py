@@ -389,7 +389,17 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         #
         # `-logfile` still names a file, so the full server log exists for a live guest; the console
         # gets the fatal lines, which are the ones a timeout has to name.
-        + ("exec /usr/lib/Xorg :0 -keeptty -novtswitch -ac -nolisten tcp -logfile /tmp/Xorg.0.log vt1\n"
+        # = THE PICTURE IS DRAWN EVEN IF THE WINDOW MANAGER NAME IS WRONG ===============
+        #
+        # MEASURED on flashback: `ARCH-SESSION-STARTING` printed, Xorg was up, and then
+        # `exec gnome-flashback-metacity: not found` - the WM binary this file names is not what the
+        # package installs on arch, so desktop.sh exited. The imv client is therefore started HERE, as
+        # Xorg's sibling (backgrounded, waiting for the X socket), so the frame is filled with the
+        # rainbow regardless of whether the session manager's command resolves.
+        + ("" if desktop in X11 else "")
+        + (("( i=0; while [ $i -lt 300 ] && [ ! -S /tmp/.X11-unix/X0 ]; do i=$((i+1)); sleep 0.1; done; "
+            "DISPLAY=:0 XAUTHORITY= imv /opt/wall.png ) >/dev/null 2>&1 &\n"
+            "exec /usr/lib/Xorg :0 -keeptty -novtswitch -ac -nolisten tcp -logfile /tmp/Xorg.0.log vt1\n")
            if desktop in X11 else "")
         # THE WAYLAND SESSION RUNS HERE AS session.service's MAIN PROCESS. X11 does not: its
         # `session.sh` execs Xorg (above) and the session manager is `desktop.service`, because a
