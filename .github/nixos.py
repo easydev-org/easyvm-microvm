@@ -266,12 +266,22 @@ def build_rootfs(work: pathlib.Path) -> pathlib.Path:
     # default; `--no-write-lock-file` keeps the build from wanting to commit a lock; `-L` streams the
     # build log so a failure inside a derivation is visible.
     env = dict(os.environ)
-    env.setdefault("NIX_CONFIG", "experimental-features = nix-command flakes\n")
+    # = THE WORK DIRECTORY IS A git CHECKOUT OWNED BY ANOTHER USER =====================
+    # MEASURED on run 46962397019: nix resolves the checkout as a git repo and refuses
+    #   `repository path '...' is not owned by current user`.
+    # Two fixes together: `file:` makes nix treat the flake dir as a PLAIN PATH rather than probing
+    # the enclosing git repo, and the safe.directory entry settles git's own ownership check.
+    env.setdefault("NIX_CONFIG",
+                   "experimental-features = nix-command flakes\n"
+                   "build-users-group =\n")
+    run(["git", "config", "--global", "--add", "safe.directory", str(work)],
+        step="git safe.directory", env=env)
     say("nix build the rootfs tarball")
+    flake_ref = "path:%s#rootfs" % flake_dir
     out = run(["nix", "build", "--no-link", "--print-out-paths", "-L",
                "--extra-experimental-features", "nix-command flakes",
                "--no-write-lock-file",
-               "%s#rootfs" % flake_dir],
+               flake_ref],
               step="nix build rootfs", env=env).strip().splitlines()[-1]
     tarball = pathlib.Path(out) / "tarball" / "nixos-microvm.tar.gz"
     if not tarball.exists():
@@ -281,7 +291,7 @@ def build_rootfs(work: pathlib.Path) -> pathlib.Path:
     toplevel_out = run(["nix", "build", "--no-link", "--print-out-paths",
                         "--extra-experimental-features", "nix-command flakes",
                         "--no-write-lock-file",
-                        "%s#toplevel" % flake_dir],
+                        "path:%s#toplevel" % flake_dir],
                        step="nix build toplevel", env=env).strip().splitlines()[-1]
     say("toplevel: %s" % toplevel_out)
 
