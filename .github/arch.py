@@ -792,7 +792,19 @@ def build(work: pathlib.Path, desktop: str) -> None:
     #     :: There are 3 providers available for initramfs:
     #     Enter a number (default=1):
     #     ... Errors occurred, no packages were upgraded.
-    packages = ["openssh", "e2fsprogs"] + DESKTOP_PACKAGES[desktop]
+    # = `qemu-guest-agent` IS INSTALLED HERE, IN THE ONE pacman TRANSACTION =============
+    #
+    # `guestcfg._guest_agent` installs it too, for every family, and for arch that was a SECOND
+    # `pacman -S` after this one - two transactions, two downloads, and a failure swallowed by an
+    # `except` that only logs `qga_ready: false`. Putting it here means ONE transaction and a
+    # missing agent FAILS THE BUILD instead of being reported as a runtime fact.
+    #
+    # MEASURED: `qemu-guest-agent` is the one package `_guest_agent` had to pass `--disable-sandbox`
+    # for, and it is a plain package in `extra`, so it belongs with the rest of the list.
+    #
+    # `guestcfg._guest_agent` still runs for arch - it is what ENABLES the unit - and its own
+    # install is now a no-op because the package is already present.
+    packages = ["openssh", "e2fsprogs", "qemu-guest-agent"] + DESKTOP_PACKAGES[desktop]
     # AN X11 SESSION NEEDS THE X SERVER AND THE TOOLS THAT SEED ITS ROOT WINDOW.
     #
     # `xorg-xsetroot` is not optional: MEASURED by the shell builder, a window manager alone

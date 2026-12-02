@@ -261,8 +261,11 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     # /lib/modules/*" - is what proves whichever name was right, so a future release that renames it
     # again fails at that check with a clear message rather than half-installing.
     kernel_pkg = "linux-generic" if prefix == "ubuntu" else "linux-image-amd64"
+    # `qemu-guest-agent` IN THE SAME apt TRANSACTION as everything else. `guestcfg` installs it
+    # too for every family; doing it here means ONE transaction and a failure that fails the build
+    # rather than a `qga_ready: false` discovered at run time.
     packages = [kernel_pkg, "initramfs-tools", "udev", "systemd-sysv",
-                "e2fsprogs", "openssh-server"]
+                "e2fsprogs", "openssh-server", "qemu-guest-agent"]
     if desktop:
         # THE SESSION'S OWN PACKAGES ARE THE CALLER'S, and for debian that is one list: xfce.
         packages += ["xfce4", "xfce4-terminal", "lightdm"]
