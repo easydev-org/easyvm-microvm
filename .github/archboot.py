@@ -588,9 +588,9 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
         packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "mesa", "dbus", "feh",
                      "xterm", "fastfetch", "ttf-dejavu", "ttf-liberation"]
     else:
-        # `swaybg` PAINTS THE WAYLAND BACKGROUND (see arch.py session.sh); a bare wlroots compositor
-        # draws nothing, so the frame was mean/spread 0.0 (MEASURED on labwc). sway ignores it.
-        packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation", "swaybg"]
+        # `imv` DRAWS THE RAINBOW FULL-SCREEN ON WAYLAND (see arch.py STARTUP_CLIENT) - the one client
+        # that proves the compositor painted, native to Wayland. `foot` stays as its fallback.
+        packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation", "imv"]
 
     # 1. THE BASE DISK: pull `arch.raw.zst` and unpack it SPARSE to the 128 GiB arch.raw. NO edits.
     raw = work / "arch.raw"

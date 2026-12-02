@@ -171,14 +171,27 @@ XDG_NAME = {
 # `fastfetch` depends on `glibc` and `yyjson` only; the terminal brings the font rendering. The walk
 # asserts "the screen is not black" and "not one flat colour", which a terminal full of text satisfies
 # by construction.
+# = ONE PICTURE, BOTH PROTOCOLS: `imv` =================================================
+#
+# `imv` opens a WINDOW on X11 OR Wayland and draws the rainbow PNG full-screen. It replaces the two
+# separate schemes this file used to carry - `feh --bg-fill` for the X11 root, `swaybg` for a wlroots
+# Wayland background, and a terminal (`xterm`/`foot`) running fastfetch - with ONE client that works
+# on both, proves the session drew by filling the frame with a real image, and needs no
+# wlr-layer-shell (which GNOME/KDE do not implement, so swaybg never worked there).
 STARTUP_CLIENT = """#!/bin/sh
-# Written by arch.py: the client that proves the compositor drew something.
-exec foot -T "ARCH %(upper)s MICROVM" -e fastfetch
+# Written by arch.py: the client that proves the session drew something - a full-screen picture.
+if [ -f /opt/wall.png ] && command -v imv >/dev/null 2>&1; then
+    exec imv /opt/wall.png
+fi
+exec foot -e fastfetch
 """
 
 X11_CLIENT = """#!/bin/sh
-# Written by arch.py: the X11 client that proves the session drew something.
-exec xterm -T "ARCH %(upper)s MICROVM" -geometry 100x40 -e fastfetch
+# Written by arch.py: the X11 client - the same full-screen picture via imv.
+if [ -f /opt/wall.png ] && command -v imv >/dev/null 2>&1; then
+    exec imv /opt/wall.png
+fi
+exec xterm -geometry 100x40 -e fastfetch
 """
 
 SWAY_CONFIG = """# THE BAR IS THE ASSERTION. A compositor that cannot create a backend still reaches a login
@@ -381,31 +394,7 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # THE WAYLAND SESSION RUNS HERE AS session.service's MAIN PROCESS. X11 does not: its
         # `session.sh` execs Xorg (above) and the session manager is `desktop.service`, because a
         # server and a session are two long-running things and one unit can only supervise one.
-        # = A WAYLAND COMPOSITOR DRAWS NOTHING UNTIL A BACKGROUND EXISTS ==================
-        #
-        # MEASURED on arch-labwc run 469205...: labwc started, the marker printed, and the frame was
-        # mean 0.0 / spread 0.0 - a bare wlroots compositor paints no wallpaper. `swaybg` paints an
-        # image (here the same rainbow the X11 roots use), so the frame has variance from the first
-        # pixel. sway configures its own background and needs none.
-        # = swaybg MUST WAIT FOR THE COMPOSITOR'S SOCKET =================================
-        #
-        # MEASURED on labwc run 469205...: starting `swaybg` BEFORE `exec labwc` did nothing - swaybg
-        # needs a Wayland socket that does not exist yet, so it exited and the frame stayed mean 0.0.
-        # A background subshell waits for `$XDG_RUNTIME_DIR/wayland-*` and THEN paints; it survives the
-        # `exec` because it is a separate process already forked.
-        # = AFTER THE SOCKET: PAINT THE WALLPAPER, AND START A CLIENT =====================
-        #
-        # MEASURED on wayfire (72a5d18): the marker printed but the frame was mean 25.0 / spread 0.0 -
-        # wayfire's own background is a flat colour and nothing else drew. Not every compositor runs a
-        # startup client (only labwc/mangowm take `-s`), so the background subshell now, once the
-        # Wayland socket exists, paints the rainbow AND launches the terminal client itself. sway has
-        # its own bar+client and is skipped, exactly as before.
-        + ("" if desktop in X11 else
-           ("( i=0; while [ $i -lt 300 ]; do for s in \"$XDG_RUNTIME_DIR\"/wayland-*; do "
-            "[ -S \"$s\" ] && { i=999; break; }; done; [ $i -eq 999 ] && break; i=$((i+1)); sleep 0.2; done; "
-            "command -v swaybg >/dev/null 2>&1 && [ -f /opt/wall.png ] && "
-            "exec swaybg -i /opt/wall.png ) >/dev/null 2>&1 &\n"
-            if desktop != "sway" else ""))
+
         + ("" if desktop in X11 else "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop)
         + ("" if desktop in X11 else "%s\n" % SESSION_COMMANDS[desktop])
     )
@@ -437,19 +426,10 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
             # RUNTIME DIR FIRST: dbus-run-session puts its socket there and a service has no login.
             "mkdir -p \"$XDG_RUNTIME_DIR\"; chmod 700 \"$XDG_RUNTIME_DIR\"\n"
             "export DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\"\n"
-            # A COLOUR IMAGE, NOT A FLAT COLOUR. MEASURED: `xsetroot -solid` paints ONE colour, so a
-            # session whose window manager and client have not drawn yet is a frame with spread 0.0 -
-            # "not one flat colour" then fails even though X is up. A rainbow PNG behind the session
-            # gives the frame real variance from the first pixel, independent of whether a client has
-            # started. `feh --bg-fill` sets it on the root window; `xsetroot` stays as a fallback for a
-            # tree without feh or the image.
-            "if [ -f /opt/wall.png ] && command -v feh >/dev/null 2>&1; then\n"
-            "  feh --no-fehbg --bg-fill /opt/wall.png 2>/dev/null || true\n"
-            "else xsetroot -solid '#2f4f6f' 2>/dev/null || true; fi\n"
-            "# AND AGAIN AFTER THE WINDOW MANAGER TAKES THE ROOT WINDOW, because it overwrites it.\n"
-            "( for d in 12 25 45; do sleep $d; if [ -f /opt/wall.png ] && command -v feh >/dev/null 2>&1; "
-            "then feh --no-fehbg --bg-fill /opt/wall.png 2>/dev/null || true; "
-            "else xsetroot -solid '#2f4f6f' 2>/dev/null || true; fi; done ) &\n"
+            # THE PICTURE IS THE CLIENT (`imv`, from x11-client.sh below), not a root paint: there is
+            # no `feh`/`xsetroot` here. The X11 client opened after the X socket exists draws the
+            # rainbow full-screen, which is what fills the frame with variance.
+
             "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop +
             # THE TEST CLIENT, IN THE SESSION'S OWN BUS AND DISPLAY: an xterm running fastfetch.
             # Backgrounded with a short delay so the window manager has a chance to take the root
@@ -591,9 +571,8 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
             "    position top\n"
             "    status_command i3status || while true; do echo 'ARCH I3 MICROVM'; sleep 5; done\n"
             "}\n"
-            "exec --no-startup-id sh -c '[ -f /opt/wall.png ] && command -v feh >/dev/null 2>&1 "
-            "&& feh --no-fehbg --bg-fill /opt/wall.png || xsetroot -solid #2f4f6f'\n"
-            "exec --no-startup-id xterm -T 'ARCH I3 MICROVM' -e sh -c 'echo ARCH I3 MICROVM; sleep 3600'\n")
+            "exec --no-startup-id sh -c 'if [ -f /opt/wall.png ] && command -v imv >/dev/null 2>&1;"
+            " then imv /opt/wall.png; fi'\n")
 
     if desktop == "sway":
         cfg = root / "etc/sway"
@@ -869,7 +848,7 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # builder kept it: it is the fallback when the modesetting driver refuses the GPU.
     if desktop in X11:
         packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "xorg-server-xvfb",
-                     "mesa", "feh",
+                     "mesa", "imv",
                      # `dbus-run-session` IS IN `dbus`, and the session manager runs under it.
                      # MEASURED by the shell builder: without a session bus XFCE printed "Unable
                      # to contact settings server" and drew a dialog instead of a desktop.
