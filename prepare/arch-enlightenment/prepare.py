@@ -15,11 +15,11 @@
 
 = THE BUILD ===========================================================================
 
-    .github/arch.py .github/arch.py enlightenment
+    .github/archboot.py .github/archboot.py enlightenment
 
 = THE TAGS ============================================================================
 
-arch.qcow2                         rootfs-arch-enlightenment-disk
+arch.raw                           rootfs-arch-enlightenment-disk
 
     ONE TAG PER FILE. They are independent downloads - the disk is the big one - and a re-push of an
     unchanged kernel transfers nothing because the registry already has that digest.
@@ -37,9 +37,9 @@ from easyvm.assets import push_many
 from easyvm.oci import Registry
 
 # THE FILES THIS ARTIFACT PRODUCES, and the tag each one publishes to.
-OUTPUTS = [('rootfs-arch-enlightenment-disk', 'arch.qcow2')]
+OUTPUTS = [('rootfs-arch-enlightenment-disk', 'arch.raw')]
 
-BUILD_SCRIPT = '.github/arch.py'
+BUILD_SCRIPT = '.github/archboot.py'
 # THE VARIABLE THE SCRIPT READS FOR ITS VARIANT, and the value: `DESKTOP=gnome`, `DESKTOP=1`, or
 # nothing at all for a distribution with one build.
 BUILD_ENV = {'DESKTOP': 'enlightenment'}

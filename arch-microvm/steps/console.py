@@ -9,7 +9,7 @@ GENERATED FROM `alpine-microvm/steps/console.walk` BY `.github/walk-to-python.py
 
 WHAT IT DOES
 
-    needs   microvm-bzImage, arch.qcow2
+    needs   microvm-bzImage, arch.raw
 
     THE KERNEL IS SHARED AND HAS NO INITRAMFS. `microvm-bzImage` is built once by
     `.github/kernel.py` from Linux 7.3.7 with Firecracker's microvm config, whose `=m: 0` means every
@@ -37,7 +37,7 @@ from easyvm.progress import step as log_step
 
 # THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
 # ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
-NEEDS = ['microvm-bzImage', 'arch.qcow2']
+NEEDS = ['microvm-bzImage', 'arch.raw']
 
 # THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
 # UNDER TCG.
@@ -53,7 +53,7 @@ NEEDS = ['microvm-bzImage', 'arch.qcow2']
 # accelerator, and a boot that never reached a QMP socket within the budget.
 MACHINE = 'microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off'
 
-DISK = 'arch.qcow2'
+DISK = 'arch.raw'
 BOOT_TIMEOUT = 180
 # THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
 #
@@ -114,7 +114,7 @@ ARGS = ["-machine", MACHINE] + [
     '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
     # and the CONSOLE, which the daemon reads as a file
     '-serial', 'file:console.log',
-    '-drive', 'file=arch.qcow2,if=none,format=qcow2,discard=unmap,id=target',
+    '-drive', 'file=arch.raw,if=none,format=raw,discard=unmap,id=target',
     '-device', 'virtio-blk-device,drive=target',
     '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no',
     '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01',

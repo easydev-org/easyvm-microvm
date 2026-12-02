@@ -4,7 +4,7 @@ name: arch-flashback
 #
 # ONE WORKFLOW PER RUNNABLE ARTIFACT, because each is ONE BUILD OF ONE THING:
 #
-#     prepare   .github/arch.py .github/arch.py flashback
+#     prepare   .github/archboot.py .github/archboot.py flashback
 #     install   boots the three files and asserts on the desktop it painted
 #
 # A MATRIX IN ONE FILE COULD NOT EXPRESS THIS. The rows would carry a different build command AND a
@@ -41,6 +41,26 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
       options: --cap-add NET_RAW
+    services:
+      daemon:
+        image: ghcr.io/easydev-org/easyvm:${{ vars.EASYVM_DAEMON_TAG || 'v0.0.5-rc' }}
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        options: >-
+          --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN --cap-add NET_RAW
+        env:
+          HOME: /work
+        volumes:
+          - ${{ github.workspace }}:/work
+        ports:
+          - 8080:8080
+    env:
+      EASYVM_HTTP: http://daemon:8080
+      EASYVM_DAEMON: http://daemon:8080
+      EASYVM_WORK: ${{ github.workspace }}
+      EASYVM_DAEMON_WORK: /work
+      EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - name: build and publish
@@ -64,9 +84,10 @@ jobs:
             export GITHUB_TOKEN="${{ github.token }}"
             export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
             # THE BUILD SCRIPT RESOLVES ITSELF UNDER `<work>/.github/`, so the checkout IS the work
-            # directory: `.github/arch.py` then needs no copy.
+            # directory: `.github/archboot.py` then needs no copy.
             cd "$GITHUB_WORKSPACE"
-            PYTHONUNBUFFERED=1 python3 prepare/arch-flashback/prepare.py --work "$GITHUB_WORKSPACE"
+            PYTHONPATH="$GITHUB_WORKSPACE/.github:$GITHUB_WORKSPACE" \
+              PYTHONUNBUFFERED=1 python3 prepare/arch-flashback/prepare.py --work "$GITHUB_WORKSPACE"
 
   install:
     needs: prepare
@@ -88,7 +109,7 @@ jobs:
           {
             "name": "arch-flashback",
             "script": "prepare/arch-flashback/walkthrough.py",
-            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.qcow2": "rootfs-arch-flashback-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.raw": "rootfs-arch-flashback-disk"},
             "pull": "",
             "out": "",
             "publish": "",

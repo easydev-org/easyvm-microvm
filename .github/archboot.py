@@ -178,13 +178,16 @@ systemctl enable qemu-guest-agent 2>/dev/null || true
 # published 407 MiB with the cleanup in place, so the `pacman -Scc` line was blocking or being
 # skipped and the four `rm`s after a `set -e` never ran. The plain `rm`s are first and need no input;
 # the cache is a directory, so it is emptied the same way rather than by pacman's own prompt.
-echo "EASYVM-DU-BEFORE $(du -sm /usr 2>/dev/null | cut -f1) MiB usr" > /dev/console
-rm -rf /usr/share/locale/* /usr/share/man/* /usr/share/doc/* 2>/dev/null || true
-rm -rf /usr/share/vim 2>/dev/null || true
-echo "EASYVM-DU-AFTER $(du -sm /usr 2>/dev/null | cut -f1) MiB usr" > /dev/console
-rm -rf /usr/share/vim/vim*/doc 2>/dev/null || true
-rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/* 2>/dev/null || true
-rm -rf /var/log/* /tmp/* 2>/dev/null || true
+# = NOTHING IS DELETED FROM THE DISTRIBUTION'S ROOT FILESYSTEM =====================
+#
+# AN EARLIER VERSION removed `usr/share/{man,doc,info,vim}` and the pacman sync database to shrink the
+# image by ~150 MiB. Those are documentation directories whose only consumer is a person, and the test
+# of "completely useless" turned out to be one this build should not make: what a distribution ships
+# is the distribution, and a guest that is missing its man pages is a guest whose behaviour changed
+# for a reason the published artifact does not record.
+#
+# SO THE TREE IS WHAT LXC PUBLISHED, plus the packages this seeder installs and the account it makes.
+# The published size is the price of that, and it is honest.
 # FLUSH BEFORE THE MARKER: the disk is about to be read on another machine, and page cache that never
 # reached the block device is a disk that lost the cleanup. `sync` is the syscall; the marker follows
 # it, so a caller that sees EASYVM-SEED-DONE knows the bytes are on the medium.
@@ -270,11 +273,18 @@ async def build(work: pathlib.Path, desktop: str) -> None:
         ],
         script=seeder(desktop, packages), family="systemd", boot_marker="Linux version")
 
-    out = work / "arch.qcow2"
-    run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", "-c", str(raw), str(out)],
-        step="qemu-img convert")
-    raw.unlink(missing_ok=True)
-    say("done: arch.qcow2 (%.0f MiB, DESKTOP=%s)" % (out.stat().st_size >> 20, desktop))
+    # = THE DISK STAYS RAW AND SPARSE, AND `push_many` MAKES IT `.raw.zst` ==============
+    #
+    # A qcow2 was the wrong shape for this repository's own consumer: `pull` UNPACKS a `+zstd` layer
+    # into the plain disk it boots, so a qcow2 is one conversion away from what the guest needs and
+    # costs a decompress-and-convert on every leg. `assets.push_many` compresses with zstd and marks
+    # the layer `+zstd`; `oci.pull` sees that and writes the plain file back, sparse.
+    #
+    # THE RAW FILE IS SPARSE ALREADY - `mke2fs -d` writes only the blocks it fills - and zstd reads
+    # the holes as zeros, which is what makes the published size proportional to the DATA rather than
+    # to the 16 GiB virtual size.
+    say("done: %s (%.0f MiB allocated of 16 GiB sparse, DESKTOP=%s)"
+        % (raw.name, raw.stat().st_blocks * 512 / 1048576, desktop))
 
 
 def main() -> int:

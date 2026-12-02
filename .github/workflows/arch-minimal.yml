@@ -4,7 +4,7 @@ name: arch-minimal
 #
 # ONE WORKFLOW PER RUNNABLE ARTIFACT, because each is ONE BUILD OF ONE THING:
 #
-#     prepare   .github/arch.py .github/arch.py 0
+#     prepare   .github/archboot.py .github/archboot.py 0
 #     install   boots the three files and asserts on its console
 #
 # A MATRIX IN ONE FILE COULD NOT EXPRESS THIS. The rows would carry a different build command AND a
@@ -31,24 +31,10 @@ permissions:
   checks: write
 
 jobs:
-  # = THE BUILD BOOTS A MACHINE, SO IT NEEDS THE DAEMON ================================
-  #
-  # MEASURED history: `.github/arch.py` installed packages with `chroot`, and every special case in it
-  # was a symptom of running a package manager on a host it does not belong to - `--disable-sandbox`,
-  # a hand-written /etc/mtab, a keyring init, a mknod'd /dev/null, a machine-id written by hand.
-  #
-  # THE NEW FLOW WRITES FILES INTO THE UNPACKED TREE (no chroot, no mount), builds the ext4 with
-  # `mke2fs -d` (no mount), and BOOTS THE GUEST so `pacman` runs on a real machine. Booting needs
-  # `/dev/kvm`, which lives on the daemon service - the same container the install stage uses.
-  #
-  # = THE ORDER THAT MATTERS: SHARE FIRST, THEN BOOT ===================================
-  #
-  # The seeder is PUT INTO THE DAEMON'S SHARE BEFORE `launch`. The guest has no network until it is
-  # up, so a script that arrived after the boot would arrive after the oneshot that needs it.
   prepare:
     if: inputs.only != 'install'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     container:
       image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
       credentials:
@@ -57,17 +43,12 @@ jobs:
       options: --cap-add NET_RAW
     services:
       daemon:
-        # THE ENGINE'S IMAGE, WHOSE CMD IS `serve --work /work --http :8080`, AND THE THREE DEVICES
-        # A BOOT NEEDS: /dev/kvm for the guest, /dev/net/tun for its tap, NET_ADMIN to configure it.
         image: ghcr.io/easydev-org/easyvm:${{ vars.EASYVM_DAEMON_TAG || 'v0.0.5-rc' }}
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
         options: >-
           --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN --cap-add NET_RAW
-        # `HOME=/work` SO THE SHARE IS A DIRECTORY THE JOB CAN WRITE TO. The daemon's default share
-        # is `$HOME/shared`; with HOME=/work that is `/work/shared`, which is the volume the job and
-        # the daemon both mount - so the seeder is a plain `open()` here, not an API call.
         env:
           HOME: /work
         volumes:
@@ -82,22 +63,7 @@ jobs:
       EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
-      - name: the shared microvm kernel, which the guest boots
-        run: |
-          set -eu
-          python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
-          export GITHUB_TOKEN="${{ github.token }}"
-          export PYTHONPATH="$GITHUB_WORKSPACE"
-          PYTHONUNBUFFERED=1 python3 - <<'KA'
-          import asyncio, os, pathlib
-          from easyvm.oci import Registry
-          reg = Registry("ghcr.io", os.environ["EASYVM_PUBLISH_REPOSITORY"],
-                         token=os.environ["GITHUB_TOKEN"])
-          out = pathlib.Path(os.environ["EASYVM_WORK"]) / "microvm-bzImage"
-          reg.pull("microvm-bzImage", out)
-          print("kernel:", out.stat().st_size, "bytes")
-          KA
-      - name: boot the guest, seed it, and publish the disk
+      - name: build and publish
         uses: easydev-org/easyactions/log-stream@main
         with:
           token: ${{ github.token }}
@@ -106,30 +72,22 @@ jobs:
           max_bytes: "60000"
           command: |
             set -eu
+            # THE TOKEN AND THE PACKAGE GO IN EXPLICITLY, AND LEAVING THEM OUT COST A RUN.
+            #
+            # MEASURED (run 46179720566): the build finished - `done: alpine-vmlinuz, ...` with
+            # 12/10/74 MiB - and every one of the three pushes answered
+            #
+            #     a push needs a token; set GITHUB_TOKEN or pass token=
+            #
+            # because a `uses:` step does not inherit the job's `env:`, and the token was never
+            # exported into the shell the action runs.
             export GITHUB_TOKEN="${{ github.token }}"
             export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
-            export PYTHONPATH="$GITHUB_WORKSPACE/.github:$GITHUB_WORKSPACE"
+            # THE BUILD SCRIPT RESOLVES ITSELF UNDER `<work>/.github/`, so the checkout IS the work
+            # directory: `.github/archboot.py` then needs no copy.
             cd "$GITHUB_WORKSPACE"
-            python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
-            # 1-3: unpack, write files, make the disk - None of these boots anything or mounts anything
-            #      beyond what the tree needs; they live in archboot.py so this step is one call.
-            # 4-7: put the seeder in the share, boot, wait for EASYVM-SEED-DONE, power off.
-            PYTHONUNBUFFERED=1 python3 .github/archboot.py --work "$EASYVM_WORK" --desktop 0
-            # 8: publish.
-            PYTHONUNBUFFERED=1 python3 - <<'PUB'
-            import asyncio, os, pathlib
-            from easyvm.assets import push_many
-            from easyvm.oci import Registry
-            work = pathlib.Path(os.environ["EASYVM_WORK"])
-            disk = work / "arch.qcow2"
-            if not disk.exists():
-                raise SystemExit("no arch.qcow2 was produced")
-            reg = Registry("ghcr.io", os.environ["EASYVM_PUBLISH_REPOSITORY"],
-                           token=os.environ["GITHUB_TOKEN"])
-            for tag, digest in asyncio.run(
-                    push_many(reg, [("rootfs-arch-minimal-disk", disk)])).items():
-                print("  %s -> %s" % (tag, digest))
-            PUB
+            PYTHONPATH="$GITHUB_WORKSPACE/.github:$GITHUB_WORKSPACE" \
+              PYTHONUNBUFFERED=1 python3 prepare/arch-minimal/prepare.py --work "$GITHUB_WORKSPACE"
 
   install:
     needs: prepare
@@ -151,7 +109,7 @@ jobs:
           {
             "name": "arch-minimal",
             "script": "prepare/arch-minimal/walkthrough.py",
-            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.qcow2": "rootfs-arch-minimal-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.raw": "rootfs-arch-minimal-disk"},
             "pull": "",
             "out": "",
             "publish": "",

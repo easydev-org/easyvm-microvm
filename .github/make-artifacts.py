@@ -105,7 +105,7 @@ MINIMAL_FILES = {
     "void-musl": ["void-musl.qcow2"],
     # arch still ships its own kernel: `.github/arch.py` installs `linux` and builds an initramfs
     # because arch's kernel has modules. It is the one row left that is not `pkgdistro.py`.
-    "arch": ["arch.qcow2"],
+    "arch": ["arch.raw"],
     "netbsd": ["netbsd-MICROVM", "netbsd.qcow2"],
 }
 
@@ -122,7 +122,8 @@ MINIMAL_FILES = {
 # next argument - cannot happen in a list passed to `subprocess`.
 BUILDERS = {
     "alpine": (".github/pkgdistro.py", "DISTRO", "alpine"),
-    "arch": (".github/arch.py", "DESKTOP", "0"),
+    # BOOTS the guest so its own pacman runs on a real machine - see `.github/archboot.py`.
+    "arch": (".github/archboot.py", "DESKTOP", "0"),
     "freebsd": (".github/freebsd.py", None, None),
     "netbsd": (".github/netbsd.py", None, None),
     # = THE PACKAGE-MANAGER DISTRIBUTIONS ALL GO THROUGH ONE BUILDER ===================
@@ -293,7 +294,7 @@ jobs:
         username: ${{{{ github.actor }}}}
         password: ${{{{ secrets.GITHUB_TOKEN }}}}
       options: --cap-add NET_RAW
-    steps:
+{daemon_services}    steps:
       - uses: actions/checkout@v4
 {extra_steps}      - name: build and publish
         uses: easydev-org/easyactions/log-stream@main
@@ -318,7 +319,7 @@ jobs:
             # THE BUILD SCRIPT RESOLVES ITSELF UNDER `<work>/.github/`, so the checkout IS the work
             # directory: `.github/{build_script}` then needs no copy.
             cd "$GITHUB_WORKSPACE"
-            PYTHONUNBUFFERED=1 python3 prepare/{artifact}/prepare.py --work "$GITHUB_WORKSPACE"
+{build_command}
 
   install:
     needs: prepare
@@ -360,7 +361,9 @@ def tag_for(artifact: str, filename: str) -> str:
     """
     if filename == "microvm-bzImage":
         return "microvm-bzImage"
-    if filename.endswith(".qcow2"):
+    # A DISK IS `-disk`, WHATEVER CONTAINER IT ARRIVES IN. `.raw` is what this build now publishes
+    # (zstd's `+zstd` layer is the transport, not the file), so the suffix is not the whole test.
+    if filename.endswith(".qcow2") or filename.endswith(".raw"):
         return "rootfs-%s-disk" % artifact
     return "rootfs-%s-%s" % (artifact, filename.split("-", 1)[-1])
 
@@ -409,12 +412,52 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "          makefs -t ffs -s 8m /tmp/probe.img /etc 2>&1 | tail -2\n"
         )
 
+    # = A BUILD THAT BOOTS A GUEST NEEDS THE DAEMON, AND ONLY ARCH DOES SO FAR =========
+    #
+    # MEASURED: `.github/arch.py` is the chroot builder; `.github/archboot.py` boots the guest so its
+    # own `pacman` runs on a real machine. That needs `/dev/kvm`, which lives on the daemon service -
+    # the same container the install stage already starts.
+    boots = build_script.endswith("archboot.py")
+    daemon_services = ""
+    build_command = ('            PYTHONUNBUFFERED=1 python3 prepare/%s/prepare.py '
+                     '--work "$GITHUB_WORKSPACE"' % artifact)
+    if boots:
+        daemon_services = (
+            "    services:\n"
+            "      daemon:\n"
+            "        image: ghcr.io/easydev-org/easyvm:${{ vars.EASYVM_DAEMON_TAG || 'v0.0.5-rc' }}\n"
+            "        credentials:\n"
+            "          username: ${{ github.actor }}\n"
+            "          password: ${{ secrets.GITHUB_TOKEN }}\n"
+            "        options: >-\n"
+            "          --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN --cap-add NET_RAW\n"
+            "        env:\n"
+            "          HOME: /work\n"
+            "        volumes:\n"
+            "          - ${{ github.workspace }}:/work\n"
+            "        ports:\n"
+            "          - 8080:8080\n"
+            "    env:\n"
+            "      EASYVM_HTTP: http://daemon:8080\n"
+            "      EASYVM_DAEMON: http://daemon:8080\n"
+            "      EASYVM_WORK: ${{ github.workspace }}\n"
+            "      EASYVM_DAEMON_WORK: /work\n"
+            "      EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}\n"
+        )
+        # THROUGH `prepare.py`, NOT archboot DIRECTLY: prepare.py is what calls the builder AND
+        # publishes what it produced (`OUTPUTS`). Calling archboot here would build a disk and never
+        # push it, leaving the install stage a missing tag.
+        build_command = ('            PYTHONPATH="$GITHUB_WORKSPACE/.github:$GITHUB_WORKSPACE" \\\n'
+                         '              PYTHONUNBUFFERED=1 python3 prepare/%s/prepare.py '
+                         '--work "$GITHUB_WORKSPACE"' % artifact)
+
     assets = ", ".join('"%s": "%s"' % (f, t) for t, f in all_tags)
     (pathlib.Path(".github/workflows") / (artifact + ".yml")).write_text(WORKFLOW.format(
         artifact=artifact, build_line=("%s %s" % (build_script, build_line.replace("`", ""))).strip(),
         assert_what=walk_shape, build_timeout=60, install_timeout=45,
         disk_gb="12", build_script=pathlib.Path(build_script).name,
         assets="{" + assets + "}", extra_steps=extra,
+        daemon_services=daemon_services, build_command=build_command,
     ))
     print("WROTE prepare/%-28s %d file(s) -> %d tag(s)" % (artifact, len(files), len(outputs)))
 
