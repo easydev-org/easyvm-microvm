@@ -462,20 +462,29 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
                         overlay=False, timeout_sec=10 * 60)
         step.note("qemu answered")
 
-    # 3. WAIT FOR QGA, then DRIVE THE GUEST entirely through it.
+    # 3. WAIT FOR QGA BY USING IT. A state flag can be absent in the client's own version (the CI
+    # container is easyvm-client v0.0.5, whose AsyncEasyVM has no qga() and whose state may omit
+    # qga_ready), so the honest test is to SEND a command through the daemon's `qga` endpoint and read
+    # the answer. `_post` exists on every client version.
+    async def qga_raw(cmd: str, timeout: float = 120.0) -> dict:
+        return await vm._post({"command": "qga", "text": cmd, "timeout_sec": int(timeout)})
+
     async with budget(10 * 60, "the guest agent answers") as step:
         while True:
-            st = await vm.state()
-            if st.get("qga_ready"):
-                break
-            step.note("waiting for qemu-guest-agent; state=%r" % (st.get("status"),))
+            try:
+                doc = await qga_raw("true", timeout=20)
+                if int(doc.get("status") or 0) == 0:
+                    break
+            except Exception as e:  # noqa: BLE001 - any refusal means "not yet"
+                step.note("qga not ready: %s" % e)
             await step.sleep(3)
     say("qemu-guest-agent is up")
 
     async def run_in_guest(cmd: str, timeout: float = 120.0, step_name: str = "") -> str:
-        res = await vm.qga(cmd, timeout=timeout)
-        say("qga[%s] status=%d" % (step_name or cmd[:40], res.status))
-        return res.output
+        doc = await qga_raw(cmd, timeout=timeout)
+        status = int(doc.get("status") or 0)
+        say("qga[%s] status=%d" % (step_name or cmd[:40], status))
+        return doc.get("output") or ""
 
     # 3a. the session files, written by the guest (no host-side image edit)
     session = _session_staging(desktop)
