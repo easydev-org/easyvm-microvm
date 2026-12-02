@@ -144,6 +144,23 @@ def write_files(tree: pathlib.Path, desktop: str) -> None:
     conf.write_text("\n".join(out) + "\n")
     say("pacman.conf: SigLevel = Never (throwaway HTTPS build guest)")
 
+    # = A FAST MIRROR, BECAUSE THE TREE'S OWN LIST WENT TO A STALLED ONE =================
+    #
+    # MEASURED on arch-i3 run 46849139074: the desktop install failed retrieval with
+    #
+    #     error: failed retrieving file 'xorg-server-...pkg.tar.zst' from mirrors.kernel.org :
+    #            Operation too slow. Less than 1 bytes/sec transferred the last 10 seconds
+    #
+    # - a mirror that answered the index and then stalled on the packages, not a signature or a
+    # missing package. `geo.mirror.pkgbuild.com` is Arch's own CDN redirector, so one line reaches a
+    # mirror near the runner rather than whichever host the LXC image happened to bake in.
+    mirrorlist = tree / "etc/pacman.d/mirrorlist"
+    mirrorlist.parent.mkdir(parents=True, exist_ok=True)
+    mirrorlist.write_text(
+        "# Written by archboot: one CDN mirror, not the frozen list the LXC image shipped.\n"
+        "Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n")
+    say("mirrorlist: geo.mirror.pkgbuild.com (Arch CDN)")
+
     # = A DESKTOP GUEST MUST START ITS SESSION, AND NOTHING ELSE DOES THAT =============
     #
     # MEASURED on arch-i3 run 46847901798: the guest booted, sshd answered, `login:` appeared on the
@@ -179,8 +196,19 @@ set -eux
 # NO KEYRING BOOTSTRAP: `write_files` wrote `SigLevel = Never` into this build guest's pacman.conf,
 # because a tree whose trust anchors predate the current master keys cannot certify them, and the
 # import prompts it raises would stall a oneshot with no terminal. The guest fetches over HTTPS from
-# the official mirror and powers off; signatures add nothing it can act on.
-pacman -Syu --noconfirm --needed %s
+# the official mirror and powers off; signatures add nothing it can act on.# = A MIRROR THAT STALLS IS RETRIED, BECAUSE THE BUILD IS ONE SHOT AND THE MIRROR IS NOT OURS ===
+#
+# MEASURED on run 46849139074: `mirrors.kernel.org` served the index and then transferred <1 B/s, so
+# `pacman` gave up on the packages and the whole build failed on a transient. `--disable-download-timeout`
+# stops pacman's own 10 s stall kill, and the loop re-runs the transaction twice more: a mirror that is
+# slow for a moment should cost a retry, not a rebuild.
+i=0
+until pacman -Syu --noconfirm --needed --disable-download-timeout %s; do
+    i=$((i+1))
+    [ $i -ge 3 ] && { echo "pacman failed 3 times"; exit 1; }
+    echo "pacman retry $i"
+    sleep 5
+done
 # THE ACCOUNT, ON THE REAL MACHINE (its own useradd, its own /etc/shadow)
 id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s
 echo '%s:%s' | chpasswd
