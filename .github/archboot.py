@@ -305,11 +305,11 @@ i=0
 until pacman -S --noconfirm --needed --disable-download-timeout %s; do
     i=$((i+1)); [ $i -ge 3 ] && exit 1; echo "pacman retry $i"; sleep 5
 done
-systemctl enable %s 2>/dev/null || true
+# NO poweroff HERE: the base `easyvm-bootstrap.service` runs this script and, on exit 0, prints
+# EASYVM-BOOTSTRAP-DONE itself; `run_marker` sees that and powers the machine off. A second `poweroff`
+# inside the script would race the unit that is still writing its marker.
 sync
-echo %s > /dev/console
-systemctl poweroff
-""" % (pkg, "easyvm-desktop" , DESKTOP_MARKER)
+""" % (pkg)
 
 
 def _debugfs_write(image: pathlib.Path, guest_path: str, data: bytes, mode: int = 0o644) -> None:
@@ -383,7 +383,23 @@ WantedBy=multi-user.target
 
 
 async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathlib.Path) -> None:
-    """Build `desktop` on top of the published `arch-minimal` disk. See `build()`'s branch."""
+    """Build `desktop` on the published `arch-minimal` disk. See `build()`'s branch.
+
+    = REUSE THE PROVEN BOOT HOOK, DO NOT INJECT A NEW UNIT ==============================
+    #
+    # The base disk ALREADY carries `easyvm-bootstrap.service` (and its runner), which fetches
+    # `easyvm-bootstrap.sh` from the bridge and runs it - the mechanism every Linux guest here uses.
+    # Injecting a NEW unit never worked: a hand-written unit in multi-user/sysinit wants, whether a
+    # symlink (`debugfs symlink` is broken in 1.47.2), a hard link, or a regular file, did not run (no
+    # ExecStartPre echo in runs 46899540242 / 46900456948). So the base hook is simply RE-ARMED:
+    #
+    #   1. debugfs `rm /var/lib/easyvm-bootstrapped`  - un-gate the existing unit (RELIABLE: verified)
+    #   2. the DESKTOP script is served as <work>/shared/easyvm-bootstrap.sh - what the hook fetches
+    #   3. boot; the existing unit fetches and runs the desktop script; it prints EASYVM-BOOTSTRAP-DONE
+    #
+    # The session files (autologin + session.service + /opt/session.sh) are still INJECTED with debugfs,
+    # because those ARE just files - only the unit-loading was the fragile part, and it is not needed now.
+    """
     from easyvm.oci import Registry
     import arch as _arch
 
@@ -406,11 +422,23 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
         say("unpacking the base disk (zstd -d --sparse)")
         run(["zstd", "-d", "-q", "-f", "--sparse", str(packed_in), "-o", str(raw)], step="zstd -d")
 
-    # 2. INJECT the session files, the desktop bootstrap and its unit (debugfs, no mount).
-    say("injecting the desktop session + bootstrap into %s (debugfs)" % raw.name)
-    _inject_desktop(raw, desktop, packages)
+    # 2a. INJECT the SESSION FILES only (files debugfs writes reliably), not a unit.
+    say("injecting the desktop session files into %s (debugfs)" % raw.name)
+    for rel, text in _session_staging(desktop).items():
+        _debugfs_write(raw, rel, text.encode(), 0o755 if rel.endswith(".sh") else 0o644)
 
-    # 3. BOOT and install the desktop packages; wait for the DESKTOP marker.
+    # 2b. RE-ARM the existing base hook: delete its marker so it runs once more, then serve the DESKTOP
+    #     script where it fetches from.
+    r = subprocess.run(["debugfs", "-w", "-R", "rm /var/lib/easyvm-bootstrapped", str(raw)],
+                       capture_output=True, text=True)
+    say("removed the base marker (re-arming easyvm-bootstrap.service): %s"
+        % ((r.stdout or "").strip().splitlines()[-1:] or "ok"))
+    shared = work / "shared"
+    shared.mkdir(parents=True, exist_ok=True)
+    (shared / "easyvm-bootstrap.sh").write_text(_desktop_bootstrap(desktop, packages))
+    (shared / "easyvm-bootstrap.sh").chmod(0o755)
+
+    # 3. BOOT; the existing unit fetches the desktop script and runs it; wait for its own DONE marker.
     vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
                      work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
     await seedboot.run_marker(
@@ -428,7 +456,7 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
             "-kernel", kernel.name,
             "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
         ],
-        marker=DESKTOP_MARKER,
+        marker=seedboot.DONE,
         timeout=45 * 60)
 
     # 4. PUBLISH the sparse raw as a zstd stream (the transport sends apparent bytes).
