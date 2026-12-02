@@ -164,7 +164,10 @@ systemctl enable qemu-guest-agent 2>/dev/null || true
 # published 407 MiB with the cleanup in place, so the `pacman -Scc` line was blocking or being
 # skipped and the four `rm`s after a `set -e` never ran. The plain `rm`s are first and need no input;
 # the cache is a directory, so it is emptied the same way rather than by pacman's own prompt.
+echo "EASYVM-DU-BEFORE $(du -sm /usr 2>/dev/null | cut -f1) MiB usr" > /dev/console
 rm -rf /usr/share/locale/* /usr/share/man/* /usr/share/doc/* 2>/dev/null || true
+rm -rf /usr/share/vim 2>/dev/null || true
+echo "EASYVM-DU-AFTER $(du -sm /usr 2>/dev/null | cut -f1) MiB usr" > /dev/console
 rm -rf /usr/share/vim/vim*/doc 2>/dev/null || true
 rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/* 2>/dev/null || true
 rm -rf /var/log/* /tmp/* 2>/dev/null || true
