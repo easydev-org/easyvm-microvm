@@ -407,7 +407,12 @@ def _enable_sshd(root: pathlib.Path, family: str) -> None:
         # them in fstab mounts them TWICE and the second attempt is what fails.
         #
         # THE ROOT IS THE ONE LINE THAT MATTERS, and `rc` aborts without it.
-        _write(root, "etc/fstab", "/dev/ld0a\t/\tffs\trw\t1 1\n")
+        # PASS = 0: NO fsck ON THIS ROOT. MEASURED after the build began BOOTING its own disk (the BSD
+        # bootstrap step): the prepare-stage boot mounts the FFS read-write and writes to it, so on the
+        # install boot `fsck` found a not-clean filesystem and answered `Automatic file system check
+        # failed; help!`, aborting multiuser. A FFS written by `makefs` and cleanly unmounted needs no
+        # pass-1 check - `pass 0` is the correct statement of that, and `rc` still mounts it.
+        _write(root, "etc/fstab", "/dev/ld0a\t/\tffs\trw\t0 0\n")
         log("  /etc/fstab written (root on /dev/ld0a, ffs)")
 
         ttys = root / "etc/ttys"

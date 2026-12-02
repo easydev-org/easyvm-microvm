@@ -310,7 +310,8 @@ def configure(root: pathlib.Path, hostname: str, user: str, password: str) -> No
     #
     # `procfs` stays: `options PROCFS` is in this config, and sshd and ps want `/proc`.
     write(root, "etc/fstab", "\n".join([
-        "/dev/vtbd0\t/\tufs\trw\t1 1",
+        # PASS 0: no fsck on a root that the build itself boots and writes (see guestcfg bsd note).
+        "/dev/vtbd0\t/\tufs\trw\t0 0",
         "devfs\t/dev\tdevfs\trw\t0 0",
         "procfs\t/proc\tprocfs\trw\t0 0",
     ]) + "\n")
