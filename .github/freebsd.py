@@ -561,7 +561,7 @@ def main() -> int:
     allocated = raw.stat().st_blocks * 512 / 1048576
     say("compressing %s (%.0f MiB allocated) -> .zst" % (raw.name, allocated))
     packed = raw.with_name(raw.name + ".zst")
-    run(["zstd", "-T0", "-3", "-q", "-f", "-o", str(packed), str(raw)], step="zstd")
+    run(["zstd", "-T0", "-12", "-q", "-f", "-o", str(packed), str(raw)], step="zstd")
     seedboot.assert_published_size(packed)
     raw.unlink(missing_ok=True)
     say("done: %s (%.0f MiB allocated, %.0f MiB on the wire)"
