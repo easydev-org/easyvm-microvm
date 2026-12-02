@@ -364,6 +364,18 @@ async def build(work: pathlib.Path, distro: str) -> None:
     tree = unpack_source(work, distro, spec)
     write_files(tree, distro, spec)
 
+    # = THE BOOTSTRAP IS ALSO ON THE DISK, FOR A GUEST THAT CANNOT FETCH =================
+    #
+    # MEASURED on void-minimal run 46864577505: `/opt/easyvm-bootstrap.sh` was NOT in the disk, so
+    # the hook's local fallback could not fire and the guest retried fetch 30 times to code=000. The
+    # copy must be written BEFORE `mke2fs -d` snapshots the tree - `seedboot.run` writes it only to the
+    # live `tree` directory, which is too late. So it is written here, from the same script text.
+    script = bootstrap_script(distro, spec)
+    local = tree / "opt/easyvm-bootstrap.sh"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text(script)
+    local.chmod(0o755)
+
     # THE DISK, FROM THE DIRECTORY. `-d` is ext4's own "populate from a tree" - no mount anywhere.
     raw = work / (prefix + ".raw")
     run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
@@ -387,7 +399,7 @@ async def build(work: pathlib.Path, distro: str) -> None:
             "-kernel", kernel.name,
             "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
         ],
-        script=bootstrap_script(distro, spec), family=init_family(distro, spec),
+        script=script, family=init_family(distro, spec),
         boot_marker="Linux version",
         allow_skip=False)
 
