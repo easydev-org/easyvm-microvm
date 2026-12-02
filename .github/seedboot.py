@@ -146,7 +146,7 @@ fetch() {
 }
 # WAIT FOR A LEASE: network.target is up-but-no-address; the fetch needs the bridge's 172.30.x.
 j=0; while [ $j -lt 120 ]; do
-    (ip -4 addr show eth0 2>/dev/null || ifconfig eth0 2>/dev/null) | grep -q "inet 172.30." && break
+    (ip -4 addr 2>/dev/null || ifconfig -a 2>/dev/null) | grep -q "inet 172.30." && break
     j=$((j+1)); sleep 1
 done
 i=0
@@ -327,7 +327,7 @@ if [ -f /var/lib/easyvm-bootstrapped ]; then exec sleep infinity; fi
 # interface to carry a 172.30.x address (the bridge), up to 120 s, THEN fetch.
 j=0
 while [ $j -lt 120 ]; do
-    if (ip -4 addr show eth0 2>/dev/null || ifconfig eth0 2>/dev/null) | grep -q "inet 172.30."; then break; fi
+    if (ip -4 addr 2>/dev/null || ifconfig -a 2>/dev/null) | grep -q "inet 172.30."; then break; fi
     j=$((j+1)); sleep 1
 done
 SER=/dev/console
@@ -439,17 +439,25 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
     # is a tree whose unpack failed - which the caller's os-release check already refuses. Guarding
     # on `net.parent.parent.exists()` silently skipped the network file on a test tree and would skip
     # it on a real one whose layout differed.
+    # = MATCH EVERY ETHERNET, NOT JUST `eth0` ============================================
+    #
+    # MEASURED on opensuse-minimal run 46867234986: `ensure_network` wrote `[Match] Name=eth0`, but the
+    # guest got NO address and every mirror fetch failed (`cdn.opensuse.org` Connection failed) until the
+    # local-copy fallback ran, then zypper could not install sshd because there was still no network.
+    # A single `Name=eth0` is a guess; `Name=en* eth*` matches the virtio NIC whatever this distribution
+    # calls it, so the same file configures debian, ubuntu, fedora and opensuse alike.
     net = tree / "etc/systemd/network/10-easyvm.network"
-    _write(net, "[Match]\nName=%s\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseDomains=true\n"
-           % iface)
-    if True:
-        wants = tree / "etc/systemd/system/multi-user.target.wants"
-        wants.mkdir(parents=True, exist_ok=True)
-        for unit, target in (("systemd-networkd.service", "/usr/lib/systemd/system/"),
-                             ("systemd-resolved.service", "/usr/lib/systemd/system/")):
-            link = wants / unit
-            if not link.exists() and (tree / target / unit).exists():
-                link.symlink_to(target + unit)
+    _write(net, "[Match]\nName=en* eth*\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseDomains=true\n")
+    wants = tree / "etc/systemd/system/multi-user.target.wants"
+    wants.mkdir(parents=True, exist_ok=True)
+    # networkd may live under /usr/lib or /lib depending on the distribution; enable it wherever it is.
+    for unit in ("systemd-networkd.service", "systemd-networkd.socket", "systemd-resolved.service"):
+        for base in ("/usr/lib/systemd/system/", "/lib/systemd/system/"):
+            if (tree / base / unit).exists():
+                link = wants / unit
+                if not (link.exists() or link.is_symlink()):
+                    link.symlink_to(base + unit)
+                break
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: str, args: list[str],
