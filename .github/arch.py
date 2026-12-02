@@ -372,9 +372,13 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # socket, and the frame is black. With no GPU (virtio-vga without virgl) the only EGL is
         # mesa's software stack, asked for explicitly on the surfaceless platform with the llvmpipe
         # driver. wlroots desktops ignore these because WLR_RENDERER=pixman never touches EGL.
-        "export MESA_LOADER_DRIVER_OVERRIDE=kms_swrast\n"
-        "export GALLIUM_DRIVER=llvmpipe\n"
-        "export XDG_SESSION_TYPE=%s\n" % ("x11" if desktop in X11 else "wayland") +
+        # SCOPED TO MANGOWM ONLY. MEASURED: forcing kms_swrast GLOBALLY broke flashback - an X11
+        # session, whose imv is an X client served by Xorg's GLX, was pushed onto a KMS/GBM driver
+        # that wants the DRM node directly, so imv drew nothing and the frame was mean 0.0. Only
+        # mango's scenefx fx_renderer needs this; every other session must keep its own driver.
+        + ("export MESA_LOADER_DRIVER_OVERRIDE=kms_swrast\nexport GALLIUM_DRIVER=llvmpipe\n"
+           if desktop == "mangowm" else "")
+        + "export XDG_SESSION_TYPE=%s\n" % ("x11" if desktop in X11 else "wayland") +
         "export XDG_CURRENT_DESKTOP=%s\n" % XDG_NAME.get(desktop, desktop) +
         # wlroots over the virtio-gpu DRM node, with the CPU rasteriser: there is no EGL on
         # hardware here, so pixman is the renderer that works. X11 sessions do not read these.
