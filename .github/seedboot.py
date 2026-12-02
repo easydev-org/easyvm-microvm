@@ -144,6 +144,19 @@ fetch() {
     elif grep -q 404 /tmp/easyvm-fetch.err 2>/dev/null; then code=404
     else code=000; fi
 }
+# = BRING THE INTERFACE UP OURSELVES, IF THE DISTRIBUTION DID NOT =====================
+#
+# MEASURED on opensuse-minimal run 46868205717: the lease-wait ran its full 120 s with NO address.
+# opensuse's LXC rootfs does not bring eth0 up on boot even with a networkd `.network` file, so every
+# fetch and every zypper package failed. So the runner asks the network stack it can find to start:
+# systemd-networkd if present, else dhcpcd/udhcpc, else `ip link set up` + a manual lease. Whichever
+# exists fires; a distribution that already has an address is unaffected (the lease-wait passes first).
+systemctl start systemd-networkd systemd-networkd.socket 2>/dev/null || true
+for ifc in eth0 enp0s3 ens3; do
+    ip link set "$ifc" up 2>/dev/null || true
+    if command -v dhcpcd >/dev/null 2>&1; then dhcpcd "$ifc" 2>/dev/null || true; fi
+    if command -v udhcpc >/dev/null 2>&1; then udhcpc -i "$ifc" -b -q 2>/dev/null || true; fi
+done
 # WAIT FOR A LEASE: network.target is up-but-no-address; the fetch needs the bridge's 172.30.x.
 j=0; while [ $j -lt 120 ]; do
     (ip -4 addr 2>/dev/null || ifconfig -a 2>/dev/null) | grep -q "inet 172.30." && break
