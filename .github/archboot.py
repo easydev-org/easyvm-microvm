@@ -510,10 +510,23 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
             timeout=int(45 * 60), step_name="pacman -S %s" % desktop)
         say("pacman tail: %s" % out[-300:].replace("\n", " | "))
 
-    # 3c. enable + flush + power off (the guest shuts down, so the image is clean).
-    await run_in_guest("systemctl enable %s 2>/dev/null || true; sync; "
-                       "systemctl poweroff" % _desktop_unit_name(desktop),
-                       step_name="enable + poweroff")
+    # 3c. ENABLE the session unit and FLUSH, as its own command that MUST return.
+    await run_in_guest("systemctl enable %s 2>/dev/null || true; sync"
+                       % _desktop_unit_name(desktop), timeout=120, step_name="enable + sync")
+    # AND POWER OFF IN A SEPARATE, FIRE-AND-FORGET COMMAND. MEASURED: `poweroff` inside the same
+    # `exec` line tears the guest down before `guest-exec-status` answers, so the channel resets with
+    # `connection reset by peer` even though the install and enable SUCCEEDED (run 46906031543 - pacman
+    # exited 0, post-transaction hooks ran). So poweroff is launched detached from QGA's own lifecycle
+    # (`systemd-run` if present, else a backgrounded shutdown), and the reset it causes is EXPECTED.
+    try:
+        await vm._post({"command": "qga",
+                        "text": "exec (systemctl poweroff || shutdown -p now) >/dev/null 2>&1 & exit 0",
+                        "timeout_sec": 30})
+    except Exception:  # noqa: BLE001 - the guest is going down; the reset is the signal, not a failure
+        pass
+    # give the guest time to flush and actually power off before the daemon stops qemu
+    import asyncio as _a
+    await _a.sleep(10)
     try:
         await vm.stop()
     except Exception:  # noqa: BLE001
