@@ -552,6 +552,17 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # another program is one indirection more than this needs, and the shell line is what the
         # shell builder wrote.
         (home / "wayfire.ini").write_text(
+            # `[core] plugins` NAMES THE PLUGINS THAT LOAD, and `autostart` must be among them or
+            # its own section is ignored. The rest are wayfire's defaults.
+            "[core]\n"
+            "plugins = autostart \\\n"
+            "          move \\\n"
+            "          resize \\\n"
+            "          command \\\n"
+            "          background \\\n"
+            "          scale \\\n"
+            "          expo \\\n"
+            "\n"
             "[autostart]\n"
             'term = foot -T "ARCH WAYFIRE MICROVM" -e sh -c '
             "'echo ARCH WAYFIRE MICROVM; echo compositor: wayfire; "
