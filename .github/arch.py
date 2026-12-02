@@ -393,11 +393,20 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # needs a Wayland socket that does not exist yet, so it exited and the frame stayed mean 0.0.
         # A background subshell waits for `$XDG_RUNTIME_DIR/wayland-*` and THEN paints; it survives the
         # `exec` because it is a separate process already forked.
+        # = AFTER THE SOCKET: PAINT THE WALLPAPER, AND START A CLIENT =====================
+        #
+        # MEASURED on wayfire (72a5d18): the marker printed but the frame was mean 25.0 / spread 0.0 -
+        # wayfire's own background is a flat colour and nothing else drew. Not every compositor runs a
+        # startup client (only labwc/mangowm take `-s`), so the background subshell now, once the
+        # Wayland socket exists, paints the rainbow AND launches the terminal client itself. sway has
+        # its own bar+client and is skipped, exactly as before.
         + ("" if desktop in X11 else
            ("( i=0; while [ $i -lt 300 ]; do for s in \"$XDG_RUNTIME_DIR\"/wayland-*; do "
             "[ -S \"$s\" ] && { i=999; break; }; done; [ $i -eq 999 ] && break; i=$((i+1)); sleep 0.2; done; "
             "command -v swaybg >/dev/null 2>&1 && [ -f /opt/wall.png ] && "
-            "exec swaybg -i /opt/wall.png ) >/dev/null 2>&1 &\n" if desktop != "sway" else ""))
+            "swaybg -i /opt/wall.png >/dev/null 2>&1 & "
+            "/opt/startup-client.sh >/dev/null 2>&1 & wait ) >/dev/null 2>&1 &\n"
+            if desktop != "sway" else ""))
         + ("" if desktop in X11 else "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop)
         + ("" if desktop in X11 else "%s\n" % SESSION_COMMANDS[desktop])
     )
@@ -664,6 +673,19 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         "TTYPath=/dev/tty1\n"
         "TTYReset=no\n"
         "TTYVHangup=no\n"
+        # = XORG MUST BE ALLOWED TO SWITCH VT, OR IT ABORTS ==============================
+        #
+        # MEASURED on arch-cinnamon run (72a5d18), from the dumped Xorg.0.log:
+        #
+        #     (WW) xf86OpenConsole: VT_ACTIVATE failed: Operation not permitted
+        #     (EE) Fatal server error: xf86OpenConsole: Switching VT failed
+        #
+        # Xorg runs as vmuser and needs CAP_SYS_TTY_CONFIG to activate a VT. Being in the `tty` group
+        # is not enough on this logind/kernel. The capability is granted to the unit's ambient set (not
+        # full root) so Xorg can take its VT; i3 won the race and passed, the others lost it - this
+        # removes the race.
+        "AmbientCapabilities=CAP_SYS_TTY_CONFIG\n"
+        "CapabilityBoundingSet=CAP_SYS_TTY_CONFIG CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER\n"
         "ExecStartPre=/bin/sh -c 'mkdir -p /dev; [ -e /dev/tty1 ] || mknod /dev/tty1 c 4 1; "
         "chmod 620 /dev/tty1; chown root:tty /dev/tty1 2>/dev/null || true'\n"
         "ExecStart=/opt/session.sh\n"
