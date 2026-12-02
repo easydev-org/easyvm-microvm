@@ -306,8 +306,12 @@ WantedBy=multi-user.target
     if fallback_login:
         gg = tree / "etc/systemd/system/serial-getty@ttyS0.service.d"
         gg.mkdir(parents=True, exist_ok=True)
+        # THE AGETTY PATH DIFFERS: fedora's is /usr/bin/agetty, debian's /sbin/agetty. The override
+        # clears ExecStart and re-adds it with the RIGHT binary, found in the tree.
+        agetty = "/usr/bin/agetty" if (tree / "usr/bin/agetty").exists() else "/sbin/agetty"
         _write(gg / "50-easyvm-autologin.conf",
-               "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 %I $TERM\n")
+               "[Service]\nExecStart=\nExecStart=-%s --autologin root --keep-baud 115200,57600,38400,9600 %%I $TERM\n"
+               % agetty)
         _write(tree / "etc/profile.d/99-easyvm-bootstrap.sh",
                "# First-boot runner from a login shell, for a guest whose systemd ignores the unit.\n"
                "[ -f /var/lib/easyvm-bootstrapped ] && return 0 2>/dev/null\n"
