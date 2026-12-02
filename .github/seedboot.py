@@ -229,6 +229,10 @@ ConditionPathExists=!/var/lib/easyvm-bootstrapped
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# A LINE THAT PROVES THE UNIT LOADED AND RAN, before the runner does anything: MEASURED on fedora the
+# unit is enabled yet nothing appears, so this echo distinguishes "systemd never loaded it" (no line)
+# from "the runner ran but its output was lost" (line present).
+ExecStartPre=/bin/sh -c 'echo EASYVM-BOOTSTRAP-UNIT-STARTED > /dev/console'
 # ONE PATH, NO SHELL IN THE UNIT: the fetching and the 200/404/no-network logic live in the runner.
 ExecStart=/usr/local/sbin/easyvm-bootstrap-runner
 StandardOutput=journal+console
@@ -243,6 +247,13 @@ WantedBy=multi-user.target
     if link.exists() or link.is_symlink():
         link.unlink()
     link.symlink_to("/etc/systemd/system/" + name + ".service")
+    # ALSO on `sysinit.target.wants`, which every systemd reaches before multi-user. If multi-user's
+    # wants is somehow not honoured on a distribution, this one is.
+    sysinit_wants = tree / "etc/systemd/system/sysinit.target.wants"
+    sysinit_wants.mkdir(parents=True, exist_ok=True)
+    slink = sysinit_wants / (name + ".service")
+    if not (slink.exists() or slink.is_symlink()):
+        slink.symlink_to("/etc/systemd/system/" + name + ".service")
 
     # = A SECOND TRIGGER VIA /etc/rc.local, BECAUSE FEDORA'S SYSTEMD IGNORES THE UNIT =====
     #
