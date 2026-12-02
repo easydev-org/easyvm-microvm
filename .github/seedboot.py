@@ -161,6 +161,17 @@ for ifc in eth0 enp0s3 ens3; do
     if command -v udhcpc >/dev/null 2>&1; then udhcpc -i "$ifc" -b -q 2>/dev/null || true; fi
     if command -v dhclient >/dev/null 2>&1; then dhclient -1 "$ifc" 2>/dev/null || true; fi
 done
+# EARLY NETWORK SNAPSHOT, so the reason a lease is missing is near the TOP of the log (the tail
+# truncates a late dump). Written once, unconditionally.
+{
+  echo "=== easyvm net snapshot ==="
+  ip -o link 2>&1 || true
+  ip -4 addr 2>&1 || true
+  systemctl is-active systemd-networkd 2>&1 || true
+  systemctl is-enabled systemd-networkd 2>&1 || true
+  ls -la /etc/systemd/network/ 2>&1 || true
+  echo "=== end net snapshot ==="
+} > /dev/console 2>&1
 # WAIT FOR A LEASE: network.target is up-but-no-address; the fetch needs the bridge's 172.30.x.
 j=0; while [ $j -lt 120 ]; do
     (ip -4 addr 2>/dev/null || ifconfig -a 2>/dev/null) | grep -q "inet 172.30." && break
