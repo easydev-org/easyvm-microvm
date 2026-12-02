@@ -450,6 +450,24 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
         build_command = ('            PYTHONPATH="$GITHUB_WORKSPACE/.github:$GITHUB_WORKSPACE" \\\n'
                          '              PYTHONUNBUFFERED=1 python3 prepare/%s/prepare.py '
                          '--work "$GITHUB_WORKSPACE"' % artifact)
+        # THE KERNEL IS PULLED BEFORE THE BUILD: archboot boots a guest with `microvm-bzImage` and
+        # fails by name without it. The install stage's `assets` map pulls it too, but this is the
+        # half that BOOTS, so it must be on disk here.
+        extra = (
+            "      - name: the shared microvm kernel, which the guest boots\n"
+            "        run: |\n"
+            "          set -eu\n"
+            "          python3 -m pip install --quiet \"git+https://github.com/easydev-org/easyvm-client.git@main\"\n"
+            "          export GITHUB_TOKEN=\"${{ github.token }}\"\n"
+            "          PYTHONUNBUFFERED=1 python3 - <<'KA'\n"
+            "          import os, pathlib\n"
+            "          from easyvm.oci import Registry\n"
+            "          reg = Registry('ghcr.io', os.environ.get('EASYVM_PUBLISH_REPOSITORY', os.environ['GITHUB_REPOSITORY']), token=os.environ['GITHUB_TOKEN'])\n"
+            "          out = pathlib.Path(os.environ['EASYVM_WORK']) / 'microvm-bzImage'\n"
+            "          reg.pull('microvm-bzImage', out)\n"
+            "          print('kernel:', out.stat().st_size, 'bytes')\n"
+            "          KA\n"
+        )
 
     assets = ", ".join('"%s": "%s"' % (f, t) for t, f in all_tags)
     (pathlib.Path(".github/workflows") / (artifact + ".yml")).write_text(WORKFLOW.format(
