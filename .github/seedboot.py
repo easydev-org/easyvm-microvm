@@ -71,7 +71,16 @@ BRIDGE_PORT = "8080"
 
 
 def _write(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
+    """Write, REPLACING a dangling symlink first.
+
+    MEASURED: `/etc/resolv.conf` in an unpacked tree is a symlink to
+    `/run/systemd/resolve/resolv.conf`, which does not exist there - and `write_text` follows the link
+    and raises FileNotFoundError on a directory nothing made. A distribution's `/etc` is full of such
+    links; every write into it unlinks first.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        path.unlink()
     path.write_text(text)
     path.chmod(mode)
 

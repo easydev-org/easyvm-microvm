@@ -68,25 +68,41 @@ def run(argv: list[str], *, step: str) -> None:
         raise SystemExit("%s failed (exit %d):\n%s" % (step, r.returncode, "\n".join(tail)))
 
 
+def put(path: pathlib.Path, text: str) -> None:
+    """Write `text` to `path`, REPLACING a dangling symlink first.
+
+    = MEASURED on the first boot-build: `FileNotFoundError: .../root/etc/resolv.conf`.
+    #
+    # The directory existed. THE FILE WAS A SYMLINK to `/run/systemd/resolve/resolv.conf`, which does
+    # not exist inside an unpacked tree - and `write_text` follows the link, so it opened a path under
+    # a directory nothing had made. A distribution's `/etc` is full of these (`resolv.conf`, `mtab`,
+    # `localtime`), and every one of them needs the same unlink-then-write.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink() or path.exists():
+        path.unlink()
+    path.write_text(text)
+
+
 def write_files(tree: pathlib.Path, desktop: str) -> None:
     """Every file a finished guest needs, written directly - no chroot, no mount."""
     # THE BOOT HOOK first: the oneshot that runs the seeder is the whole mechanism.
     seedboot.ensure_network(tree)
     # HOSTNAME
     name = "easyvm-arch" if desktop == "0" else "easyvm-arch-" + desktop
-    (tree / "etc/hostname").write_text(name + "\n")
+    put(tree / "etc/hostname", name + "\n")
     # TIMEZONE and LOCALE
     tz = tree / "etc/localtime"
     if tz.exists() or tz.is_symlink():
         tz.unlink()
     tz.symlink_to("/usr/share/zoneinfo/UTC")
-    (tree / "etc/locale.conf").write_text("LANG=en_US.UTF-8\n")
+    put(tree / "etc/locale.conf", "LANG=en_US.UTF-8\n")
     # DNS, so the guest resolves the bridge even if DHCP does not hand one over
-    (tree / "etc/resolv.conf").write_text("nameserver %s\nnameserver 1.1.1.1\n" % BRIDGE)
+    put(tree / "etc/resolv.conf", "nameserver %s\nnameserver 1.1.1.1\n" % BRIDGE)
     # SSHD: password auth, root allowed, and the include above any Match block
     sshd = tree / "etc/ssh/sshd_config.d"
     sshd.mkdir(parents=True, exist_ok=True)
-    (sshd / "10-easyvm.conf").write_text(
+    put(sshd / "10-easyvm.conf",
         "PasswordAuthentication yes\nKbdInteractiveAuthentication no\nPermitRootLogin yes\nUsePAM yes\n")
     cfg = tree / "etc/ssh/sshd_config"
     if cfg.exists():
