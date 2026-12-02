@@ -489,13 +489,24 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
     # with `Name=eth0` and networkd is enabled, yet the guest gets NO lease - because the microvm's
     # virtio NIC is not named `eth0` under opensuse's udev. A `Name=eth0` (or even `en*/eth*`) match is
     # still a guess at the name. `Type=ether` matches ANY ethernet device by its type, so it cannot miss.
+    # = A STATIC ADDRESS, NOT DHCP =====================================================
+    #
+    # MEASURED on opensuse-minimal run 46871520495: even with `Type=ether` and networkd started, the
+    # guest never got a DHCP lease in 120 s, so every fetch and every zypper package failed. THE
+    # ADDRESSING HERE IS FIXED AND KNOWN: one guest per container, bridge `172.30.0.1`, guest
+    # `172.30.0.2` (the daemon's own DHCP hands exactly these). A static address needs no DHCP client,
+    # no lease timing, and no per-distribution network manager to cooperate - it is the same on every
+    # guest. This is more robust than DHCP for a single fixed guest, which is what a microvm is.
+    net_body = ("[Match]\nType=ether\n\n"
+                "[Network]\nAddress=172.30.0.2/24\nGateway=172.30.0.1\n"
+                "DNS=172.30.0.1\nDNS=1.1.1.1\n")
     net = tree / "etc/systemd/network/10-easyvm.network"
-    _write(net, "[Match]\nType=ether\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseDomains=true\n")
-    # AND NEUTRALISE A SHIPPED `eth0.network` THAT WINS OVER OURS: rewrite its match to Type=ether too,
-    # so whichever file systemd-networkd picks, the match is by device type, not a name it guessed.
+    _write(net, net_body)
+    # AND NEUTRALISE A SHIPPED `eth0.network` THAT WINS OVER OURS: give it the same static config, so
+    # whichever file systemd-networkd picks, the address is the same.
     existing = tree / "etc/systemd/network/eth0.network"
     if existing.exists():
-        _write(existing, "[Match]\nType=ether\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseDomains=true\n")
+        _write(existing, net_body)
     wants = tree / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     # networkd may live under /usr/lib or /lib depending on the distribution; enable it wherever it is.
@@ -603,7 +614,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
                     "run wrote one, so the share is not being served. The disk was NOT configured."
                     % SKIPPED)
             if FAIL in text:
-                fail_seen = text[-4000:]
+                fail_seen = text[-8000:]
                 break
             # STRIP THE OSC/CSI ESCAPES systemd and getty draw. MEASURED: without this the tail was
             # `b359c59e7fcaaebd;type=service\P+q6E616D65` - a machine ID and a shell-integration
