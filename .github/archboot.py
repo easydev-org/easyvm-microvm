@@ -549,8 +549,17 @@ def _desktop_install_script(desktop: str, packages: list[str], session: dict[str
         parts.append(text.rstrip("\n"))
         parts.append("EASYVM_EOF_%d" % i)
         parts.append("chmod %s '%s'" % (mode, rel))
-    # 3. tty group, 4. packages, 5. enable, 6. flush + power off
+    # = ORDER: DISABLE THE SESSION, THEN SET UP, THEN ENABLE IT LAST ====================
+    #
+    # THE OLD `arch.py` PATH IS DETERMINISTIC BECAUSE IT WRITES THE WHOLE TREE BEFORE `mke2fs`, so
+    # `/etc/group` has vmuser in `tty` and the session units are already in place when the FIRST boot
+    # happens. Doing the same work in a running guest needs the SAME ordering: if `session.service`
+    # (whose `PAMName=login` opens the logind seat) starts while `usermod -aG tty` is still being
+    # applied, the seat is created WITHOUT the tty group and Xorg's VT activate fails - that race is
+    # exactly what flapped the X11 desktops. So the session is DISABLED first, everything is set up,
+    # and it is ENABLED only at the very end.
     parts += [
+        "systemctl disable session.service desktop.service 2>/dev/null || true",
         "groupadd -f tty; id -nG %s | grep -qw tty || usermod -aG tty %s" % (USER, USER),
         "pacman -S --noconfirm --needed --disable-download-timeout %s" % pkg,
         # THE PACKAGE CACHE IS THE BULK, NOT THE DESKTOP. MEASURED: deepin compressed to 3700 MiB and

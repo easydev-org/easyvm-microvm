@@ -539,14 +539,10 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
                 link.unlink()
             link.symlink_to("/dev/null")
 
-    # XORG WANTS TO OPEN THE VT, which needs the `tty` group.
-    if desktop in X11:
-        try:
-            chroot(root, ["/bin/sh", "-c",
-                          "groupadd -f tty; id -nG %s | grep -qw tty || usermod -aG tty %s" % (USER, USER)],
-                   step="tty group")
-        except Exception as e:  # noqa: BLE001 - a missing group is a report, not a lost build
-            log("  tty group: %s" % e)
+    # THE `tty` GROUP IS ADDED IN THE GUEST, NOT HERE. This function is used by `_session_staging`,
+    # which runs on the BUILD HOST with no guest and MUST NOT CHROOT (the project rule, and a staging
+    # tree has no /bin/sh anyway - MEASURED: `chroot ... /bin/sh: No such file`). The QGA desktop
+    # install script runs `usermod -aG tty vmuser` in the booted guest before it starts the session.
 
     if desktop == "mangowm":
         # = MANGOWM'S EVIDENCE IS A GRIM CAPTURE, NOT A FOOT WINDOW =====================
