@@ -466,14 +466,22 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
     # container is easyvm-client v0.0.5, whose AsyncEasyVM has no qga() and whose state may omit
     # qga_ready), so the honest test is to SEND a command through the daemon's `qga` endpoint and read
     # the answer. `_post` exists on every client version.
-    async def qga_raw(cmd: str, timeout: float = 120.0) -> dict:
-        return await vm._post({"command": "qga", "text": cmd, "timeout_sec": int(timeout)})
+    # THE DAEMON'S `qga` COMMAND TAKES A `text` VERB: `ping`, `info`, or `exec <shell line>` (the rest
+    # of the line is run as `sh -c`). MEASURED: `text:"true"` is refused with `does not know "true"`.
+    async def qga_ping() -> bool:
+        doc = await vm._post({"command": "qga", "text": "ping", "timeout_sec": 20})
+        return bool(doc.get("ok"))
+
+    async def qga_exec(cmd: str, timeout: float = 120.0) -> tuple[int, str]:
+        doc = await vm._post({"command": "qga", "text": "exec " + cmd, "timeout_sec": int(timeout)})
+        if not doc.get("ok"):
+            raise RuntimeError(doc.get("error") or "qga exec failed")
+        return int(doc.get("status") or 0), doc.get("output") or ""
 
     async with budget(10 * 60, "the guest agent answers") as step:
         while True:
             try:
-                doc = await qga_raw("true", timeout=20)
-                if int(doc.get("status") or 0) == 0:
+                if await qga_ping():
                     break
             except Exception as e:  # noqa: BLE001 - any refusal means "not yet"
                 step.note("qga not ready: %s" % e)
@@ -481,10 +489,9 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
     say("qemu-guest-agent is up")
 
     async def run_in_guest(cmd: str, timeout: float = 120.0, step_name: str = "") -> str:
-        doc = await qga_raw(cmd, timeout=timeout)
-        status = int(doc.get("status") or 0)
+        status, out = await qga_exec(cmd, timeout=timeout)
         say("qga[%s] status=%d" % (step_name or cmd[:40], status))
-        return doc.get("output") or ""
+        return out
 
     # 3a. the session files, written by the guest (no host-side image edit)
     session = _session_staging(desktop)
