@@ -1,0 +1,239 @@
+"""easyvm — configure a guest by BOOTING IT, not by chroot.
+
+= THE POINT, AND WHY IT REPLACES chroot ==============================================
+
+A distribution's own package manager, run under `chroot` on a foreign host, is a program pretending
+to be on a machine it is not. Every special case this repository accumulated is a symptom of that
+pretence:
+
+    pacman --disable-sandbox      because pacman 7 drops to an `alpm` user the chroot has no account
+                                  for, so every download answered "switching to sandbox user failed"
+    /etc/mtab written by hand     because pacman 7 links libmount, which parses the mount table, and
+                                  an empty file parses to "no filesystems" so every transaction was
+                                  refused with "could not determine filesystem mount points"
+    pacman-key --init             because the LXC tree carries no keyring
+    /dev/null via mknod           because gpg opens it and the tree's /dev is empty
+    /dev/pts, machine-id, ...     because systemd's postinst reads /proc and a chroot has none
+
+None of those exist on a REAL machine. So the guest is booted, and the configuration runs where it
+was always meant to run: INSIDE the guest, as its own root, with its own /proc and its own /dev.
+
+= HOW A SCRIPT GETS INTO A GUEST THAT HAS NO NETWORK UNTIL IT BOOTS ==================
+
+`put_share` writes the script into the daemon's HTTP share BEFORE the boot; the boot unit is a file
+this module writes into the unpacked root tree (a plain `write_text` - NOT a mount, NOT a chroot);
+and the unit fetches the script from the bridge the first time the guest has an address.
+
+    Linux      /etc/systemd/system/easyvm-seed.service   WantedBy=multi-user.target
+    BSD        /etc/rc.local                             called by /etc/rc at the end of boot
+
+The unit ends by writing a marker to the console (`EASYVM-SEED-DONE`), so the evidence a caller waits
+for is the one line the guest promises, not a picture and not a guess.
+
+= WHAT THE CALLER PROVIDES ==========================================================
+
+    tree       the unpacked root filesystem, already carrying the distribution's files
+    family     "systemd" | "rc"  - which boot hook to write
+    script     the shell that runs IN the guest (package manager, accounts, services)
+    args       the qemu argv (the kernel, the disk, a tap)
+    needs      files the boot needs beside the disk (the kernel image, etc.)
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.progress import step as log_step
+
+# THE MARKER THE GUEST ITSELF WRITES WHEN THE SCRIPT HAS FINISHED. Not the script's exit status -
+# a console carries no status - but a line it prints last, so its presence means "every command
+# above ran, and this one ran after them".
+DONE = "EASYVM-SEED-DONE"
+FAIL = "EASYVM-SEED-FAILED"
+
+# HOW LONG THE WHOLE CONFIGURATION MAY TAKE. A desktop is hundreds of packages over a bridge; the
+# install legs this replaces measured twenty minutes for the package step alone.
+SEED_BUDGET = int(os.environ.get("EASYVM_SEED_BUDGET", str(45 * 60)))
+# HOW LONG THE GUEST MAY TAKE TO REACH THE POINT WHERE IT CAN FETCH. A cold boot of a full desktop
+# image is two to four minutes.
+BOOT_BUDGET = 10 * 60
+
+# THE BRIDGE, WRITTEN LITERALLY BECAUSE THE GUEST HAS NEVER HEARD OF `daemon`. This is the same
+# constant `easyvm.BRIDGE_IP` names; it is repeated here so the boot unit is buildable without
+# importing the client at run time.
+BRIDGE = "172.30.0.1"
+BRIDGE_PORT = "8080"
+
+
+def _write(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(mode)
+
+
+def arm_systemd(tree: pathlib.Path, *, url: str, name: str = "easyvm-seed") -> None:
+    """Write a oneshot unit that fetches `url` and runs it as root on first boot.
+
+    = THE UNIT IS ENABLED BY A SYMLINK, WHICH IS A FILE OPERATION ======================
+    #
+    # `systemctl enable` writes `/etc/systemd/system/<target>.wants/<unit>` -> the unit. Doing that
+    # here is the same symlink `systemctl` would make, and it is a plain `os.symlink` - no mount, no
+    # chroot, no running systemd. MEASURED: it is exactly what `systemctl enable` produces.
+    #
+    # `network-online.target` AND NOT `network.target`: the latter is reached when the network stack
+    # is UP, which is before an address is leased; the fetch needs a lease.
+    """
+    unit = tree / "etc/systemd/system" / (name + ".service")
+    _write(unit, """[Unit]
+Description=easyvm: configure this guest on its first boot
+After=network-online.target
+Wants=network-online.target
+# RUN ONCE. The marker file lives on the disk this script is configuring, so a second boot skips it.
+ConditionPathExists=!/var/lib/easyvm-seeded
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# `sh -c` SO THE CURL AND THE INTERPRETER ARE ONE COMMAND. MEASURED in the sd-linux seeder: a pipe
+# typed on a console loses characters, but a pipe WRITTEN IN A FILE has no line discipline to lose
+# them. Fetch to a file first anyway, so a failed fetch names itself instead of an empty script.
+ExecStart=/bin/sh -c 'set -x; curl -fsSL -o /tmp/easyvm-seed "%s" || { echo %s > /dev/console; exit 1; }; sh /tmp/easyvm-seed && { touch /var/lib/easyvm-seeded; echo %s > /dev/console; } || echo %s > /dev/console'
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
+""" % (url, FAIL, DONE, FAIL))
+    wants = tree / "etc/systemd/system/multi-user.target.wants"
+    wants.mkdir(parents=True, exist_ok=True)
+    link = wants / (name + ".service")
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to("/etc/systemd/system/" + name + ".service")
+
+
+def arm_rc(tree: pathlib.Path, *, url: str, fetch: str = "fetch", rc_conf_key: str = "rc_local_enable",
+           rc_conf: str = "rc.conf") -> None:
+    """Write `/etc/rc.local` for a BSD: fetch `url` and run it on first boot.
+
+    = `rc.local` IS THE ONE HOOK EVERY BSD rc HAS ======================================
+    #
+    # FreeBSD's `/etc/rc` runs `/etc/rc.local` if it is EXECUTABLE, and so does NetBSD's. It is the
+    # distribution's own "run this last" hook, which is why no unit and no editing of rc.d is needed.
+    #
+    # THE FETCHER IS THE BASE SYSTEM'S OWN, because a BSD from release sets has no `curl`:
+    #   FreeBSD  /usr/bin/fetch  - MEASURED present in `base.txz`
+    #   NetBSD   /usr/bin/ftp    - present in `base.tar.xz`; `ftp -o <file> <url>` is its form
+    """
+    body = """#!/bin/sh
+# Written by easyvm's seedboot.py. Fetches the seeder and runs it as root, once.
+[ -f /var/lib/easyvm-seeded ] && exit 0
+mkdir -p /var/lib
+set -x
+%s -o /tmp/easyvm-seed "%s" || { echo %s > /dev/console; exit 1; }
+sh /tmp/easyvm-seed && { touch /var/lib/easyvm-seeded; echo %s > /dev/console; } || echo %s > /dev/console
+exit 0
+""" % (fetch, url, FAIL, DONE, FAIL)
+    _write(tree / "etc/rc.local", body, 0o755)
+    # THE HOOK IS RUN ONLY WHEN ENABLED ON SOME rc's; FreeBSD runs it unconditionally when executable,
+    # NetBSD follows `rc_local_enable`. Writing the flag is harmless where it is unused.
+    conf = tree / "etc" / rc_conf
+    if conf.exists():
+        text = conf.read_text(errors="replace")
+        if rc_conf_key + "=" not in text:
+            conf.write_text(text + '%s="YES"\n' % rc_conf_key)
+
+
+def arm(tree: pathlib.Path, *, url: str, family: str, fetch: str = "fetch") -> None:
+    """Write the boot hook for `family` ("systemd" or "rc"). One call, no mount, no chroot."""
+    if family == "systemd":
+        arm_systemd(tree, url=url)
+    elif family == "rc":
+        arm_rc(tree, url=url, fetch=fetch)
+    else:
+        raise ValueError("family must be 'systemd' or 'rc', got %r" % (family,))
+
+
+def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
+    """Give the guest an address WITHOUT a desktop: a networkd file and the unit enabled."""
+    net = tree / "etc/systemd/network/10-easyvm.network"
+    if net.parent.parent.exists():
+        _write(net, "[Match]\nName=%s\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseDomains=true\n"
+               % iface)
+        wants = tree / "etc/systemd/system/multi-user.target.wants"
+        wants.mkdir(parents=True, exist_ok=True)
+        for unit, target in (("systemd-networkd.service", "/usr/lib/systemd/system/"),
+                             ("systemd-resolved.service", "/usr/lib/systemd/system/")):
+            link = wants / unit
+            if not link.exists() and (tree / target / unit).exists():
+                link.symlink_to(target + unit)
+
+
+async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: str, args: list[str],
+              script: str, family: str, boot_marker: str, extra_share: dict[str, bytes] | None = None,
+              boot_budget: int = BOOT_BUDGET, seed_budget: int = SEED_BUDGET) -> str:
+    """Boot `tree` as a disk, run `script` inside the guest, and return the console text.
+
+    `args` is the qemu argv naming the disk and kernel; the caller builds it because the machine type
+    and the transports differ per protocol. `boot_marker` is a string the boot always prints (the
+    kernel's own `Linux version`, or the BSD's `Copyright`), used only to tell "qemu started" from
+    "qemu did not".
+    """
+    work = pathlib.Path(work)
+    console = work / "console.log"
+    try:
+        console.unlink()
+    except FileNotFoundError:
+        pass
+
+    url = await vm.put_share("easyvm-seed", script)
+    log_step("publish the seeder", url)
+    for name, body in (extra_share or {}).items():
+        await vm.put_share(name, body)
+
+    log_step("boot the guest", "configure it from inside")
+    async with budget(boot_budget, "the guest boots") as step:
+        await vm.launch(disk=disk, args=args, overlay=False, timeout_sec=boot_budget)
+        step.note("qemu answered")
+
+    async with budget(seed_budget, "the guest configures itself") as step:
+        fail_seen = None
+        while True:
+            try:
+                text = console.read_text(errors="replace")
+            except FileNotFoundError:
+                text = ""
+            if DONE in text:
+                log_step("the seeder finished")
+                break
+            if FAIL in text:
+                fail_seen = text[-4000:]
+                break
+            tail = text[-400:].replace("\n", " | ") if text else "(no console yet)"
+            step.note("waiting for %s; tail: %s" % (DONE, tail))
+            await step.sleep(3.0)
+        text = console.read_text(errors="replace")
+        if fail_seen is not None:
+            raise SystemExit("the seeder FAILED inside the guest:\n%s" % fail_seen)
+
+    # POWER OFF, so the disk is quiescent before it is published. A guest that is merely killed can
+    # leave a dirty filesystem; these images are booted read-write.
+    log_step("power off the guest")
+    # ACPI POWER, NOT THE AGENT: `qemu-guest-agent` is one of the things the seeder may have just
+    # installed, and a shutdown that depends on it would fail on a guest whose seeder chose not to.
+    try:
+        await vm.acpi("power")
+        # give the guest time to flush and power down before the daemon is asked to stop qemu
+        await asyncio.sleep(5)
+    except Exception:  # noqa: BLE001 - `stop()` below is the fallback
+        pass
+    try:
+        await vm.stop()
+    except Exception:  # noqa: BLE001
+        pass
+    return text
