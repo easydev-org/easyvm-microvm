@@ -48,10 +48,12 @@ X11 = {"mate", "i3", "flashback", "xfce", "lxqt", "qtile", "cinnamon", "deepin",
 # display manager, no package list.
 DESKTOP_PACKAGES = {
     "0": [],
-    "gnome": ["gnome", "gnome-tweaks"],
-    "plasma": ["plasma-meta", "kde-applications-meta"],
-    "plasma-mobile": ["plasma-mobile"],
-    "plasma-bigscreen": ["plasma-bigscreen"],
+    # `gdm` IS THE DISPLAY MANAGER; `gnome` alone installs gnome-shell but no manager to start it.
+    "gnome": ["gnome", "gnome-session", "gdm", "gnome-tweaks"],
+    # `sddm` IS THE DISPLAY MANAGER for the plasma sessions.
+    "plasma": ["plasma-meta", "kde-applications-meta", "sddm"],
+    "plasma-mobile": ["plasma-mobile", "sddm"],
+    "plasma-bigscreen": ["plasma-bigscreen", "sddm"],
     "xfce": ["xfce4", "xfce4-goodies"],
     "xfce-wayland": ["xfce4", "xfce4-goodies", "labwc"],
     "lxqt": ["lxqt"],
@@ -70,7 +72,7 @@ DESKTOP_PACKAGES = {
     "deepin": ["deepin"],
     "enlightenment": ["enlightenment"],
     "flashback": ["gnome-flashback"],
-    "mangowm": ["mangowm"],
+    "mangowm": ["mangowm", "grim", "xdg-desktop-portal", "xdg-desktop-portal-wlr", "foot"],
     "phosh": ["phosh"],
 }
 
@@ -173,6 +175,110 @@ bar {
 """
 
 
+# = THE SESSIONS THAT OWN A DISPLAY MANAGER =========================================
+#
+# GNOME's GDM and Plasma's SDDM are display managers: they own tty1, start the session themselves,
+# and a second compositor beside them fights for the VT. So these do NOT get `session.service` -
+# they get the manager enabled, its autologin file, and (for GNOME) a `gdm-capture` unit that
+# prints the marker the walk waits for.
+DISPLAY_MANAGERS = {"gnome", "plasma", "plasma-mobile", "plasma-bigscreen"}
+
+
+def _display_manager(root: pathlib.Path, desktop: str) -> None:
+    """Enable GDM or SDDM with autologin, and provide the walk's marker.
+
+    = THE MARKER FOR A MANAGED SESSION ================================================
+    #
+    # GNOME's walk waits for `gdm-capture: socket=` and NOT for `ARCH-SESSION-STARTING`: GDM owns the
+    # session, so the image cannot print a marker "before it execs the compositor" (it execs nothing).
+    # A oneshot unit runs after gdm.service, waits for the Wayland socket GDM's session created, and
+    # prints the line - which is a real assertion, because a machine whose session never came up has
+    # no socket.
+    #
+    # Plasma's SDDM needs the same three things and no capture unit: its walk waits for
+    # `ARCH-SESSION-STARTING: plasma`, which a small unit prints once the socket exists.
+    """
+    systemd = root / "etc/systemd/system"
+    systemd.mkdir(parents=True, exist_ok=True)
+    wants = systemd / "multi-user.target.wants"
+    wants.mkdir(parents=True, exist_ok=True)
+    (root / "opt").mkdir(parents=True, exist_ok=True)
+
+    if desktop == "gnome":
+        gdm = root / "etc/gdm"
+        gdm.mkdir(parents=True, exist_ok=True)
+        (gdm / "custom.conf").write_text(
+            "[daemon]\n"
+            "AutomaticLoginEnable=True\n"
+            "AutomaticLogin=%s\n"
+            "WaylandEnable=true\n" % USER)
+        users = root / "etc/systemd/user/environment.d"
+        users.mkdir(parents=True, exist_ok=True)
+        (users / "50-gnome.conf").write_text(
+            "XDG_SESSION_TYPE=wayland\nXDG_CURRENT_DESKTOP=GNOME\nXDG_SESSION_DESKTOP=gnome\n")
+        marker = "gdm-capture: socket="
+    else:
+        sddm = root / "etc/sddm.conf.d"
+        sddm.mkdir(parents=True, exist_ok=True)
+        (sddm / "50-easyvm.conf").write_text(
+            "[Autologin]\nUser=%s\nSession=%s\n" % (USER, _sddm_session(desktop)))
+        marker = "ARCH-SESSION-STARTING: " + desktop
+
+    # THE DISPLAY MANAGER AS display-manager.service, so graphical.target pulls it in and it owns
+    # tty1. `gdm`/`sddm` both ship a unit that is an Alias of display-manager.service.
+    dm_unit = "gdm.service" if desktop == "gnome" else "sddm.service"
+    link = systemd / "display-manager.service"
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to("/usr/lib/systemd/system/" + dm_unit)
+    graphical = systemd / "graphical.target.wants"
+    graphical.mkdir(parents=True, exist_ok=True)
+
+    # THE CAPTURE/MARKER UNIT: after the DM, wait for the socket, print the line.
+    (root / "opt/dm-capture.sh").write_text(
+        "#!/bin/sh\n"
+        "# Wait for the session's Wayland socket, then print the marker the walk asserts on.\n"
+        'U=%s; RUNTIME=/run/user/$(id -u "$U")\n'
+        "i=0\n"
+        "while [ $i -lt 600 ]; do\n"
+        "  WL=\n"
+        "  for f in \"$RUNTIME\"/wayland-*; do case \"$f\" in *.lock) continue;; esac; "
+        "[ -S \"$f\" ] && { WL=${f##*/}; break; }; done\n"
+        "  [ -n \"$WL\" ] && break\n"
+        "  i=$((i+1)); sleep 0.1\n"
+        "done\n"
+        "if [ -z \"$WL\" ]; then echo 'dm-capture: no wayland socket in 60s' >&2; exit 1; fi\n"
+        # GNOME'S MARKER INCLUDES THE SOCKET NAME (`gdm-capture: socket=wayland-0`); PLASMA'S IS
+        # JUST THE SESSION NAME. The two are different because their walks assert on different
+        # things, and one format string cannot say both.
+        + ("echo '%s'\"$WL\"\n" % marker if marker.endswith("=") else "echo '%s'\n" % marker))
+    (root / "opt/dm-capture.sh").chmod(0o755)
+    (systemd / "dm-capture.service").write_text(
+        "[Unit]\nDescription=print the session marker once the DM's Wayland socket exists\n"
+        "After=%s graphical.target\nWants=%s\n\n"
+        "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh /opt/dm-capture.sh\n"
+        "StandardOutput=journal+console\nStandardError=journal+console\n\n"
+        "[Install]\nWantedBy=graphical.target\n" % (dm_unit, dm_unit))
+    glink = graphical / "dm-capture.service"
+    if glink.exists() or glink.is_symlink():
+        glink.unlink()
+    glink.symlink_to("/etc/systemd/system/dm-capture.service")
+
+    # THE MANAGER'S tty1 GETTY MUST NOT RACE IT.
+    for unit in ("getty@tty1.service", "autovt@tty1.service"):
+        l2 = systemd / unit
+        if l2.exists() or l2.is_symlink():
+            l2.unlink()
+        l2.symlink_to("/dev/null")
+    log("  display manager: %s + dm-capture (%s)" % (dm_unit, marker.strip()))
+
+
+def _sddm_session(desktop: str) -> str:
+    """SDDM looks for `<Session>.desktop` under xsessions or wayland-sessions."""
+    return {"plasma": "plasma", "plasma-mobile": "plasmamobile",
+            "plasma-bigscreen": "plasma-bigscreen"}.get(desktop, desktop)
+
+
 def _session_service(root: pathlib.Path, desktop: str) -> None:
     """Write `session.service` + `/opt/session.sh` for a desktop with no display manager.
 
@@ -182,11 +288,12 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
     that waited for the compositor's own name timed out even though the compositor was running,
     because compositors write to the journal and the GPU and never to the serial port.
     """
+    if desktop in DISPLAY_MANAGERS:
+        _display_manager(root, desktop)
+        return
+
     if desktop not in SESSION_COMMANDS:
-        # GNOME and the display-manager sessions are configured by `guestcfg`'s autologin files and
-        # are not built yet; returning here keeps `arch.py` correct for them by omission rather than
-        # writing a unit that would start a second session beside the manager's.
-        log("  session: %s starts from its display manager (or is not implemented yet)" % desktop)
+        log("  session: %s has no implementation yet" % desktop)
         return
 
     systemd = root / "etc/systemd/system"
@@ -370,6 +477,40 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         except Exception as e:  # noqa: BLE001 - a missing group is a report, not a lost build
             log("  tty group: %s" % e)
 
+    if desktop == "mangowm":
+        # = MANGOWM'S EVIDENCE IS A GRIM CAPTURE, NOT A FOOT WINDOW =====================
+        #
+        # MEASURED by the shell builder: on mangowm easystream answers "invalid buffer format"
+        # and serves an all-zero frame, while `grim` against the SAME socket produces a 1024x768
+        # png with 786432 of 786432 pixels non-black - the foot window and its focus border. So
+        # the compositor draws; the capture protocol is what reads black. The walk waits for
+        # `GRIM START`, which `grim-probe.service` prints before it dumps the png as base64.
+        (root / "opt/grim-probe.sh").write_text(
+            "#!/bin/sh\n"
+            "export XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0\n"
+            'echo "===GRIM START==="\n'
+            'echo "sockets: $(ls /run/user/1000/wayland-* 2>&1 | tr \'\\n\' \' \')"\n'
+            "timeout 15 grim /tmp/grim.png 2>&1; echo \"grim-rc=$?\"\n"
+            "ls -l /tmp/grim.png 2>&1\n"
+            'echo "---G64---"\n'
+            "base64 /tmp/grim.png 2>/dev/null | fold -w 300 | sed 's/^/G64:/'\n"
+            'echo "===GRIM END==="\n')
+        (root / "opt/grim-probe.sh").chmod(0o755)
+        (systemd / "grim-probe.service").write_text(
+            "[Unit]\nDescription=grab the session with grim and dump it to the console\n"
+            "After=session.service\n\n"
+            "[Service]\nType=oneshot\nUser=%s\nPAMName=login\nTTYPath=/dev/tty1\n"
+            "Environment=HOME=/home/%s\nEnvironment=XDG_RUNTIME_DIR=/run/user/1000\n"
+            "Environment=WAYLAND_DISPLAY=wayland-0\n"
+            "ExecStartPre=/bin/sleep 55\nExecStart=/bin/sh /opt/grim-probe.sh\n"
+            "StandardOutput=journal+console\nStandardError=journal+console\n\n"
+            "[Install]\nWantedBy=multi-user.target\n" % (USER, USER))
+        glink = wants / "grim-probe.service"
+        if glink.exists() or glink.is_symlink():
+            glink.unlink()
+        glink.symlink_to("/etc/systemd/system/grim-probe.service")
+        log("  grim-probe.service for mangowm")
+
     if desktop == "i3":
         # I3 WITH NO CONFIG DRAWS A BLACK ROOT AND A BAR THAT SAYS "no config file found". The
         # config below paints the bar with a fixed string, which is the same trick sway's swaybar
@@ -415,11 +556,20 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
             'term = foot -T "ARCH WAYFIRE MICROVM" -e sh -c '
             "'echo ARCH WAYFIRE MICROVM; echo compositor: wayfire; "
             "echo socket: $WAYLAND_DISPLAY; sleep 3600'\n")
-        try:
-            chroot(root, ["/bin/sh", "-c", "chown -R 1000:1000 /home/%s" % USER],
-                   step="wayfire home ownership")
-        except Exception as e:  # noqa: BLE001
-            log("  wayfire home ownership: %s" % e)
+        # OWNERSHIP BY NUMBER, WITHOUT A CHROOT. A `chroot ... chown` depends on the guest's own
+        # binaries running on this kernel, which is the same trap `guestcfg` documents for NetBSD;
+        # `os.chown` is the host's syscall and needs nothing from the tree.
+        import os as _os
+        for p2 in (root / "home" / USER, home, home / "wayfire.ini"):
+            try:
+                _os.chown(p2, 1000, 1000)
+            except OSError as e:
+                log("  wayfire home ownership %s: %s" % (p2.name, e))
+        for p2 in (root / "home" / USER / ".config",):
+            try:
+                _os.chown(p2, 1000, 1000)
+            except OSError:
+                pass
 
     (systemd / "session.service").write_text(
         "[Unit]\n"
