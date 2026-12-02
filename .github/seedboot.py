@@ -152,10 +152,14 @@ fetch() {
 # systemd-networkd if present, else dhcpcd/udhcpc, else `ip link set up` + a manual lease. Whichever
 # exists fires; a distribution that already has an address is unaffected (the lease-wait passes first).
 systemctl start systemd-networkd systemd-networkd.socket 2>/dev/null || true
+# opensuse may use `wicked` instead of networkd; it has its own "bring up" verb.
+systemctl start wicked 2>/dev/null || true
+command -v wicked >/dev/null 2>&1 && wicked --reload 2>/dev/null || true
 for ifc in eth0 enp0s3 ens3; do
-    ip link set "$ifc" up 2>/dev/null || true
-    if command -v dhcpcd >/dev/null 2>&1; then dhcpcd "$ifc" 2>/dev/null || true; fi
+    ip link set "$ifc" up 2>/dev/null || ifconfig "$ifc" up 2>/dev/null || true
+    if command -v dhcpcd >/dev/null 2>&1; then dhcpcd -n "$ifc" 2>/dev/null || true; fi
     if command -v udhcpc >/dev/null 2>&1; then udhcpc -i "$ifc" -b -q 2>/dev/null || true; fi
+    if command -v dhclient >/dev/null 2>&1; then dhclient -1 "$ifc" 2>/dev/null || true; fi
 done
 # WAIT FOR A LEASE: network.target is up-but-no-address; the fetch needs the bridge's 172.30.x.
 j=0; while [ $j -lt 120 ]; do
@@ -459,8 +463,19 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
     # local-copy fallback ran, then zypper could not install sshd because there was still no network.
     # A single `Name=eth0` is a guess; `Name=en* eth*` matches the virtio NIC whatever this distribution
     # calls it, so the same file configures debian, ubuntu, fedora and opensuse alike.
+    # = `Type=ether` MATCHES THE NIC WHATEVER THE DISTRIBUTION CALLS IT ==================
+    #
+    # MEASURED on opensuse-minimal (LXC rootfs 20261202): `/etc/systemd/network/eth0.network` exists
+    # with `Name=eth0` and networkd is enabled, yet the guest gets NO lease - because the microvm's
+    # virtio NIC is not named `eth0` under opensuse's udev. A `Name=eth0` (or even `en*/eth*`) match is
+    # still a guess at the name. `Type=ether` matches ANY ethernet device by its type, so it cannot miss.
     net = tree / "etc/systemd/network/10-easyvm.network"
-    _write(net, "[Match]\nName=en* eth*\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseDomains=true\n")
+    _write(net, "[Match]\nType=ether\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseDomains=true\n")
+    # AND NEUTRALISE A SHIPPED `eth0.network` THAT WINS OVER OURS: rewrite its match to Type=ether too,
+    # so whichever file systemd-networkd picks, the match is by device type, not a name it guessed.
+    existing = tree / "etc/systemd/network/eth0.network"
+    if existing.exists():
+        _write(existing, "[Match]\nType=ether\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseDomains=true\n")
     wants = tree / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     # networkd may live under /usr/lib or /lib depending on the distribution; enable it wherever it is.
