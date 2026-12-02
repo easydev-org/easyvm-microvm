@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""easyvm — an arch guest, configured by BOOTING it, then published.
+
+    python3 .github/archboot.py --work /work --desktop i3
+
+= THE FLOW THIS REPLACES ============================================================
+
+The chroot builder (`.github/arch.py`) ran `pacman` on the BUILD HOST, and every one of its special
+cases was a symptom of that:
+
+    pacman --disable-sandbox   pacman 7 drops to an `alpm` user a chroot has no account for
+    /etc/mtab by hand          pacman 7 parses the mount table; an empty one says "no filesystems"
+    pacman-key --init          the LXC tree carries no keyring
+    /dev/null via mknod        gpg opens it and the tree's /dev is empty
+    /proc, /dev/pts, machine-id  systemd's postinst reads /proc and a chroot has none
+
+NONE OF THAT EXISTS ON A REAL MACHINE. So:
+
+    1  fetch the LXC rootfs, unpack it              (tar, no mount)
+    2  WRITE THE FILES the guest needs               (write_text / symlink, no chroot)
+         /etc/systemd/system/easyvm-seed.service     the oneshot that runs the seeder
+         multi-user.target.wants/easyvm-seed.service  enabled - what `systemctl enable` writes
+         /etc/systemd/network/10-eth0.network        DHCP, so the fetch can reach the bridge
+    3  mke2fs -d the tree into a disk                (no mount - ext4 has a -d)
+    4  PUT the seeder in the daemon's share          (before the boot; the guest has no network yet)
+    5  boot it                                       (microvm + tap + the shared kernel)
+    6  the oneshot fires, fetches the seeder, runs `pacman -S ...` as real root
+    7  wait for EASYVM-SEED-DONE, then ACPI power off
+    8  qcow2, publish
+
+= WHY THE SEEDER IS SHORT ==========================================================
+
+Only TWO things genuinely need to run inside the guest: install the packages and enable the units.
+Everything else a finished guest needs - the account, the password, sshd_config, the hostname, the
+timezone, DNS - is a FILE, and this build writes files directly into the tree before it boots. No
+chroot is involved in a file write.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import pathlib
+import subprocess
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import seedboot
+from guestcfg import BRIDGE, USER
+
+from easyvm.asyncvm import AsyncEasyVM
+
+KERNEL = "microvm-bzImage"
+MACHINE = "microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off"
+PASSWORD = os.environ.get("EASYVM_PASSWORD", "admin1")
+
+
+def say(msg: str) -> None:
+    print("archboot: %s" % msg, flush=True)
+
+
+def run(argv: list[str], *, step: str) -> None:
+    say("$ %s" % " ".join(argv[:6]))
+    r = subprocess.run(argv, capture_output=True, text=True)
+    if r.returncode != 0:
+        tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-20:]
+        raise SystemExit("%s failed (exit %d):\n%s" % (step, r.returncode, "\n".join(tail)))
+
+
+def write_files(tree: pathlib.Path, desktop: str) -> None:
+    """Every file a finished guest needs, written directly - no chroot, no mount."""
+    # THE BOOT HOOK first: the oneshot that runs the seeder is the whole mechanism.
+    seedboot.ensure_network(tree)
+    # HOSTNAME
+    name = "easyvm-arch" if desktop == "0" else "easyvm-arch-" + desktop
+    (tree / "etc/hostname").write_text(name + "\n")
+    # TIMEZONE and LOCALE
+    tz = tree / "etc/localtime"
+    if tz.exists() or tz.is_symlink():
+        tz.unlink()
+    tz.symlink_to("/usr/share/zoneinfo/UTC")
+    (tree / "etc/locale.conf").write_text("LANG=en_US.UTF-8\n")
+    # DNS, so the guest resolves the bridge even if DHCP does not hand one over
+    (tree / "etc/resolv.conf").write_text("nameserver %s\nnameserver 1.1.1.1\n" % BRIDGE)
+    # SSHD: password auth, root allowed, and the include above any Match block
+    sshd = tree / "etc/ssh/sshd_config.d"
+    sshd.mkdir(parents=True, exist_ok=True)
+    (sshd / "10-easyvm.conf").write_text(
+        "PasswordAuthentication yes\nKbdInteractiveAuthentication no\nPermitRootLogin yes\nUsePAM yes\n")
+    cfg = tree / "etc/ssh/sshd_config"
+    if cfg.exists():
+        text = cfg.read_text(errors="replace")
+        if "Include /etc/ssh/sshd_config.d" not in text:
+            cfg.write_text("Include /etc/ssh/sshd_config.d/*.conf\n" + text)
+    say("files written for %s" % name)
+
+
+def seeder(desktop: str, packages: list[str]) -> str:
+    """The shell the guest runs as root. It creates the account too, since `useradd` needs a real
+    machine - not because it is hard, but because a chroot's `useradd` writes files this one can
+    write directly, and doing it here keeps ONE place that knows the account."""
+    pkg = " ".join(packages)
+    return """#!/bin/sh
+set -eux
+pacman -Sy --noconfirm
+pacman -S --noconfirm --needed %s
+# THE ACCOUNT, ON THE REAL MACHINE (its own useradd, its own /etc/shadow)
+id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s
+echo '%s:%s' | chpasswd
+echo 'root:%s' | chpasswd
+usermod -aG wheel %s 2>/dev/null || true
+# THE UNITS
+systemctl enable sshd
+systemctl enable qemu-guest-agent 2>/dev/null || true
+echo EASYVM-SEED-DONE > /dev/console
+""" % (pkg, USER, USER, USER, PASSWORD, PASSWORD, USER)
+
+
+async def build(work: pathlib.Path, desktop: str) -> None:
+    work = pathlib.Path(work)
+    tree = work / "root"
+    kernel = work / KERNEL
+    if not kernel.exists():
+        raise SystemExit("no %s in %s - pull the shared kernel first" % (KERNEL, work))
+
+    # --- 1. THE SOURCE, UNPACKED (tar, no mount) --------------------------------------
+    if not (tree / "etc").is_dir():
+        from guestcfg import fetch_tarball, lxc_rootfs_url
+        from easyvm.rootfs import unpack_image
+        url = lxc_rootfs_url("archlinux", "current")
+        archive = work / "arch-rootfs.tar.xz"
+        if not archive.exists():
+            fetch_tarball(url, archive)
+        unpack_image(archive, tree)
+
+    packages = ["openssh", "e2fsprogs", "qemu-guest-agent"]
+    # DESKTOP PACKAGES ARE THE CALLER'S LIST; a console adds none.
+    if desktop != "0":
+        mod = __import__("arch")
+        packages += mod.DESKTOP_PACKAGES[desktop]
+        if desktop in mod.X11:
+            packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "mesa", "dbus",
+                         "xterm", "fastfetch", "ttf-dejavu", "ttf-liberation"]
+        else:
+            packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation"]
+
+    write_files(tree, desktop)
+
+    # THE DISK, FROM THE DIRECTORY. `-d` is ext4's own "populate from a tree" - no mount anywhere.
+    raw = work / "arch.raw"
+    run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
+         str(raw), "16384M"], step="mke2fs")
+
+    # THE SEEDER GOES INTO THE SHARE BEFORE THE BOOT: the guest has no network until it is up, and
+    # the oneshot fetches from the bridge the moment it has an address.
+    vm = AsyncEasyVM(work)
+    await seedboot.run(
+        vm, work, tree=tree, disk=raw.name,
+        args=[
+            "-machine", MACHINE, "-cpu", "Skylake-Client-v4", "-smp", "4", "-m", "2048",
+            "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+            "-device", "virtio-serial-device",
+            "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+            "-serial", "file:console.log",
+            "-drive", "file=%s,if=none,format=raw,discard=unmap,id=target" % raw.name,
+            "-device", "virtio-blk-device,drive=target",
+            "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+            "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
+            "-kernel", kernel.name,
+            "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
+        ],
+        script=seeder(desktop, packages), family="systemd", boot_marker="Linux version")
+
+    out = work / "arch.qcow2"
+    run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", "-c", str(raw), str(out)],
+        step="qemu-img convert")
+    raw.unlink(missing_ok=True)
+    say("done: arch.qcow2 (%.0f MiB, DESKTOP=%s)" % (out.stat().st_size >> 20, desktop))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="archboot.py")
+    ap.add_argument("work_pos", nargs="?", default=None)
+    ap.add_argument("--work", default=None)
+    ap.add_argument("--desktop", default=os.environ.get("DESKTOP", "0"))
+    a = ap.parse_args()
+    work = pathlib.Path(a.work or a.work_pos or os.environ.get("EASYVM_WORK", "/work"))
+    asyncio.run(build(work, a.desktop))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
