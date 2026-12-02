@@ -145,46 +145,77 @@ def fetch(url: str, dest: pathlib.Path) -> pathlib.Path:
     return dest
 
 
-def _check_ffs_superblock(image: pathlib.Path) -> None:
-    """Assert the image carries the superblock FreeBSD's UFS1 expects, and say where it is.
-
-    = THIS IS A CHECK, NOT A FIX, BECAUSE THERE IS NOTHING TO FIX ======================
-    #
-    # Debian's `makefs` (the MirOS/NetBSD line, `20190105-3`) writes its FFS superblock at
-    # **0x2000**, which is exactly `SBLOCK_UFS1` (`sys/ufs/ffs/fs.h`: 8192). For `-o version=1`
-    # that is the CORRECT offset and the geometry is self-consistent:
-    #
-    #     magic          FS_UFS1_MAGIC (0x011954) at 0x2000 + 0x55c
-    #     fs_sblkno      16  ==  roundup(howmany(SBLOCK_UFS1 + SBLOCKSIZE, fsize), frag)
-    #
-    # For `-o version=2` the same 0x2000 is WRONG - UFS2 requires 0x10000 - and the cylinder-group
-    # geometry is NetBSD's too, so FreeBSD rejects it with `fs_sblkno (16) != ... (72)` and
-    # `fs_cgsize (65536) > fs_bsize (8192)`. MEASURED on install run 46777891654. That is why this
-    # builder writes UFS1 (see the `makefs` call).
-    #
-    # THE CHECK EXISTS SO THE DISK IS NOT BUILT FROM SOMETHING THAT CANNOT BE MOUNTED. A guest that
-    # hangs at `mountroot>` says nothing; this says the magic is missing and where it looked.
-    """
+def _probe_superblock(image: pathlib.Path, base: int) -> tuple[int, int] | None:
+    """Read (magic, fs_sblkno) from the superblock at `base`, or None if it is not there."""
     import struct
 
+    MAGIC_OFF = 0x55C   # `struct fs`: fs_magic sits this far into the block
+    try:
+        with open(image, "rb") as f:
+            f.seek(base)
+            sb = f.read(MAGIC_OFF + 4)
+    except OSError:
+        return None
+    if len(sb) < MAGIC_OFF + 4:
+        return None
+    magic = struct.unpack_from("<I", sb, MAGIC_OFF)[0]
+    sblkno = struct.unpack_from("<i", sb, 0x08)[0]
+    return magic, sblkno
+
+
+def _freebsd_makefs(work: pathlib.Path) -> str | None:
+    """Find FreeBSD's own bootstrap `makefs`, unpacked from the toolchain, or None.
+
+    = WHERE IT LIVES, AND WHY IT IS NOT ON $PATH ========================================
+    #
+    # `freebsd-toolchain.py` builds it with `MK_DISK_IMAGE_TOOLS_BOOTSTRAP=yes` and it lands in the
+    # toolchain's object directory as `**/legacy/bin/makefs`. `--pull` unpacks that whole object
+    # directory under `<work>/freebsd-obj`, so this searches there. It is NOT installed to /usr/bin:
+    # the artifact is one directory tree, and putting it in the global PATH would shadow Debian's
+    # `makefs` for every other tool on the runner.
+    #
+    # IT IS CHECKED AS A REAL ELF EXECUTABLE, not merely as a path: an artifact that unpacked a
+    # broken symlink would otherwise be used and fail at `makefs:` with a confusing errno.
+    """
+    for cand in sorted((work / "freebsd-obj").glob("**/legacy/bin/makefs")):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def _check_ufs2_superblock(image: pathlib.Path) -> None:
+    """Assert the image is UFS2 and its superblock is at FreeBSD's `SBLOCK_UFS2` (0x10000)."""
+    FS_UFS2_MAGIC = 0x19540119
+    SBLOCK_UFS2 = 0x10000
+    probe = _probe_superblock(image, SBLOCK_UFS2)
+    if probe is None:
+        raise SystemExit("%s: too small to hold a UFS2 superblock at 0x%x"
+                         % (image, SBLOCK_UFS2))
+    magic, sblkno = probe
+    if magic != FS_UFS2_MAGIC:
+        raise SystemExit(
+            "%s: magic at 0x%x is 0x%x, not UFS2's 0x%x - this is not the UFS2 FreeBSD reads. "
+            "The bootstrap makefs did not write SBLOCK_UFS2."
+            % (image, SBLOCK_UFS2 + 0x55C, magic, FS_UFS2_MAGIC))
+    say("UFS2 superblock at 0x%x: magic 0x%x, fs_sblkno %d"
+        % (SBLOCK_UFS2, magic, sblkno))
+
+
+def _check_ufs1_superblock(image: pathlib.Path) -> None:
+    """Assert the image is UFS1 at `SBLOCK_UFS1` - the only layout Debian's makefs can make."""
     FS_UFS1_MAGIC = 0x011954
     FS_UFS2_MAGIC = 0x19540119
     SBLOCK_UFS1 = 0x2000
-    MAGIC_OFF = 0x55C
-
-    with open(image, "rb") as f:
-        f.seek(SBLOCK_UFS1)
-        sb = f.read(MAGIC_OFF + 4)
-    if len(sb) < MAGIC_OFF + 4:
+    probe = _probe_superblock(image, SBLOCK_UFS1)
+    if probe is None:
         raise SystemExit("%s: too small to hold a superblock" % image)
-    magic = struct.unpack_from("<I", sb, MAGIC_OFF)[0]
+    magic, sblkno = probe
     if magic != FS_UFS1_MAGIC:
         raise SystemExit(
             "%s: magic at 0x%x is 0x%x, not UFS1's 0x%x%s - FreeBSD would not mount this"
-            % (image, SBLOCK_UFS1 + MAGIC_OFF, magic, FS_UFS1_MAGIC,
+            % (image, SBLOCK_UFS1 + 0x55C, magic, FS_UFS1_MAGIC,
                " (that is UFS2's magic, which belongs at 0x10000)"
                if magic == FS_UFS2_MAGIC else ""))
-    sblkno = struct.unpack_from("<i", sb, 0x8)[0]
     say("UFS1 superblock at 0x%x: magic 0x%x, fs_sblkno %d" % (SBLOCK_UFS1, magic, sblkno))
 
 
@@ -456,32 +487,42 @@ def main() -> int:
               password=os.environ.get("EASYVM_PASSWORD", "vmpass"))
 
     # --- 3. the disk ------------------------------------------------------------------
-    if shutil.which("makefs") is None:
-        raise SystemExit("makefs is not installed; it is Debian's package for FreeBSD/NetBSD's "
-                         "filesystem builder and it is what writes a native FFS image")
+    makefs = _freebsd_makefs(work)
     raw = work / "rootfs.raw"
-    # = UFS1, NOT UFS2, AND NOT BECAUSE IT IS OLDER =================================
-    #
-    # Debian's `makefs` is the MirOS/NetBSD line and lays a superblock at 0x2000, which is
-    # `SBLOCK_UFS1` exactly - and NOT `SBLOCK_UFS2` (0x10000). MEASURED, every size from 8m to 4g:
-    #
-    #     makefs -o version=2  ->  UFS2 magic at 0x255c, fs_sblockloc 0x2000, fs_sblkno 16
-    #                              FreeBSD: "fs_sblkno (16) != roundup(...) (72)",
-    #                                       "fs_sblockloc (0x2000) != SBLOCK_UFS2 (0x10000)"
-    #
-    # A UFS2 superblock moved to 0x10000 is NOT enough: `fs_sblkno` must become 72 and the cylinder
-    # group geometry is NetBSD's, so FreeBSD rejects it as "critical errors" either way.
-    #
-    # UFS1 is CONSISTENT AS BUILT: its superblock belongs at 8192 = 0x2000, `fs_sblockloc` is 8192,
-    # and `fs_sblkno` is `roundup(howmany(8192 + 8192, 1024), 8) = 16` - the value makefs writes.
-    # FreeBSD 15 mounts UFS1 natively (COMPAT is in GENERIC and `device ffs` is in this config), so
-    # the filesystem does not need to be anything newer to be a root.
-    run(["makefs", "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=1",
-         str(raw), str(root)], step="makefs (native FFS, UFS1)")
-
-    # THE IMAGE MUST BE A FILESYSTEM FREEBSD RECOGNISES, so it is checked before it becomes a disk.
-    _check_ffs_superblock(raw)
-
+    if makefs is not None:
+        # = FREEBDS'S OWN `makefs`, WHICH WRITES UFS2 WHERE FREEBDS READS IT =============
+        #
+        # UFS2 wants its superblock at `SBLOCK_UFS2` = 0x10000, and FreeBSD's `validate_sblock`
+        # then requires the whole cylinder-group layout to agree with that offset (`fs_sblkno`
+        # 72, `fs_cblkno` 80, ...). Debian's `makefs` package cannot produce that - its `ffs.c`
+        # hardcodes `(SBLOCK_UFS1 + SBLOCKSIZE) * ncg` with a "XXX make this an option" comment - so
+        # the toolchain now ships FreeBSD's own bootstrap `makefs` (see `freebsd-toolchain.py` and
+        # `MK_DISK_IMAGE_TOOLS_BOOTSTRAP=yes`). THIS is the path that uses it.
+        run([makefs, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=2",
+             str(raw), str(root)], step="makefs (FreeBSD's own, UFS2)")
+        _check_ufs2_superblock(raw)
+    else:
+        # = FALLBACK: DEBIAN'S makefs, WHICH CAN ONLY MAKE A UFS2 FREEBDS WILL NOT MOUNT =====
+        #
+        # MEASURED, every size from 8m to 4g, Debian's `makefs -o version=2`:
+        #
+        #     UFS2 magic at 0x255c, fs_sblockloc 0x2000, fs_sblkno 16
+        #     FreeBSD: "fs_sblkno (16) != roundup(...) (72)"  and
+        #              "fs_sblockloc (0x2000) != SBLOCK_UFS2 (0x10000)"
+        #
+        # So with that tool UFS1 is the ONLY self-consistent choice: its superblock DOES belong at
+        # 0x2000, `fs_sblkno` IS 16, and FreeBSD 15 mounts UFS1 natively. This branch exists so the
+        # builder still works in a checkout that has not fetched the toolchain - NOT because UFS1 is
+        # wanted. The log says loudly which one ran.
+        say("WARNING: no FreeBSD bootstrap makefs in the toolchain; falling back to Debian's "
+            "makefs and UFS1. Run .github/freebsd-toolchain.py --pull to get UFS2.")
+        deb = shutil.which("makefs")
+        if deb is None:
+            raise SystemExit("makefs is not installed; it is Debian's package for the filesystem "
+                             "builder, and no FreeBSD bootstrap makefs was found either")
+        run([deb, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=1",
+             str(raw), str(root)], step="makefs (Debian's, UFS1 fallback)")
+        _check_ufs1_superblock(raw)
 
     out = work / (PREFIX + ".qcow2")
     run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", "-c", str(raw), str(out)],

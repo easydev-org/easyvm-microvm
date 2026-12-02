@@ -236,17 +236,59 @@ def build(work: pathlib.Path) -> None:
     # (`-o version=2` SELECTS UFS2, MEASURED from each superblock's fs_magic at 8192+1372:
     # `0x11954` without it, `0x19540119` with. UFS1 is the 1980s layout - 32-bit block pointers and
     # 32-bit timestamps - and NetBSD's own `newfs` has defaulted to UFS2 since 2.0.)
-    raw = work / "rootfs.raw"
-    if shutil.which("makefs") is None:
-        raise BuildError("makefs", "makefs is not installed; it is Debian's package for NetBSD's "
-                                   "filesystem builder and it is what writes a native FFS image")
     run(["makefs", "-t", "ffs", "-s", "4g", "-f", "80000", "-o", "version=2",
-         str(raw), str(root)], step="makefs (native FFS, UFS2, 20000 inodes)")
+         str(raw), str(root)], step="makefs (native FFS, UFS2, 80000 inodes/group)")
+
+    # = THE IMAGE IS UFS2, AND THIS ASSERTS IT RATHER THAN TRUSTING `-o version=2` =========
+    #
+    # NetBSD'S OWN `makefs` writes UFS2 here. It is the same tool Debian packages, and for NETBSD the
+    # superblock at 0x2000 (`SBLOCK_UFS1`) is NOT a problem: NetBSD's UFS2 reader accepts it, because
+    # NetBSD's makefs is where this layout comes from in the first place - FreeBSD is the one that
+    # insists on `SBLOCK_UFS2` = 0x10000 and a matching cylinder-group geometry.
+    #
+    # SO NOTHING HERE NEEDS FREEBDS'S MAKEFS. The check exists because `-o version=2` failing to take
+    # effect would silently produce the 1980s UFS1 layout - 32-bit block pointers, 2 GiB file limit,
+    # January 2038 timestamps - and such a disk still BOOTS, so nothing else would notice.
+    _assert_ufs2(raw)
     to_qcow2(raw, work / (PREFIX + ".qcow2"))
     raw.unlink(missing_ok=True)
 
     (work / kernel.name).write_bytes(kernel.read_bytes())
     need_files(work, ["netbsd-MICROVM", "netbsd.qcow2"])
+
+
+def _assert_ufs2(image: pathlib.Path) -> None:
+    """Refuse a disk that is not UFS2, because a UFS1 one boots and hides the difference.
+
+    = WHY, WHEN NETBSD WOULD MOUNT EITHER ==============================================
+    #
+    # `-o version=2` selects UFS2 and NetBSD 11.1 mounts both, so a silent fall back to UFS1 costs
+    # nothing TODAY - and that is the problem: it would surface years later as the 2 GiB file limit
+    # or a timestamp that wraps in January 2038, on a guest that had been "working" the whole time.
+    #
+    # The magic is read where NetBSD's UFS2 superblock lives (0x2000 + 0x55c) and compared against
+    # `FS_UFS2_MAGIC`. This is a FACT check, not a fix: the tool writes the right thing, and the
+    # point is that the build stops if it ever stops.
+    """
+    import struct
+
+    FS_UFS2_MAGIC = 0x19540119
+    SBLOCK_UFS1 = 0x2000       # NetBSD's superblock offset, which netbsd's own makefs uses
+    MAGIC_OFF = 0x55C
+
+    with open(image, "rb") as f:
+        f.seek(SBLOCK_UFS1)
+        sb = f.read(MAGIC_OFF + 4)
+    if len(sb) < MAGIC_OFF + 4:
+        raise BuildError("ufs2", "%s: too small to hold a superblock" % image)
+    magic = struct.unpack_from("<I", sb, MAGIC_OFF)[0]
+    if magic != FS_UFS2_MAGIC:
+        raise BuildError(
+            "ufs2",
+            "%s: magic at 0x%x is 0x%x, not UFS2's 0x%x - `-o version=2` did not take effect. "
+            "This disk would boot as UFS1: 2 GiB file limit, 2038 timestamps."
+            % (image, SBLOCK_UFS1 + MAGIC_OFF, magic, FS_UFS2_MAGIC))
+    log("UFS2 superblock at 0x%x: magic 0x%x" % (SBLOCK_UFS1, magic))
 
 
 def _gunzip(path: pathlib.Path) -> bytes:

@@ -272,6 +272,22 @@ def main() -> int:
         "MAKEOBJDIRPREFIX": str(obj),
         "KERNCONF": KERNEL_CONF,
         "LC_ALL": "C",
+        # = MAKE THE TOOLCHAIN BUILD SHIP `makefs`, THE ONE THAT WRITES FREEBDS UFS2 ======
+        #
+        # `makefs` is a FreeBSD bootstrap tool (`usr.sbin/makefs`, listed under `_makefs` in
+        # Makefile.inc1) and `kernel-toolchain` DOES run the `_bootstrap-tools` phase - but the entry
+        # is inside `.if ${MK_DISK_IMAGE_TOOLS_BOOTSTRAP} != "no"`, and that option is in
+        # `__DEFAULT_NO_OPTIONS` in `share/mk/src.opts.mk`. So by default it is NOT built.
+        #
+        # WHY THIS MATTERS AT ALL: Debian's `makefs` package is the MirOS/NetBSD line, and its
+        # `ffs.c` lays a UFS2 superblock at 0x2000 - `SBLOCK_UFS1` - because of a hardcoded
+        # `fsopts->size += (SBLOCK_UFS1 + SBLOCKSIZE) * ncg` with a source comment saying
+        # "XXX make this an option". FreeBSD requires UFS2 at 0x10000 (`SBLOCK_UFS2`), and its
+        # `validate_sblock` then requires the WHOLE cylinder-group layout to match that offset
+        # (`fs_sblkno` 72, `fs_cblkno` 80, ...). You cannot fix that by moving bytes: the geometry is
+        # built around the offset. FREEBDS'S OWN `makefs` is the one with the `SBLOCK_UFS2`
+        # arithmetic, so the answer is to ship it.
+        "MK_DISK_IMAGE_TOOLS_BOOTSTRAP": "yes",
     })
     if shutil.which("bmake") is None:
         raise SystemExit("bmake is not installed; it is Debian's package for FreeBSD's make")
@@ -282,6 +298,26 @@ def main() -> int:
     # THE MARKER IS PART OF THE ARTIFACT: `freebsd-kernel.py` refuses to run without it, and that is
     # how "the toolchain is ready" is a fact rather than an assumption.
     (obj / ".easyvm-kernel-toolchain-done").write_text("built by freebsd-toolchain.py\n")
+
+    # = THE BOOTSTRAP `makefs` MUST BE IN THE ARTIFACT, AND THIS IS CHECKED, NOT ASSUMED =====
+    #
+    # `MK_DISK_IMAGE_TOOLS_BOOTSTRAP=yes` above is what puts it there, but a toolchain without it is
+    # still a perfectly good toolchain for building a kernel - so nothing downstream would notice
+    # until `freebsd.py` tried to make a disk and silently used Debian's UFS1-only copy instead. That
+    # is exactly the failure that produced `mountroot>` on the FreeBSD guest. So it is asserted here,
+    # by NAME, in the same run that builds it.
+    bootstrap_makefs = None
+    for cand in sorted(obj.glob("**/legacy/bin/makefs")):
+        bootstrap_makefs = cand
+        break
+    if bootstrap_makefs is None:
+        found = sorted(obj.glob("**/makefs"))
+        raise SystemExit(
+            "the toolchain has no bootstrap `makefs` (looked for **/legacy/bin/makefs and found %s).\n"
+            "It is enabled by MK_DISK_IMAGE_TOOLS_BOOTSTRAP=yes, and without it the disk builder "
+            "falls back to Debian's makefs, which writes UFS2 at 0x2000 - the layout FreeBSD "
+            "rejects." % ([str(p) for p in found] or "nothing"))
+    say("bootstrap makefs: %s" % bootstrap_makefs)
 
     archive = package(work, obj)
     publish(work, archive, tag)
