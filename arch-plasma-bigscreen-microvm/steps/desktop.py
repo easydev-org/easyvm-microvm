@@ -152,6 +152,8 @@ def _unpack_disk(work: pathlib.Path) -> None:
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
+    # the console line the session prints when it is up - used to decide whether to dump Xorg.0.log
+    session_marker = next((w for w, _ in WAITS if w.startswith("ARCH-SESSION-STARTING") or "socket=" in w), "")
     daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
     console = work / "console.log"
 
@@ -224,6 +226,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         text = console.read_text(errors="replace")
         log_step("console", "%d bytes, ends with %r" % (len(text), text.strip().splitlines()[-1]))
     finally:
+        # = DUMP THE X SERVER LOG WHEN THE SESSION NEVER MARKED ==========================
+        try:
+            txt = console.read_text(errors="replace")
+        except FileNotFoundError:
+            txt = ""
+        if session_marker and session_marker not in txt:
+            try:
+                doc = await vm._post({"command": "qga", "text": "exec cat /tmp/Xorg.0.log 2>&1 | tail -80",
+                                      "timeout_sec": 30})
+                log_step("Xorg.0.log (session never marked)", (doc.get("output") or "(none)")[-2000:])
+            except Exception as e:  # noqa: BLE001
+                log_step("Xorg.0.log unavailable", str(e))
         # STOP THE RECORDING FIRST (so the shutdown is in the video), THEN THE MACHINE.
         if recording:
             try:
