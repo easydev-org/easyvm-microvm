@@ -187,30 +187,49 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                         overlay=False, timeout_sec=BOOT_TIMEOUT)
         step.note("qemu answered")
 
-    for wanted, seconds in WAITS:
-        async with budget(seconds, "the console says %r" % wanted) as step:
-            await wait_console(step, console, wanted)
+    # = RECORD THE DESKTOP, BECAUSE A PASSING ASSERTION IS NOT A PICTURE =================
+    #
+    # The mp4 is the evidence a person watches, AND the source of the reference frame this desktop
+    # will be compared against next run. It starts AFTER the launch (there is nothing to sample before
+    # qemu is up) and is stopped in `finally`, so a leg that fails mid-wait still leaves its video -
+    # which is exactly when it is worth most.
+    recording = False
+    try:
+        await vm.start_recording(str(work / "%s.mp4" % os.path.basename(os.path.dirname(__file__))),
+                                 fps=1)
+        recording = True
+        log_step("recording", "started, 1 fps")
 
-    # A GUEST AT A PROMPT FOR A WHILE, so the recording is a machine that stayed up rather than a
-    # boot log that scrolled past.
-    async with budget(SETTLE_SECONDS + 5, "sit at the console") as step:
-        await step.sleep(SETTLE_SECONDS)
+        for wanted, seconds in WAITS:
+            async with budget(seconds, "the console says %r" % wanted) as step:
+                await wait_console(step, console, wanted)
 
+        # A GUEST AT A PROMPT FOR A WHILE, so the recording is a machine that stayed up rather than a
+        # boot log that scrolled past.
+        async with budget(SETTLE_SECONDS + 5, "sit at the console") as step:
+            await step.sleep(SETTLE_SECONDS)
 
-    # A DESKTOP THAT PAINTED IS NOT A DESKTOP THAT EXISTS: two questions about ONE frame, because
-    # "not black" has two failure shapes. A machine with no GPU records a uniformly BLACK frame; a
-    # shell that started but never painted records a uniformly COLOURED one, whose mean is fine and
-    # whose spread is zero. MEASURED on a real desktop: mean 59, spread 21 - against 0.0 and 0.03.
-    frame = await vm.screenshot()
-    rect = [0, 0, 1024, 768]
-    mean = await asyncio.to_thread(frame.mean_brightness, rect)
-    spread = await asyncio.to_thread(frame.brightness_spread, rect)
-    log_step("screen", "mean %.1f, spread %.1f" % (mean, spread))
-    assert 1 <= mean <= 255, "the screen is not black: mean is %.1f, outside [1, 255]" % mean
-    assert 1 <= spread <= 128, "the screen is not one flat colour: spread is %.1f, outside [1, 128]" % spread
+        # A DESKTOP THAT PAINTED IS NOT A DESKTOP THAT EXISTS: two questions about ONE frame, because
+        # "not black" has two failure shapes. A machine with no GPU records a uniformly BLACK frame; a
+        # shell that started but never painted records a uniformly COLOURED one, whose mean is fine and
+        # whose spread is zero. MEASURED on a real desktop: mean 59, spread 21 - against 0.0 and 0.03.
+        frame = await vm.screenshot()
+        rect = [0, 0, 1024, 768]
+        mean = await asyncio.to_thread(frame.mean_brightness, rect)
+        spread = await asyncio.to_thread(frame.brightness_spread, rect)
+        log_step("screen", "mean %.1f, spread %.1f" % (mean, spread))
+        assert 1 <= mean <= 255, "the screen is not black: mean is %.1f, outside [1, 255]" % mean
+        assert 1 <= spread <= 128, "the screen is not one flat colour: spread is %.1f, outside [1, 128]" % spread
 
-    text = console.read_text(errors="replace")
-    log_step("console", "%d bytes, ends with %r" % (len(text), text.strip().splitlines()[-1]))
-
-    await vm.stop()
+        text = console.read_text(errors="replace")
+        log_step("console", "%d bytes, ends with %r" % (len(text), text.strip().splitlines()[-1]))
+    finally:
+        # STOP THE RECORDING FIRST (so the shutdown is in the video), THEN THE MACHINE.
+        if recording:
+            try:
+                rec = await vm.stop_recording()
+                log_step("recording", "%s, %d frames, %.0fs" % (rec.path, rec.frames, rec.seconds))
+            except Exception as e:  # noqa: BLE001 - a failed encode must not hide the real result
+                log_step("recording not stopped", str(e))
+        await vm.stop()
     log_step("microvm: booted, reached its console, and stopped")
