@@ -613,7 +613,12 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
         return bool(doc.get("ok"))
 
     async def qga_exec(cmd: str, timeout: float = 120.0) -> tuple[int, str]:
-        doc = await vm._post({"command": "qga", "text": "exec " + cmd, "timeout_sec": int(timeout)})
+        # THE HTTP WAIT MUST MATCH THE COMMAND'S BUDGET. MEASURED on deepin/plasma: `_post` waits the
+        # SESSION default (30 s) unless told otherwise, so a 5-minute `pacman -S` in the guest lost the
+        # caller at 30 s with "the daemon did not answer 'qga' in 30s" even though the guest was still
+        # installing. The request's own HTTP timeout is raised to the command's budget (+60 s slack).
+        doc = await vm._post({"command": "qga", "text": "exec " + cmd, "timeout_sec": int(timeout)},
+                             timeout=float(timeout) + 60)
         if not doc.get("ok"):
             raise RuntimeError(doc.get("error") or "qga exec failed")
         return int(doc.get("status") or 0), doc.get("output") or ""
