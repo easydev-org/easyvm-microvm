@@ -125,62 +125,67 @@ def arm_systemd(tree: pathlib.Path, *, url: str, name: str = "easyvm-bootstrap")
     # `network-online.target` AND NOT `network.target`: the latter is reached when the network stack
     # is UP, which is before an address is leased; the fetch needs a lease.
     """
+    # = THE FETCH LOGIC IS A SCRIPT, NOT INLINE IN THE UNIT ============================
+    #
+    # MEASURED on fedora-minimal run 46862408658: `Reached target Multi-User System` and then nothing
+    # for ten minutes - the unit never ran. The Cause: an `ExecStart` that carried `%{http_code}`
+    # (systemd `%`-specifiers) and a `fetch()` function, which systemd parses itself. A unit is not a
+    # shell, and the safest place for shell is a FILE the unit calls. So the runner is written into the
+    # tree as `/usr/local/sbin/easyvm-bootstrap-runner`, and the unit's ExecStart is one path.
+    runner = tree / "usr/local/sbin/easyvm-bootstrap-runner"
+    _write(runner, """#!/bin/sh
+# easyvm-bootstrap runner: fetch easyvm-bootstrap.sh from the bridge, run it once. Written by seedboot.
+set -x
+fetch() {
+    if command -v curl >/dev/null 2>&1; then
+        code=$(curl -sS -o /tmp/easyvm-bootstrap.sh -w "%%{http_code}" "%(url)s" 2>/dev/null)
+        [ -z "$code" ] && code=000
+    elif wget -q -O /tmp/easyvm-bootstrap.sh "%(url)s" 2>/tmp/easyvm-fetch.err; then code=200
+    elif grep -q 404 /tmp/easyvm-fetch.err 2>/dev/null; then code=404
+    else code=000; fi
+}
+# WAIT FOR A LEASE: network.target is up-but-no-address; the fetch needs the bridge's 172.30.x.
+j=0; while [ $j -lt 120 ]; do
+    (ip -4 addr show eth0 2>/dev/null || ifconfig eth0 2>/dev/null) | grep -q "inet 172.30." && break
+    j=$((j+1)); sleep 1
+done
+i=0
+while [ $i -lt 30 ]; do
+    fetch
+    case "$code" in
+        200) break ;;
+        404) echo %(skipped)s > /dev/console; exit 0 ;;
+        *) i=$((i+1)); sleep 2 ;;
+    esac
+done
+if [ "$code" != 200 ]; then echo %(fail)s > /dev/console; exit 1; fi
+if sh -x /tmp/easyvm-bootstrap.sh; then
+    touch /var/lib/easyvm-bootstrapped; echo %(done)s > /dev/console
+else
+    echo %(fail)s > /dev/console
+fi
+""" % {"url": url, "skipped": SKIPPED, "fail": FAIL, "done": DONE}, 0o755)
+
     unit = tree / "etc/systemd/system" / (name + ".service")
     _write(unit, """[Unit]
 Description=easyvm: configure this guest on its first boot
-# = `network.target`, NOT `network-online.target`, AND THE FETCH RETRIES ==========
-#
-# MEASURED on the first boot-build (CI 46836999450): the unit never ran. `network-online.target` is
-# reached only when `systemd-networkd-wait-online` decides the link is ready, and in a microvm guest
-# that waiting service can sit until its own timeout - so `After=network-online.target` is a unit
-# that waits for a target that never arrives, and the console stops growing.
-#
-# `network.target` is reached when the stack is UP, which is all this needs; the fetch then RETRIES
-# for up to two minutes, so a lease that arrives a second later still works. `curl --retry` alone does
-# not retry a CONNECT failure the way this loop does.
+# `network.target` is reached when the stack is UP; the runner then waits for the LEASE itself.
 After=network.target
 Wants=network.target
-# RUN ONCE. The marker file lives on the disk this script is configuring, so a second boot skips it.
+# RUN ONCE. The marker lives on the disk this script is configuring, so a second boot skips it.
 ConditionPathExists=!/var/lib/easyvm-bootstrapped
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# `sh -c` SO THE CURL AND THE INTERPRETER ARE ONE COMMAND. MEASURED in the sd-linux seeder: a pipe
-# typed on a console loses characters, but a pipe WRITTEN IN A FILE has no line discipline to lose
-# them. Fetch to a file first anyway, so a failed fetch names itself instead of an empty script.
-#
-# = THE FETCH DISCRIMINATES 200 / 404 / NO-NETWORK (SEE `SKIPPED`) ==========================
-#
-# `-w "%%{http_code}"` makes curl PRINT the code instead of failing, so the loop can tell a real
-# 404 (nothing to do -> SKIPPED, exit 0) from a connection that is not up yet (retry). `-f` is gone
-# because it would turn the 404 into a silent non-zero with no code to read.
-#
-# THE FETCH FALLS BACK TO wget, BECAUSE A MINIMAL FEDORA HAS NO curl. MEASURED on fedora-minimal run
-# 46857857648: the guest booted to `easyvm-fedora login:` and the unit did nothing for ten minutes -
-# Fedora's base image carries no `curl`, so `$(curl ...)` was empty and the loop counted to 30 and gave
-# up. busybox/coreutils `wget` is present, so it is tried when curl is not.
-ExecStart=/bin/sh -c '\
-set -x; \
-fetch() { if command -v curl >/dev/null 2>&1; then code=$(curl -sS -o /tmp/easyvm-bootstrap.sh -w "%%{http_code}" "%s" 2>/dev/null); [ -z "$code" ] && code=000; elif wget -q -O /tmp/easyvm-bootstrap.sh "%s" 2>/tmp/easyvm-fetch.err; then code=200; elif grep -q 404 /tmp/easyvm-fetch.err 2>/dev/null; then code=404; else code=000; fi; }; \
-j=0; while [ $j -lt 120 ]; do (ip -4 addr show eth0 2>/dev/null || ifconfig eth0 2>/dev/null) | grep -q "inet 172.30." && break; j=$((j+1)); sleep 1; done; \
-i=0; \
-while [ $i -lt 30 ]; do \
-  fetch; \
-  case "$code" in \
-    200) break ;; \
-    404) echo %s > /dev/console; exit 0 ;; \
-    *) i=$((i+1)); sleep 2 ;; \
-  esac; \
-done; \
-if [ "$code" != 200 ]; then echo %s > /dev/console; exit 1; fi; \
-sh /tmp/easyvm-bootstrap.sh && { touch /var/lib/easyvm-bootstrapped; echo %s > /dev/console; } || echo %s > /dev/console'
+# ONE PATH, NO SHELL IN THE UNIT: the fetching and the 200/404/no-network logic live in the runner.
+ExecStart=/usr/local/sbin/easyvm-bootstrap-runner
 StandardOutput=journal+console
 StandardError=journal+console
 
 [Install]
 WantedBy=multi-user.target
-""" % (url, url, SKIPPED, FAIL, DONE, FAIL))
+""")
     wants = tree / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     link = wants / (name + ".service")
@@ -319,9 +324,13 @@ while [ $j -lt 120 ]; do
     if (ip -4 addr show eth0 2>/dev/null || ifconfig eth0 2>/dev/null) | grep -q "inet 172.30."; then break; fi
     j=$((j+1)); sleep 1
 done
+SER=/dev/console
+have() { command -v "$1" >/dev/null 2>&1; }
+if have curl; then echo "eb-fetch: using curl" > "$SER"; elif have wget; then echo "eb-fetch: using wget" > "$SER"; else echo "eb-fetch: NEITHER curl NOR wget" > "$SER"; fi
 i=0
 while [ $i -lt 30 ]; do
     fetch_bootstrap
+    echo "eb-fetch attempt $i code=$code" > "$SER" 2>/dev/null || true
     case "$code" in
         200) break ;;
         404) echo %(skipped)s > /dev/console; exec sleep infinity ;;
@@ -338,7 +347,7 @@ rc=$?
 # DUMP THE WHOLE LOG TO ttyS0 DIRECTLY. `/dev/console` and `/dev/kmsg` both failed to reach the serial
 # capture under runsv; `/dev/ttyS0` is the actual serial device the daemon reads (`-serial file:`), so
 # writing there is unambiguous.
-SER=/dev/ttyS0; [ -c "$SER" ] || SER=/dev/console
+SER=/dev/console
 while IFS= read -r line; do echo "eb: $line" > "$SER" 2>/dev/null || true; done < /tmp/eb.log
 echo "eb-rc: $rc" > "$SER" 2>/dev/null || true
 if [ "$rc" = 0 ]; then
