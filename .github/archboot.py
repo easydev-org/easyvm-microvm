@@ -135,9 +135,23 @@ set -eux
 # the same root cause `pacman -Syu` exists to avoid: the keyring is a package too.
 #
 # SO `archlinux-keyring` GOES FIRST, on its own, before anything else is asked for.
-pacman -Sy --noconfirm
-pacman -S --noconfirm --needed archlinux-keyring
-pacman -S --noconfirm --needed %s
+# = `pacman-key --init/--populate` FIRST, THEN THE PACKAGES =========================
+#
+# MEASURED twice, and the second run failed after the first succeeded:
+#
+#     error: qemu-guest-agent: signature from "David Runge <dvzrv@archlinux.org>" is unknown trust
+#     error: failed to commit transaction (invalid or corrupted package (PGP signature))
+#
+# The LXC tree's keyring is from the day the image was built. `pacman -S archlinux-keyring` cannot fix
+# that when the NEW keyring's own signature is from a key the tree has never seen - the usual
+# chicken-and-egg. The distribution's own answer is the two `pacman-key` commands, which populate from
+# the trust anchors shipped in `/usr/share/pacman/keyrings/` - files already inside the tree.
+#
+# AND THEN `-Syu`, not `-Sy`: a partial refresh leaves installed packages older than the mirror, and
+# an upgrade of one package against an old library is a machine that boots to a broken binary.
+pacman-key --init
+pacman-key --populate archlinux
+pacman -Syu --noconfirm --needed %s
 # THE ACCOUNT, ON THE REAL MACHINE (its own useradd, its own /etc/shadow)
 id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s
 echo '%s:%s' | chpasswd
