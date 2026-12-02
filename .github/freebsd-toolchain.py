@@ -15,7 +15,7 @@ ONE TAG, built by one job and pulled by another - the same shape `freebsd-kern.b
 
 = THE TAG NAMES THE EXACT INPUTS, AND THAT IS THE WHOLE SAFETY PROPERTY ================
 
-    freebsd-toolchain-<VERSION>-<sha256 of src.txz>
+    freebsd-toolchain-<VERSION>-<sha256 of src.txz>-<sha256 of this script>
 
 `kernel-toolchain` builds clang, lld and `config`; it does not read the kernel config, so the config
 is NOT an input and hashing it into this tag only made every config edit rebuild clang for nothing (see
@@ -143,8 +143,19 @@ def artifact_tag(source_txz: pathlib.Path) -> str:
     # separate (`freebsd-kern.bin`, rebuilt by `buildkernel` on every run, reading the config fresh
     # from the checkout). It is simply false of the toolchain.
     #
-    # The tag now names the source tree only, which is what the toolchain is built from."""
-    return "%s-%s-%s" % (ARTIFACT, VERSION, sha256_of(source_txz)[:12])
+    # The tag names THE SOURCE TREE AND THIS SCRIPT, and nothing else. The script is in the hash
+    # because IT DECIDES WHAT THE ARTIFACT CONTAINS: `MK_DISK_IMAGE_TOOLS_BOOTSTRAP=yes` is what adds
+    # `legacy/bin/makefs`, and a tag that ignored the script would serve a toolchain built BEFORE that
+    # flag - one without makefs - to a caller that now requires it. MEASURED: that is exactly what
+    # happened on 2026-12-02, and the assertion below caught it instead of the disk quietly falling
+    # back to UFS1.
+    #
+    # THE SCRIPT HASH IS NOT A "moving tag": editing the script is a real change to the artifact, and
+    # unlike the kernel config (a separate artifact) it cannot be applied after the fact."""
+    script = pathlib.Path(__file__).resolve()
+    return "%s-%s-%s-%s" % (ARTIFACT, VERSION,
+                            sha256_of(source_txz)[:12],
+                            sha256_of(script)[:12])
 
 
 def registry():
