@@ -87,7 +87,7 @@ MINIMAL_FILES = {
     "alpine": ["alpine.raw.zst"],
     # FreeBSD's kernel is cross-compiled by `.github/freebsd-kernel.py` and published separately, so
     # this build makes the disk alone - the same split as alpine, for the same reason.
-    "freebsd": ["freebsd.qcow2"],
+    "freebsd": ["freebsd.raw.zst"],
     # THE SIX PACKAGE-MANAGER DISTRIBUTIONS ALL PRODUCE `.<distro>.qcow2` ALONE.
     #
     # They name no kernel because the shared microvm bzImage (`.github/kernel.py`) is pulled, and
@@ -106,7 +106,7 @@ MINIMAL_FILES = {
     # arch still ships its own kernel: `.github/arch.py` installs `linux` and builds an initramfs
     # because arch's kernel has modules. It is the one row left that is not `pkgdistro.py`.
     "arch": ["arch.raw.zst"],
-    "netbsd": ["netbsd-MICROVM", "netbsd.qcow2"],
+    "netbsd": ["netbsd-MICROVM", "netbsd.raw.zst"],
 }
 
 # EVERY BUILDER IS PYTHON NOW. Three modules cover seven distributions, because the five steps are
@@ -426,7 +426,7 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     # package-manager distributions - it fetches the vendor tree, writes the boot hook, and lets the
     # guest run `easyvm-bootstrap.sh`. Both need `/dev/kvm`, which lives on the daemon service - the
     # same container the install stage already starts.
-    boots = build_script.endswith(("archboot.py", "bootdistro.py"))
+    boots = build_script.endswith(("archboot.py", "bootdistro.py", "freebsd.py", "netbsd.py"))
     daemon_services = ""
     build_command = ('            PYTHONUNBUFFERED=1 python3 prepare/%s/prepare.py '
                      '--work "$GITHUB_WORKSPACE"' % artifact)
@@ -462,21 +462,28 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
         # THE KERNEL IS PULLED BEFORE THE BUILD: archboot boots a guest with `microvm-bzImage` and
         # fails by name without it. The install stage's `assets` map pulls it too, but this is the
         # half that BOOTS, so it must be on disk here.
-        extra = (
-            "      - name: the shared microvm kernel, which the guest boots\n"
-            "        run: |\n"
-            "          set -eu\n"
-            "          python3 -m pip install --quiet \"git+https://github.com/easydev-org/easyvm-client.git@main\"\n"
-            "          export GITHUB_TOKEN=\"${{ github.token }}\"\n"
-            "          PYTHONUNBUFFERED=1 python3 - <<'KA'\n"
-            "          import os, pathlib\n"
-            "          from easyvm.oci import Registry\n"
-            "          reg = Registry('ghcr.io', os.environ.get('EASYVM_PUBLISH_REPOSITORY', os.environ['GITHUB_REPOSITORY']), token=os.environ['GITHUB_TOKEN'])\n"
-            "          out = pathlib.Path(os.environ['EASYVM_WORK']) / 'microvm-bzImage'\n"
-            "          reg.pull('microvm-bzImage', out)\n"
-            "          print('kernel:', out.stat().st_size, 'bytes')\n"
-            "          KA\n"
-        )
+        # THE KERNEL THIS BUILD BOOTS IS PULLED FIRST. Which kernel depends on the distribution:
+        #   Linux   microvm-bzImage   (shared, built once by `.github/kernel.py`)
+        #   FreeBSD freebsd-kern.bin  (cross-compiled by `.github/freebsd-kernel.py`)
+        #   NetBSD  netbsd-MICROVM    (PRODUCED by this build from the mirror - nothing to pull)
+        kern = SHARED_KERNEL.get(distro)
+        extra = ""
+        if kern:
+            extra = (
+                "      - name: the kernel this guest boots (%s)\n" % kern
+                + "        run: |\n"
+                "          set -eu\n"
+                "          python3 -m pip install --quiet \"git+https://github.com/easydev-org/easyvm-client.git@main\"\n"
+                "          export GITHUB_TOKEN=\"${{ github.token }}\"\n"
+                "          PYTHONUNBUFFERED=1 python3 - <<'KA'\n"
+                "          import os, pathlib\n"
+                "          from easyvm.oci import Registry\n"
+                "          reg = Registry('ghcr.io', os.environ.get('EASYVM_PUBLISH_REPOSITORY', os.environ['GITHUB_REPOSITORY']), token=os.environ['GITHUB_TOKEN'])\n"
+                "          out = pathlib.Path(os.environ['EASYVM_WORK']) / '" + kern + "'\n"
+                "          reg.pull('" + kern + "', out)\n"
+                "          print('kernel:', out.stat().st_size, 'bytes')\n"
+                "          KA\n"
+            )
 
     # THE ASSET KEY IS THE PRODUCER'S FILENAME, `.zst` AND ALL. The install stage's `v0.0.5` client
     # image has NO zstd handling, so `pull` writes the stream under whatever name it is given - and

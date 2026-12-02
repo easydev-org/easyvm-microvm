@@ -19,7 +19,7 @@
 
 = THE TAGS ============================================================================
 
-freebsd.qcow2                      rootfs-freebsd-minimal-disk
+freebsd.raw.zst                    rootfs-freebsd-minimal-disk
 
     ONE TAG PER FILE. They are independent downloads - the disk is the big one - and a re-push of an
     unchanged kernel transfers nothing because the registry already has that digest.
@@ -37,7 +37,7 @@ from easyvm.assets import push_many
 from easyvm.oci import Registry
 
 # THE FILES THIS ARTIFACT PRODUCES, and the tag each one publishes to.
-OUTPUTS = [('rootfs-freebsd-minimal-disk', 'freebsd.qcow2')]
+OUTPUTS = [('rootfs-freebsd-minimal-disk', 'freebsd.raw.zst')]
 
 BUILD_SCRIPT = '.github/freebsd.py'
 # THE VARIABLE THE SCRIPT READS FOR ITS VARIANT, and the value: `DESKTOP=gnome`, `DESKTOP=1`, or

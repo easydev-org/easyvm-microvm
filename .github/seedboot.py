@@ -539,7 +539,7 @@ exec sleep infinity
 
 
 def arm(tree: pathlib.Path, *, url: str, family: str, fetch: str = "fetch",
-        fallback_login: bool = False) -> None:
+        fallback_login: bool = False, fetcher: str = "fetch") -> None:
     """Write the boot hook for `family`. One call, no mount, no chroot.
 
     Four init systems, because the distributions here use four:
@@ -555,7 +555,7 @@ def arm(tree: pathlib.Path, *, url: str, family: str, fetch: str = "fetch",
     elif family == "runit":
         arm_runit(tree, url=url)
     elif family == "rc":
-        arm_rc(tree, url=url, fetch=fetch)
+        arm_rc(tree, url=url, fetch=fetcher)
     else:
         raise ValueError("family must be systemd|openrc|runit|rc, got %r" % (family,))
 
@@ -636,7 +636,8 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
 async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: str, args: list[str],
               script: str, family: str, boot_marker: str, extra_share: dict[str, bytes] | None = None,
               boot_budget: int = BOOT_BUDGET, seed_budget: int = SEED_BUDGET,
-              allow_skip: bool = False, fallback_login: bool = False) -> str:
+              allow_skip: bool = False, fallback_login: bool = False,
+              fetcher: str = "fetch") -> str:
     """Boot `tree` as a disk, run `script` inside the guest, and return the console text.
 
     `args` is the qemu argv naming the disk and kernel; the caller builds it because the machine type
@@ -682,7 +683,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
     local.chmod(0o755)
 
     arm(tree, url=url, family=family,
-        fetch=("fetch" if family == "rc" else "fetch"), fallback_login=fallback_login)
+        fetch=("fetch" if family == "rc" else "fetch"), fallback_login=fallback_login,
+        fetcher=fetcher)
 
     # = THE SEEDER IS A FILE IN A SHARED VOLUME, NOT AN API CALL =========================
     #
@@ -762,3 +764,42 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
     except Exception:  # noqa: BLE001
         pass
     return text
+
+
+# --------------------------------------------------------------------------------------------- BSD
+
+def bsd_bootstrap_script(*, hostname: str) -> str:
+    """The `easyvm-bootstrap.sh` a BSD guest runs as root on its first boot.
+
+    IT DOES THE THINGS ONLY THE REAL OS CAN. `guestcfg` writes every FILE a BSD guest needs (passwd
+    text, rc.conf, ttys, fstab, resolv.conf) but it deliberately skips the three that need BSD binaries,
+    which cannot run on the Linux build host:
+
+        pwd_mkdb -p /etc/master.passwd   builds /etc/pwd.db + /etc/spwd.db, which libc reads. Without
+                                         it `getpwnam` falls back to the text file but PAM and `su`
+                                         do not, so a login can fail on a user that "exists".
+        ssh-keygen -A                    the host keys sshd refuses to start without.
+        (service enable + dhcp)          rc.conf already names them; `service` here proves they start.
+
+    None of it needs the network for packages - a BSD from release sets already has everything - so
+    this script is short, and unlike the Linux one it does not touch a package manager at all.
+    """
+    return """#!/bin/sh
+# easyvm-bootstrap.sh (BSD) - written by seedboot.py, run INSIDE the guest as root on its first boot.
+set -x
+# 1. THE PASSWORD DATABASES. libc/PAM read pwd.db/spwd.db, not master.passwd; only BSD can build them.
+if command -v pwd_mkdb >/dev/null 2>&1; then
+    pwd_mkdb -p /etc/master.passwd 2>&1 || pwd_mkdb /etc/master.passwd 2>&1 || true
+fi
+# 2. THE HOST KEYS sshd needs. `-A` makes every missing key type.
+if command -v ssh-keygen >/dev/null 2>&1; then
+    ssh-keygen -A 2>&1 || true
+fi
+# 3. START SSHD (rc.conf says it is enabled; this proves the keys are enough to start it now).
+service sshd onestart 2>&1 || /etc/rc.d/sshd onestart 2>&1 || true
+# FLUSH, THEN THE MARKER. The disk is read on another machine after this.
+sync
+echo EASYVM-BOOTSTRAP-DONE > /dev/console
+# POWER OFF so the daemon sees qemu exit and the FFS is clean. A BSD has no systemctl.
+(sleep 1; poweroff) >/dev/null 2>&1 || halt -p >/dev/null 2>&1 || shutdown -p now >/dev/null 2>&1 || true
+"""

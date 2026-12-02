@@ -63,7 +63,7 @@ jobs:
       EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
-      - name: the shared microvm kernel, which the guest boots
+      - name: the kernel this guest boots (microvm-bzImage)
         run: |
           set -eu
           python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"

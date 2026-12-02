@@ -42,6 +42,10 @@ import shutil
 import subprocess
 import sys
 import urllib.request
+import asyncio
+
+import seedboot
+from easyvm.asyncvm import AsyncEasyVM
 
 VERSION = os.environ.get("FREEBSD_VERSION", "15.1-RELEASE")
 MIRROR = os.environ.get("FREEBSD_MIRROR", "https://download.freebsd.org/releases")
@@ -524,11 +528,60 @@ def main() -> int:
              str(raw), str(root)], step="makefs (Debian's, UFS1 fallback)")
         _check_ufs1_superblock(raw)
 
-    out = work / (PREFIX + ".qcow2")
-    run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", "-c", str(raw), str(out)],
-        step="qemu-img convert")
+    # = BOOT IT AND LET THE GUEST RUN ITS OWN easyvm-bootstrap.sh ========================
+    #
+    # `pwd_mkdb`, `ssh-keygen -A` and starting sshd are FreeBSD BINARIES that cannot run on this Linux
+    # host, so - exactly as the seven Linux distributions do - the disk is booted and the guest runs
+    # `easyvm-bootstrap.sh` from its own `/etc/rc.local`, with a copy at `/opt/easyvm-bootstrap.sh` for
+    # a guest that cannot fetch it from the bridge.
+    script = seedboot.bsd_bootstrap_script(hostname=os.environ.get("EASYVM_HOSTNAME", "easyvm-freebsd"))
+    local = root / "opt/easyvm-bootstrap.sh"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text(script)
+    local.chmod(0o755)
+    seedboot.arm_rc(root, url="http://%s:%s/shared/easyvm-bootstrap.sh"
+                    % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), fetch="fetch")
+    # THE DISK IS REBUILT because the hook and the local copy changed the tree after the first makefs.
+    if makefs is not None:
+        run([makefs, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=2",
+             str(raw), str(root)], step="makefs (FreeBSD's own, UFS2) - after the boot hook")
+        _check_ufs2_superblock(raw)
+    else:
+        deb = shutil.which("makefs")
+        run([deb, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=1",
+             str(raw), str(root)], step="makefs (Debian's, UFS1) - after the boot hook")
+        _check_ufs1_superblock(raw)
+
+    vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
+                     work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
+    asyncio.run(seedboot.run(
+        vm, work, tree=root, disk=raw.name,
+        args=[
+            "-machine", "microvm,accel=kvm,acpi=off,pic=on,rtc=on,pcie=off,graphics=off",
+            "-cpu", "Skylake-Client-v4", "-smp", "2", "-m", "1024",
+            "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+            "-device", "virtio-serial-device",
+            "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+            "-serial", "file:console.log",
+            "-drive", "file=%s,if=none,format=raw,discard=unmap,id=target" % raw.name,
+            "-device", "virtio-blk-device,drive=target",
+            "-global", "virtio-mmio.force-legacy=false",
+            "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+            "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
+            "-kernel", "freebsd-kern.bin",
+            "-append", "console=comconsole vfs.root.mountfrom=ufs:/dev/vtbd0",
+        ],
+        script=script, family="rc", boot_marker="Copyright", allow_skip=False, fetcher="fetch"))
+
+    # PUBLISH THE SPARSE RAW AS A ZSTD STREAM (as every Linux builder does): `push` sends the APPARENT
+    # size and a sparse FFS is mostly holes; `oci.pull` turns `*.zst` back into the plain disk.
+    allocated = raw.stat().st_blocks * 512 / 1048576
+    say("compressing %s (%.0f MiB allocated) -> .zst" % (raw.name, allocated))
+    packed = raw.with_name(raw.name + ".zst")
+    run(["zstd", "-T0", "-3", "-q", "-f", "-o", str(packed), str(raw)], step="zstd")
     raw.unlink(missing_ok=True)
-    say("done: %s (%.0f MiB)" % (out.name, out.stat().st_size >> 20))
+    say("done: %s (%.0f MiB allocated, %.0f MiB on the wire)"
+        % (packed.name, allocated, packed.stat().st_size >> 20))
     return 0
 
 

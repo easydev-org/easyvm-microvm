@@ -9,7 +9,7 @@ DERIVED FROM `netbsd-microvm/steps/console.py` BY `.github/walk-to-python.py`, A
 
 WHAT IT DOES
 
-    needs   freebsd-kern.bin, freebsd.qcow2
+    needs   freebsd-kern.bin, freebsd.raw.zst
     boot    a microvm from a kernel and an initramfs over a disk that is already a system
     wait    the console reaches 2 point(s), each with its own budget
     sit     20 seconds at the prompt, so the recording is a machine that stayed up
@@ -32,7 +32,9 @@ from easyvm.progress import step as log_step
 
 # THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
 # ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
-NEEDS = ['freebsd-kern.bin', 'freebsd.qcow2']
+# THE DISK ARRIVES AS A ZSTD STREAM (bootdistro.py/BSD builders): `pull` leaves it under this name
+# and `_unpack_disk` turns it into the sparse raw the argv boots.
+NEEDS = ['freebsd-kern.bin', 'freebsd.raw.zst']
 
 # THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
 # UNDER TCG.
@@ -74,7 +76,8 @@ MACHINE = 'microvm,accel=kvm,acpi=off,pic=on,rtc=on,pcie=off,graphics=off'
 #
 # - the leg failed in ZERO SECONDS, before qemu was ever started, which is why every FreeBSD "boot"
 # attempt looked like a machine that would not come up. It never asked for the FreeBSD disk.
-DISK = 'freebsd.qcow2'
+DISK = 'freebsd.raw'
+PACKED = 'freebsd.raw.zst'
 BOOT_TIMEOUT = 180
 # THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
 #
@@ -106,7 +109,7 @@ ARGS = ["-machine", MACHINE] + [
     '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
     # and the CONSOLE, which the daemon reads as a file
     '-serial', 'file:console.log',
-    '-drive', 'file=freebsd.qcow2,if=none,format=qcow2,discard=unmap,id=target',
+    '-drive', 'file=freebsd.raw,if=none,format=raw,discard=unmap,id=target',
     '-device', 'virtio-blk-device,drive=target',
     '-global', 'virtio-mmio.force-legacy=false',
     '-kernel', 'freebsd-kern.bin',
@@ -214,6 +217,25 @@ def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
     return out
 
 
+def _unpack_disk(work: pathlib.Path) -> None:
+    """`freebsd.raw.zst` -> `freebsd.raw`, WITH THE HOLES KEPT.
+
+    `--sparse` is what makes a sparse FFS disk whose data is a fraction of its apparent size cost that
+    fraction on disk: the guest needs the file APPARENT at full size with only the data blocks allocated.
+    """
+    import subprocess
+    packed = work / PACKED
+    plain = work / DISK
+    if plain.exists():
+        return
+    r = subprocess.run(["zstd", "-d", "-q", "-f", "--sparse", str(packed), "-o", str(plain)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("zstd could not unpack %s: %s" % (PACKED, r.stderr or r.stdout))
+    log_step("unpacked the disk", "%s -> %s (%d MiB allocated)"
+             % (PACKED, DISK, (plain.stat().st_blocks * 512) >> 20))
+
+
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
     console = work / "console.log"
@@ -221,6 +243,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     for name in NEEDS:
         if not (work / name).exists():
             raise SystemExit("no %s in %s - the assets pull step must run first" % (name, work))
+
+    # THE DISK ARRIVES COMPRESSED: make the raw file the argv boots.
+    await asyncio.to_thread(_unpack_disk, work)
 
     # A CONSOLE FROM A PREVIOUS RUN WOULD MAKE THE FIRST WAIT PASS INSTANTLY on a machine that has
     # not booted, so it is removed before the launch.

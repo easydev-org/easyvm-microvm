@@ -20,7 +20,7 @@
 = THE TAGS ============================================================================
 
 netbsd-MICROVM                     rootfs-netbsd-minimal-MICROVM
-    netbsd.qcow2                       rootfs-netbsd-minimal-disk
+    netbsd.raw.zst                     rootfs-netbsd-minimal-disk
 
     ONE TAG PER FILE. They are independent downloads - the disk is the big one - and a re-push of an
     unchanged kernel transfers nothing because the registry already has that digest.
@@ -38,7 +38,7 @@ from easyvm.assets import push_many
 from easyvm.oci import Registry
 
 # THE FILES THIS ARTIFACT PRODUCES, and the tag each one publishes to.
-OUTPUTS = [('rootfs-netbsd-minimal-MICROVM', 'netbsd-MICROVM'), ('rootfs-netbsd-minimal-disk', 'netbsd.qcow2')]
+OUTPUTS = [('rootfs-netbsd-minimal-MICROVM', 'netbsd-MICROVM'), ('rootfs-netbsd-minimal-disk', 'netbsd.raw.zst')]
 
 BUILD_SCRIPT = '.github/netbsd.py'
 # THE VARIABLE THE SCRIPT READS FOR ITS VARIANT, and the value: `DESKTOP=gnome`, `DESKTOP=1`, or

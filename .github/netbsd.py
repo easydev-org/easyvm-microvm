@@ -32,6 +32,9 @@ import tarfile
 import urllib.request
 
 from easyvm.rootfs import BuildError, log, need_files, run, to_qcow2
+import asyncio
+import seedboot
+from easyvm.asyncvm import AsyncEasyVM
 
 from guestcfg import configure_guest
 
@@ -250,11 +253,58 @@ def build(work: pathlib.Path) -> None:
     # effect would silently produce the 1980s UFS1 layout - 32-bit block pointers, 2 GiB file limit,
     # January 2038 timestamps - and such a disk still BOOTS, so nothing else would notice.
     _assert_ufs2(raw)
-    to_qcow2(raw, work / (PREFIX + ".qcow2"))
+
+    # = BOOT IT, LET THE GUEST RUN ITS OWN easyvm-bootstrap.sh ==========================
+    #
+    # THE THREE THINGS A BSD GUEST NEEDS THAT NO LINUX HOST CAN DO FOR IT - `pwd_mkdb` (build the
+    # password databases libc/PAM read), `ssh-keygen -A` (host keys sshd refuses to start without),
+    # and starting sshd - are BSD BINARIES that cannot run here. So, exactly as the seven Linux
+    # distributions do, the disk is BOOTED and the guest runs `easyvm-bootstrap.sh` from `/etc/rc.local`.
+    # The script is placed in the tree (soon-to-be-disk) at `/opt/easyvm-bootstrap.sh` as well, so a
+    # guest that cannot fetch it from the bridge still runs it.
+    script = seedboot.bsd_bootstrap_script(hostname="easyvm-netbsd")
+    local = root / "opt/easyvm-bootstrap.sh"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text(script)
+    local.chmod(0o755)
+    # rc.local fetches via `ftp` (NetBSD's base has no curl/wget), and runs the local copy on failure.
+    seedboot.arm_rc(root, url="http://%s:%s/shared/easyvm-bootstrap.sh"
+                    % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), fetch="ftp")
+    # THE DISK MUST BE REBUILT: arm_rc and the local copy changed the tree AFTER the first makefs.
+    run(["makefs", "-t", "ffs", "-s", "4g", "-f", "80000", "-o", "version=2",
+         str(raw), str(root)], step="makefs (native FFS, UFS2) - after the boot hook")
+    _assert_ufs2(raw)
+
+    vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
+                     work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
+    asyncio.run(seedboot.run(
+        vm, work, tree=root, disk=raw.name,
+        args=[
+            "-machine", "microvm,accel=kvm,acpi=off,pic=on,rtc=on,pcie=off,graphics=off",
+            "-cpu", "Skylake-Client-v4", "-smp", "2", "-m", "1024",
+            "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+            "-device", "virtio-serial-device",
+            "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+            "-serial", "file:console.log",
+            "-drive", "file=%s,if=none,format=raw,discard=unmap,id=target" % raw.name,
+            "-device", "virtio-blk-device,drive=target",
+            "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+            "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
+            "-kernel", kernel.name,
+            "-append", "root=ld0a console=com rw",
+        ],
+        script=script, family="rc", boot_marker="Copyright", allow_skip=False, fetcher="ftp"))
+
+    # PUBLISH THE SPARSE RAW AS A ZSTD STREAM (as every Linux builder does): `push` sends the APPARENT
+    # size and a sparse 4 GiB FFS is mostly holes; `oci.pull` turns `*.zst` back into the plain disk.
+    allocated = raw.stat().st_blocks * 512 / 1048576
+    log("compressing %s (%.0f MiB allocated) -> .zst" % (raw.name, allocated))
+    packed = raw.with_name(raw.name + ".zst")
+    run(["zstd", "-T0", "-3", "-q", "-f", "-o", str(packed), str(raw)], step="zstd")
     raw.unlink(missing_ok=True)
 
     (work / kernel.name).write_bytes(kernel.read_bytes())
-    need_files(work, ["netbsd-MICROVM", "netbsd.qcow2"])
+    need_files(work, ["netbsd-MICROVM", "netbsd.raw.zst"])
 
 
 def _assert_ufs2(image: pathlib.Path) -> None:
