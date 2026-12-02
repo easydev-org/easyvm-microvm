@@ -9,7 +9,7 @@ GENERATED FROM `arch-mangowm-microvm/steps/desktop.walk` BY `.github/walk-to-pyt
 
 WHAT IT DOES
 
-    needs   arch-vmlinuz, arch-initramfs, arch.qcow2
+    needs   microvm-bzImage, arch.qcow2
     boot    a microvm from a kernel and an initramfs over a disk that is already a system
     wait    the console reaches 4 point(s), each with its own budget
     sit     20 seconds at the prompt, so the recording is a machine that stayed up
@@ -32,7 +32,7 @@ from easyvm.progress import step as log_step
 
 # THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
 # ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
-NEEDS = ['arch-vmlinuz', 'arch-initramfs', 'arch.qcow2']
+NEEDS = ['microvm-bzImage', 'arch.qcow2']
 
 # THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
 # UNDER TCG.
@@ -58,7 +58,7 @@ BOOT_TIMEOUT = 240
 # adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
 # `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
 # daemon already owns, and the two would drift.
-ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '1536', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-device', 'virtio-vga,xres=1024,yres=768', '-audiodev', 'none,id=snd0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-drive', 'file=arch.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'arch-vmlinuz', '-initrd', 'arch-initramfs', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
+ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '1536', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'virtio-serial-device', '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0', '-device', 'virtio-vga,xres=1024,yres=768', '-audiodev', 'none,id=snd0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-drive', 'file=arch.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = [('login', 180), ('vmuser', 180), ('ARCH-SESSION-STARTING: mangowm', 180), ('GRIM START', 180)]
@@ -104,7 +104,7 @@ def _bare_to_abs(name: str, daemon_work: str) -> str:
 def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
     """The argv with the files it names made absolute for the DAEMON.
 
-    THE WALK NAMES FILES WITHOUT A DIRECTORY - `file=arch.qcow2`, and `arch-vmlinuz` as the value
+    THE WALK NAMES FILES WITHOUT A DIRECTORY - `file=arch.qcow2`, and `microvm-bzImage` as the value
     after `-kernel` - because qemu ran in the work directory. `launch` takes a verbatim argv and
     resolves nothing, so every path in it is joined to the daemon's own work path here, and the
     client's `remote_path` translation then leaves them alone (they are already `/work`).
