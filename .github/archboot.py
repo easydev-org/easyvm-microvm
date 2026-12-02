@@ -443,7 +443,18 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
     # `needs_recovery` has the journal replayed on boot, RESURRECTING the file just deleted. `e2fsck -fy`
     # writes the deletions through and marks the fs clean, so the boot sees the edited image.
     ec = subprocess.run(["e2fsck", "-fy", str(raw)], capture_output=True, text=True)
-    say("marker gone; e2fsck -fy exit %d (fs clean)" % ec.returncode)
+    # VERIFY e2fsck DID NOT UNDO THE EDITS: it corrects inconsistencies, and a debugfs write into a
+    # mounted-at-build filesystem can look inconsistent, so `-fy` may "fix" by deleting the injected
+    # files. Re-read the marker (must be gone) AND the runner (must still be present).
+    def _cat(path):
+        x = subprocess.run(["debugfs", "-R", "cat %s" % path, str(raw)], capture_output=True, text=True)
+        return x.stdout + x.stderr
+    marker_left = "File not found" not in _cat("/var/lib/easyvm-bootstrapped")
+    runner_ok = "/bin/sh" in _cat("/usr/local/sbin/easyvm-bootstrap-runner")
+    say("after e2fsck: marker_gone=%s runner_present=%s" % (not marker_left, runner_ok))
+    if marker_left or not runner_ok:
+        raise SystemExit("e2fsck undid the injection (marker_left=%s runner_present=%s); the offline "
+                         "ext4 editing is not reliable enough here." % (marker_left, runner_ok))
     shared = work / "shared"
     shared.mkdir(parents=True, exist_ok=True)
     (shared / "easyvm-bootstrap.sh").write_text(_desktop_bootstrap(desktop, packages))
