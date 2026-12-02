@@ -240,20 +240,71 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         #
         # `-logfile` still names a file, so the full server log exists for a live guest; the console
         # gets the fatal lines, which are the ones a timeout has to name.
-        + ("/usr/lib/Xorg :0 -keeptty -novtswitch -ac -nolisten tcp -logfile /tmp/Xorg.0.log vt1 &\n"
-           "i=0; while [ $i -lt 200 ]; do [ -S /tmp/.X11-unix/X0 ] && break; i=$((i+1)); sleep 0.1; done\n"
-           "export DISPLAY=:0\n"
-           "xsetroot -solid '#2f4f6f' 2>/dev/null || true\n"
-           # AND AGAIN AFTER THE WINDOW MANAGER TAKES THE ROOT WINDOW, because a WM that owns it
-           # overwrites the colour - MEASURED by the shell builder: it re-applies three times
-           # after delays for exactly this. A desktop that paints its own still wins; this fills
-           # the gap for one that does not, which is what i3 with no wallpaper is.
-           "( for d in 12 25 45; do sleep $d; xsetroot -solid '#2f4f6f' 2>/dev/null || true; done ) &\n"
+        + ("exec /usr/lib/Xorg :0 -keeptty -novtswitch -ac -nolisten tcp -logfile /tmp/Xorg.0.log vt1\n"
            if desktop in X11 else "")
-        + "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop +
-        "%s\n" % SESSION_COMMANDS[desktop]
+        # THE WAYLAND SESSION RUNS HERE AS session.service's MAIN PROCESS. X11 does not: its
+        # `session.sh` execs Xorg (above) and the session manager is `desktop.service`, because a
+        # server and a session are two long-running things and one unit can only supervise one.
+        + ("" if desktop in X11 else "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop)
+        + ("" if desktop in X11 else "%s\n" % SESSION_COMMANDS[desktop])
     )
     session.chmod(0o755)
+
+    wants = systemd / "multi-user.target.wants"
+    wants.mkdir(parents=True, exist_ok=True)
+
+    # = X11 IS TWO UNITS: session.service IS THE SERVER, desktop.service IS THE SESSION =====
+    #
+    # MEASURED from the shell builder's own structure, which had exactly this split and is the
+    # reason its flashback frame read `mean=13.7071 spread=54.0959`. One unit cannot supervise two
+    # long-running processes: `session.sh` execs Xorg and stays the server, and `desktop.sh` runs
+    # the session manager UNDER `dbus-run-session` once the X socket exists.
+    if desktop in X11:
+        desktop_sh = root / "opt/desktop.sh"
+        desktop_sh.write_text(
+            "#!/bin/sh\n"
+            "# The session manager on :0, as vmuser. Waits for the X socket, not for the unit.\n"
+            "i=0; while [ $i -lt 200 ]; do [ -S /tmp/.X11-unix/X0 ] && break; i=$((i+1)); sleep 0.1; done\n"
+            "if [ ! -S /tmp/.X11-unix/X0 ]; then echo 'desktop: no X socket' >&2; exit 1; fi\n"
+            "export DISPLAY=:0\n"
+            "export XDG_RUNTIME_DIR=/run/user/$(id -u)\n"
+            "export XDG_SESSION_TYPE=x11\n"
+            "export XDG_CURRENT_DESKTOP=%s\n" % XDG_NAME.get(desktop, desktop) +
+            # RUNTIME DIR FIRST: dbus-run-session puts its socket there and a service has no login.
+            "mkdir -p \"$XDG_RUNTIME_DIR\"; chmod 700 \"$XDG_RUNTIME_DIR\"\n"
+            "export DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\"\n"
+            "xsetroot -solid '#2f4f6f' 2>/dev/null || true\n"
+            "# AND AGAIN AFTER THE WINDOW MANAGER TAKES THE ROOT WINDOW, because it overwrites the\n"
+            "# colour (MEASURED: i3 came up at mean 0.2 until this was re-applied).\n"
+            "( for d in 12 25 45; do sleep $d; xsetroot -solid '#2f4f6f' 2>/dev/null || true; done ) &\n"
+            "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop +
+            "exec dbus-run-session -- sh -c '%s ; wait'\n" % SESSION_COMMANDS[desktop]
+        )
+        desktop_sh.chmod(0o755)
+        (systemd / "desktop.service").write_text(
+            "[Unit]\n"
+            "Description=easyvm desktop session on :0\n"
+            "After=session.service\n"
+            "Wants=session.service\n\n"
+            "[Service]\n"
+            "Type=simple\n"
+            "User=%s\n"
+            "Environment=HOME=/home/%s\n"
+            "Environment=DISPLAY=:0\n"
+            "ExecStart=/opt/desktop.sh\n"
+            "Restart=always\n"
+            "RestartSec=3\n"
+            "StandardOutput=journal+console\n"
+            "StandardError=journal+console\n\n"
+            "[Install]\n"
+            "WantedBy=multi-user.target\n" % (USER, USER)
+        )
+        for unit in ("desktop.service",):
+            link = wants / unit
+            if link.exists() or link.is_symlink():
+                link.unlink()
+            link.symlink_to("/etc/systemd/system/" + unit)
+        log("  desktop.service: %s via /opt/desktop.sh (dbus-run-session)" % desktop)
 
     # = THE MODESETTING DRIVER NEEDS GLAMOR, AND GLAMOR NEEDS 32bpp ==================
     #
@@ -383,8 +434,6 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         "[Install]\n"
         "WantedBy=multi-user.target\n" % (USER, USER)
     )
-    wants = systemd / "multi-user.target.wants"
-    wants.mkdir(parents=True, exist_ok=True)
     link = wants / "session.service"
     if link.exists() or link.is_symlink():
         link.unlink()
@@ -546,7 +595,11 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # builder kept it: it is the fallback when the modesetting driver refuses the GPU.
     if desktop in X11:
         packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "xorg-server-xvfb",
-                     "mesa"]
+                     "mesa",
+                     # `dbus-run-session` IS IN `dbus`, and the session manager runs under it.
+                     # MEASURED by the shell builder: without a session bus XFCE printed "Unable
+                     # to contact settings server" and drew a dialog instead of a desktop.
+                     "dbus"]
     else:
         # = A WAYLAND DESKTOP WITH NOTHING ON IT IS A BLACK FRAME ======================
         #
