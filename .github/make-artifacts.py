@@ -97,7 +97,7 @@ MINIMAL_FILES = {
     #
     # `ubuntu` MOVED HERE FROM `["ubuntu-vmlinuz", "ubuntu-initramfs", "ubuntu.qcow2"]`: it is built
     # by `pkgdistro.py` now (from the LXC tree), not `debuntu.py`, and that builder makes no kernel.
-    "debian": ["debian.qcow2"],
+    "debian": ["debian.raw.zst"],
     "fedora": ["fedora.qcow2"],
     "opensuse": ["opensuse.qcow2"],
     "ubuntu": ["ubuntu.qcow2"],
@@ -132,7 +132,8 @@ BUILDERS = {
     # rootfs TREE plus a package manager: alpine (minirootfs), void (ROOTFS), and debian, fedora,
     # ubuntu, opensuse (images.linuxcontainers.org `rootfs.tar.xz`). `.github/debuntu.py` remains for
     # the apt-from-scratch path and is no longer named here - ubuntu comes from LXC like the rest.
-    "debian": (".github/pkgdistro.py", "DISTRO", "debian"),
+    # BOOTS the guest so its own apt runs on a real machine - see `.github/bootdistro.py`.
+    "debian": (".github/bootdistro.py", "DISTRO", "debian"),
     "fedora": (".github/pkgdistro.py", "DISTRO", "fedora"),
     "opensuse": (".github/pkgdistro.py", "DISTRO", "opensuse"),
     "ubuntu": (".github/pkgdistro.py", "DISTRO", "ubuntu"),
@@ -412,12 +413,14 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "          makefs -t ffs -s 8m /tmp/probe.img /etc 2>&1 | tail -2\n"
         )
 
-    # = A BUILD THAT BOOTS A GUEST NEEDS THE DAEMON, AND ONLY ARCH DOES SO FAR =========
+    # = A BUILD THAT BOOTS A GUEST NEEDS THE DAEMON, AND ARCH AND (SOON) EVERY DISTRO DO ====
     #
     # MEASURED: `.github/arch.py` is the chroot builder; `.github/archboot.py` boots the guest so its
-    # own `pacman` runs on a real machine. That needs `/dev/kvm`, which lives on the daemon service -
-    # the same container the install stage already starts.
-    boots = build_script.endswith("archboot.py")
+    # own `pacman` runs on a real machine. `.github/bootdistro.py` does the same for the seven
+    # package-manager distributions - it fetches the vendor tree, writes the boot hook, and lets the
+    # guest run `easyvm-bootstrap.sh`. Both need `/dev/kvm`, which lives on the daemon service - the
+    # same container the install stage already starts.
+    boots = build_script.endswith(("archboot.py", "bootdistro.py"))
     daemon_services = ""
     build_command = ('            PYTHONUNBUFFERED=1 python3 prepare/%s/prepare.py '
                      '--work "$GITHUB_WORKSPACE"' % artifact)
