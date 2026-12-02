@@ -741,7 +741,7 @@ def fetch_tarball(url: str, dest: pathlib.Path, *, attempts: int = 3) -> pathlib
 LXC_IMAGES = "https://images.linuxcontainers.org/images"
 
 
-def lxc_rootfs_url(distro: str, release: str, arch: str = "amd64") -> str:
+def lxc_rootfs_url(distro: str, release: str, arch: str = "amd64", variant: str = "default") -> str:
     """The `rootfs.tar.xz` of the NEWEST build of a linuxcontainers.org image.
 
     = WHY THIS EXISTS ==================================================================
@@ -764,7 +764,7 @@ def lxc_rootfs_url(distro: str, release: str, arch: str = "amd64") -> str:
     """
     import urllib.request
 
-    base = "%s/%s/%s/%s/default/" % (LXC_IMAGES, distro, release, arch)
+    base = "%s/%s/%s/%s/%s/" % (LXC_IMAGES, distro, release, arch, variant)
     log("lxc: listing %s" % base)
     with urllib.request.urlopen(base, timeout=120) as r:
         page = r.read().decode("utf-8", "replace")

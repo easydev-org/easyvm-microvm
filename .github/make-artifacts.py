@@ -67,6 +67,7 @@ SHARED_KERNEL = {
     "opensuse": "microvm-bzImage",
     "ubuntu": "microvm-bzImage",
     "void": "microvm-bzImage",
+    "void-musl": "microvm-bzImage",
     # arch ships its OWN kernel (`.github/arch.py` installs `linux` and builds an initramfs) because
     # its kernel has modules; it consumes nothing shared.
     # FreeBSD boots its own kernel, built from FreeBSD's `QEMUMICROVM` config by
@@ -102,6 +103,7 @@ MINIMAL_FILES = {
     "opensuse": ["opensuse.qcow2"],
     "ubuntu": ["ubuntu.qcow2"],
     "void": ["void.qcow2"],
+    "void-musl": ["void-musl.qcow2"],
     # arch still ships its own kernel: `.github/arch.py` installs `linux` and builds an initramfs
     # because arch's kernel has modules. It is the one row left that is not `pkgdistro.py`.
     "arch": ["arch-vmlinuz", "arch-initramfs", "arch.qcow2"],
@@ -135,6 +137,7 @@ BUILDERS = {
     "opensuse": (".github/pkgdistro.py", "DISTRO", "opensuse"),
     "ubuntu": (".github/pkgdistro.py", "DISTRO", "ubuntu"),
     "void": (".github/pkgdistro.py", "DISTRO", "void"),
+    "void-musl": (".github/pkgdistro.py", "DISTRO", "void-musl"),
 }
 
 # THE ARCH SESSIONS, from `arch-rootfs.sh`'s own list. Each is its own artifact.

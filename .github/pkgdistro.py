@@ -108,12 +108,19 @@ DISTRIBUTIONS = {
     # in this file. It is also a rolling release built from source, so its package set differs from
     # every binary distribution above.
     #
-    # GLIBC, NOT MUSL: the shared microvm kernel and the guest agent are glibc binaries, and a musl
-    # guest would need its own. `void-x86_64-musl-ROOTFS-*.tar.xz` is a one-line change if wanted.
+    # = BOTH LIBCs ARE ROWS, BECAUSE THEY ARE DIFFERENT SYSTEMS =======================
     #
-    # THE DATE IS PINNED LIKE ALPINE'S. Void's `live/current/` is a moving directory: the newest
-    # file wins today, and a different file wins next month. Pinning the exact filename makes the
-    # input reproducible, and the version inside the built guest is what a run reports.
+    # `void` (glibc) and `void-musl` are two separate artifacts, not one with a flag: the libc is
+    # statically part of every binary in the tree, so a guest built against musl is a different
+    # machine. Void publishes both (`void-x86_64-ROOTFS-*` and `void-x86_64-musl-ROOTFS-*`), and
+    # images.linuxcontainers.org has both as variants (`default` and `musl`).
+    #
+    # = THE GUEST AGENT IS A GLIBC BINARY, AND THAT IS THE ONE REAL DIFFERENCE =========
+    #
+    # `qemu-guest-agent` from void's repository is built for the guest's OWN libc, so it is installed
+    # per row like any other package - no special case. What musl-ness changes is the set of
+    # binaries that will RUN: `guestcfg`'s helper calls into the tree use the guest's own shell and
+    # coreutils, which exist for musl too.
     "void": {
         # FROM LXC NOW, LIKE EVERY OTHER ROW. Its own ROOTFS tarball is equally good, but the point of
         # this file's arrangement is ONE upstream with ONE lookup: a version bump is an edit to
@@ -130,6 +137,22 @@ DISTRIBUTIONS = {
         "install": ["/usr/bin/xbps-install", "-S", "-y"],
         # NO KERNEL, for the same reason as alpine: the microvm bzImage is built by `.github/kernel.py`
         # with virtio built in and no modules, so this build produces a ROOT FILESYSTEM only.
+        "kernel_glob": None,
+    },
+
+    # = VOID, MUSL BUILT: THE SAME DISTRIBUTION AGAINST A DIFFERENT LIBC ================
+    #
+    # Its own artifact (`void-musl.qcow2` -> `rootfs-void-musl-minimal-disk`) because the libc is in
+    # every binary: a musl guest is not a variant of a glibc one, it is a different system that
+    # happens to share a package manager.
+    #
+    # MEASURED 2026-12-02: `images.linuxcontainers.org/images/voidlinux/current/amd64/musl/` has a
+    # `rootfs.tar.xz` just like `default`, so the same lookup works with `"variant": "musl"`.
+    "void-musl": {
+        "lxc": {"distro": "voidlinux", "release": "current", "variant": "musl"},
+        "prefix": "void-musl",
+        "packages": ["base-system", "kmod", "e2fsprogs", "openssh"],
+        "install": ["/usr/bin/xbps-install", "-S", "-y"],
         "kernel_glob": None,
     },
 
@@ -403,7 +426,8 @@ def build(work: pathlib.Path, distro: str) -> None:
         # Both are ONE LINE here now. The distro/release are in the spec, the newest build is looked
         # up, and the tarball goes through the same `unpack_image` as everything else.
         lxc = spec["lxc"]
-        url = lxc_rootfs_url(lxc["distro"], lxc["release"])
+        url = lxc_rootfs_url(lxc["distro"], lxc["release"],
+                             variant=lxc.get("variant", "default"))
         if not image.exists():
             fetch_tarball(url, image)
         unpack_image(image, root)
