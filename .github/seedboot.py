@@ -151,15 +151,26 @@ fetch() {
 # fetch and every zypper package failed. So the runner asks the network stack it can find to start:
 # systemd-networkd if present, else dhcpcd/udhcpc, else `ip link set up` + a manual lease. Whichever
 # exists fires; a distribution that already has an address is unaffected (the lease-wait passes first).
+# = SET THE ADDRESS WITH `ip`, NO NETWORK MANAGER ===================================
+#
+# MEASURED on opensuse-minimal run 46872198666: a static `.network` file and networkd started, yet the
+# interface STILL had no `inet 172.30` - networkd was not applying the file in the microvm. Rather than
+# depend on any network manager, the runner sets the known address DIRECTLY: `ip addr add` and
+# `ip route add` need nothing running. This is the least a guest can do, and it is exactly the daemon's
+# fixed addressing (bridge .1, guest .2, /24).
 systemctl start systemd-networkd systemd-networkd.socket 2>/dev/null || true
-# opensuse may use `wicked` instead of networkd; it has its own "bring up" verb.
-systemctl start wicked 2>/dev/null || true
-command -v wicked >/dev/null 2>&1 && wicked --reload 2>/dev/null || true
-for ifc in eth0 enp0s3 ens3; do
+for ifc in eth0 enp0s3 ens3 enp0s2; do
+    [ -e /sys/class/net/"$ifc" ] || continue
     ip link set "$ifc" up 2>/dev/null || ifconfig "$ifc" up 2>/dev/null || true
+    # THE KNOWN ADDRESS, ADDED IDEMPOTENTLY (a second add fails harmlessly).
+    ip addr add 172.30.0.2/24 dev "$ifc" 2>/dev/null || true
+    ip route add default via 172.30.0.1 dev "$ifc" 2>/dev/null || true
+done
+# DHCP CLIENTS AS A LAST RESORT, in case ip-addr-add was refused (read-only netns, etc.).
+for ifc in eth0 enp0s3 ens3; do
+    [ -e /sys/class/net/"$ifc" ] || continue
     if command -v dhcpcd >/dev/null 2>&1; then dhcpcd -n "$ifc" 2>/dev/null || true; fi
     if command -v udhcpc >/dev/null 2>&1; then udhcpc -i "$ifc" -b -q 2>/dev/null || true; fi
-    if command -v dhclient >/dev/null 2>&1; then dhclient -1 "$ifc" 2>/dev/null || true; fi
 done
 # EARLY NETWORK SNAPSHOT, so the reason a lease is missing is near the TOP of the log (the tail
 # truncates a late dump). Written once, unconditionally.
