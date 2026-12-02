@@ -897,22 +897,33 @@ async def run_marker(vm, work, *, disk: str, args: list[str], marker: str,
         await vm.launch(disk=disk, args=args, overlay=False, timeout_sec=boot_budget)
         step.note("qemu answered")
 
-    async with budget(timeout, "the guest finishes its own bootstrap") as step:
-        while True:
-            try:
-                text = console.read_text(errors="replace")
-            except FileNotFoundError:
-                text = ""
-            if marker in text:
-                _log("the guest finished", marker)
-                break
-            if FAIL in text:
-                raise SystemExit("the guest FAILED inside:\n%s" % text[-8000:])
-            clean = _re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", text)
-            clean = _re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", clean)
-            tail = clean[-400:].replace("\n", " | ") if clean else "(no console yet)"
-            step.note("waiting for %s; tail: %s" % (marker, tail))
-            await step.sleep(3.0)
+    try:
+        async with budget(timeout, "the guest finishes its own bootstrap") as step:
+            while True:
+                try:
+                    text = console.read_text(errors="replace")
+                except FileNotFoundError:
+                    text = ""
+                if marker in text:
+                    _log("the guest finished", marker)
+                    break
+                if FAIL in text:
+                    raise SystemExit("the guest FAILED inside:\n%s" % text[-8000:])
+                clean = _re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", text)
+                clean = _re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", clean)
+                tail = clean[-400:].replace("\n", " | ") if clean else "(no console yet)"
+                step.note("waiting for %s; tail: %s" % (marker, tail))
+                await step.sleep(3.0)
+    except BaseException:
+        # ON ANY EXIT THAT DID NOT SEE THE MARKER, PRINT THE WHOLE CONSOLE so the failure is diagnosable
+        # from the job log alone (the daemon's console.log is on the runner and gone when it ends).
+        try:
+            full = console.read_text(errors="replace")
+        except FileNotFoundError:
+            full = ""
+        print("=== the guest console (no %s) ===\n%s\n=== end console ===" % (marker, full[-12000:]),
+              flush=True)
+        raise
 
     try:
         await vm.acpi("power")

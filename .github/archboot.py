@@ -429,10 +429,21 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
 
     # 2b. RE-ARM the existing base hook: delete its marker so it runs once more, then serve the DESKTOP
     #     script where it fetches from.
-    r = subprocess.run(["debugfs", "-w", "-R", "rm /var/lib/easyvm-bootstrapped", str(raw)],
-                       capture_output=True, text=True)
-    say("removed the base marker (re-arming easyvm-bootstrap.service): %s"
-        % ((r.stdout or "").strip().splitlines()[-1:] or "ok"))
+    subprocess.run(["debugfs", "-w", "-R", "rm /var/lib/easyvm-bootstrapped", str(raw)],
+                   capture_output=True, text=True)
+    # VERIFY THE MARKER IS GONE by reading it back; a debugfs `rm` that silently did nothing would
+    # leave the base unit thinking it already ran, and the guest would `exit 0` at ~3 s (MEASURED).
+    chk = subprocess.run(["debugfs", "-R", "cat /var/lib/easyvm-bootstrapped", str(raw)],
+                         capture_output=True, text=True)
+    if "File not found" not in (chk.stdout + chk.stderr):
+        raise SystemExit("the base marker /var/lib/easyvm-bootstrapped is still present after rm; "
+                         "the desktop bootstrap cannot run. debugfs said: %s"
+                         % ((chk.stdout or chk.stderr).strip()[-300:]))
+    # CLEAR THE EXT4 RECOVERY FLAG: debugfs edits do not update the journal, and a filesystem flagged
+    # `needs_recovery` has the journal replayed on boot, RESURRECTING the file just deleted. `e2fsck -fy`
+    # writes the deletions through and marks the fs clean, so the boot sees the edited image.
+    ec = subprocess.run(["e2fsck", "-fy", str(raw)], capture_output=True, text=True)
+    say("marker gone; e2fsck -fy exit %d (fs clean)" % ec.returncode)
     shared = work / "shared"
     shared.mkdir(parents=True, exist_ok=True)
     (shared / "easyvm-bootstrap.sh").write_text(_desktop_bootstrap(desktop, packages))
