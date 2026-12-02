@@ -587,7 +587,7 @@ def _desktop_install_script(desktop: str, packages: list[str], session: dict[str
         # top: one consistent state.
         "i=0; until { pacman -Syyu --noconfirm --disable-download-timeout; "
         "pacman -S --noconfirm --needed --disable-download-timeout %s; }; do "
-        "i=$((i+1)); [ $i -ge 4 ] && { echo EASYVM-DESKTOP-PKGFAIL > /dev/console; exit 1; }; "
+        "i=$((i+1)); [ $i -ge 4 ] && { echo EASYVM-DESKTOP-PKGFAIL > /dev/console; echo PKGFAIL > /var/lib/easyvm-desktop-status; exit 1; }; "
         "echo \"pacman retry $i\"; sleep 8; done" % pkg,
         # THE PACKAGE CACHE IS THE BULK, NOT THE DESKTOP. MEASURED: deepin compressed to 3700 MiB and
         # plasma to 4211 MiB and both tripped the 2 GiB publish cap - while labwc (a light session) was
@@ -598,6 +598,7 @@ def _desktop_install_script(desktop: str, packages: list[str], session: dict[str
         enable,
         "sync",
         "echo EASYVM-DESKTOP-DONE > /dev/console",
+        "echo DONE > /var/lib/easyvm-desktop-status",
         "(systemctl poweroff || shutdown -p now) >/dev/null 2>&1 &",
         "exit 0",
     ]
@@ -677,35 +678,40 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
             await step.sleep(3)
     say("qemu-guest-agent is up")
 
-    # 4. ONE COMMAND: fetch the script from the share and run it. It prints EASYVM-DESKTOP-DONE and
-    #    powers off; the QGA reset from the poweroff is expected, so a non-ok answer is tolerated.
+    # = ONE LAUNCH, THEN POLL - NOT ONE LONG `qga exec` ==================================
+    #
+    # MEASURED on deepin: `-Syyu` plus a big desktop took minutes, and the daemon's `qga exec` IGNORES
+    # the request's `timeout_sec` and caps at a FIXED 120 s (internal/daemon/launch.go: qgaExec(..., 120
+    # *time.Second)), so a long install died with `write unix @->qga.sock: i/o timeout` even though the
+    # guest was still working. So the install is STARTED DETACHED and the build POLLS a status file the
+    # guest writes (`/var/lib/easyvm-desktop-status`): DONE or PKGFAIL. Each poll is a fast command.
     url = "http://%s:%s/shared/desktop-install.sh" % (BRIDGE, BRIDGE_PORT)
-    async with budget(60 * 60, "install the desktop in the guest") as step:
-        cmd = ("(command -v curl >/dev/null 2>&1 && curl -fsSL %s -o /tmp/desktop-install.sh) "
-               "|| wget -q -O /tmp/desktop-install.sh %s; sh /tmp/desktop-install.sh" % (url, url))
-        # THE VERDICT IS THE GUEST'S OWN MARKER, NOT THE QGA RESET. A success prints
-        # EASYVM-DESKTOP-DONE then powers off (QGA resets - expected); a failure (pacman could not
-        # fetch, say) prints EASYVM-DESKTOP-PKGFAIL and `exit 1` WITHOUT powering off, so the build must
-        # STOP instead of publishing a desktop that did not install. MEASURED on deepin: a transient
-        # `failed to retrieve some files` once produced a published disk with no desktop.
-        try:
-            status, out = await qga_exec(cmd, timeout=3600)
-            say("desktop-install status=%d tail=%s" % (status, (out or "")[-300:].replace("\n", " | ")))
-            if status != 0:
-                raise SystemExit("the desktop install exited %d in the guest; NOT publishing a "
-                                 "half-installed desktop. tail: %s" % (status, (out or "")[-800:]))
-        except SystemExit:
-            raise
-        except Exception as e:  # noqa: BLE001 - the poweroff resets QGA; the guest is going down
-            # A RESET IS ONLY ACCEPTABLE IF THE GUEST SAID DONE. Read the console; the marker is the
-            # evidence, the lost QGA answer is not.
-            say("desktop-install channel ended (expected on poweroff): %s" % e)
-            import pathlib as _pp
-            con = (_pp.Path(work) / "console.log")
-            txt = con.read_text(errors="replace") if con.exists() else ""
-            if "EASYVM-DESKTOP-DONE" not in txt:
-                raise SystemExit("the guest did not report EASYVM-DESKTOP-DONE; NOT publishing. "
-                                 "console tail: %s" % txt[-800:])
+    async with budget(75 * 60, "install the desktop in the guest") as step:
+        launch = (". /etc/profile >/dev/null 2>&1 || true; "
+                  "rm -f /var/lib/easyvm-desktop-status; "
+                  "(command -v curl >/dev/null 2>&1 && curl -fsSL %s -o /tmp/desktop-install.sh) "
+                  "|| wget -q -O /tmp/desktop-install.sh %s; "
+                  "nohup sh /tmp/desktop-install.sh > /tmp/desktop-install.log 2>&1 & "
+                  "echo launched" % (url, url))
+        await qga_exec(launch, timeout=60)
+        say("started the in-guest install; polling /var/lib/easyvm-desktop-status")
+        while True:
+            doc = await vm._post({"command": "qga",
+                                  "text": "exec cat /var/lib/easyvm-desktop-status 2>/dev/null; "
+                                          "echo ---; tail -3 /tmp/desktop-install.log 2>/dev/null",
+                                  "timeout_sec": 30}, timeout=60)
+            out = (doc.get("output") or "")
+            status_word = out.split("---")[0].strip()
+            if status_word == "DONE":
+                say("guest reports DONE")
+                break
+            if status_word == "PKGFAIL":
+                raise SystemExit("the desktop packages FAILED to install in the guest; NOT publishing. "
+                                 "log tail: %s" % out[-800:])
+            step.note("install running; status=%r log=%s" % (status_word, out[-200:].replace("\n", " | ")))
+            await step.sleep(10)
+    import asyncio as _a
+    await _a.sleep(8)
     import asyncio as _a
     await _a.sleep(10)
     try:
