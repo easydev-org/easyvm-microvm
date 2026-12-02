@@ -510,9 +510,19 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
             timeout=int(45 * 60), step_name="pacman -S %s" % desktop)
         say("pacman tail: %s" % out[-300:].replace("\n", " | "))
 
-    # 3c. ENABLE the session unit and FLUSH, as its own command that MUST return.
-    await run_in_guest("systemctl enable %s 2>/dev/null || true; sync"
-                       % _desktop_unit_name(desktop), timeout=120, step_name="enable + sync")
+    # 3c. ENABLE EVERY UNIT THE SESSION WROTE, not just the main one. MEASURED on run 46913849955: X
+    # started fine (Xorg.0.log shows modeset(0) initialized, DPMS enabled) and vmuser was logged in
+    # (`[vmuser@easyvm-arch ~]$`), but `ARCH-SESSION-STARTING: i3` never printed - because the X11
+    # session is TWO units (`session.service` runs Xorg, `desktop.service` runs i3 under it), and only
+    # the file for `desktop.service` was injected; its wants symlink was not, so i3 never started.
+    # `systemctl enable` recreates the wants from each unit's `[Install]`, so every unit the staging
+    # produced is enabled by name.
+    units = sorted({rel.rsplit("/", 1)[-1] for rel in session
+                    if rel.startswith("/etc/systemd/system/") and rel.endswith(".service")
+                    and "/.wants/" not in rel})
+    if units:
+        await run_in_guest(" ".join("systemctl enable %s 2>/dev/null || true;" % u for u in units)
+                           + " sync", timeout=120, step_name="enable " + " ".join(units))
     # AND POWER OFF IN A SEPARATE, FIRE-AND-FORGET COMMAND. MEASURED: `poweroff` inside the same
     # `exec` line tears the guest down before `guest-exec-status` answers, so the channel resets with
     # `connection reset by peer` even though the install and enable SUCCEEDED (run 46906031543 - pacman
