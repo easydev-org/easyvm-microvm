@@ -261,6 +261,93 @@ systemctl poweroff
 
 
 DESKTOP_MARKER = "EASYVM-DESKTOP-DONE"
+
+# A 640x480 DIAGONAL RAINBOW, so a session frame has real variance from its first pixel (see
+# `arch.py` desktop.sh). Base64 of a PNG; 6 KB. Injected as /opt/wall.png by `_session_staging`.
+WALL_PNG_B64 = (
+    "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"
+)
+
 BASE_TAG = "rootfs-arch-minimal-disk"
 
 
@@ -502,6 +589,10 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
         await run_in_guest("mkdir -p '%s' && echo %s | base64 -d > '%s' && chmod %s '%s'"
                            % (mkdir, b64, rel, "755" if rel.endswith(".sh") else "644", rel),
                            step_name="write %s" % rel)
+    # 3a-bis-0. THE RAINBOW WALLPAPER the X11 session paints with feh (see arch.py desktop.sh). It is
+    # injected even for a Wayland desktop: harmless, and one code path.
+    await run_in_guest("mkdir -p /opt && echo %s | base64 -d > /opt/wall.png" % WALL_PNG_B64,
+                       step_name="write /opt/wall.png")
 
     # 3a-bis. PUT vmuser IN THE `tty` GROUP. MEASURED on run 46916336622, from the Xorg.0.log the
     # build now dumps:

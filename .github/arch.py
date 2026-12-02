@@ -412,10 +412,19 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
             # RUNTIME DIR FIRST: dbus-run-session puts its socket there and a service has no login.
             "mkdir -p \"$XDG_RUNTIME_DIR\"; chmod 700 \"$XDG_RUNTIME_DIR\"\n"
             "export DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\"\n"
-            "xsetroot -solid '#2f4f6f' 2>/dev/null || true\n"
-            "# AND AGAIN AFTER THE WINDOW MANAGER TAKES THE ROOT WINDOW, because it overwrites the\n"
-            "# colour (MEASURED: i3 came up at mean 0.2 until this was re-applied).\n"
-            "( for d in 12 25 45; do sleep $d; xsetroot -solid '#2f4f6f' 2>/dev/null || true; done ) &\n"
+            # A COLOUR IMAGE, NOT A FLAT COLOUR. MEASURED: `xsetroot -solid` paints ONE colour, so a
+            # session whose window manager and client have not drawn yet is a frame with spread 0.0 -
+            # "not one flat colour" then fails even though X is up. A rainbow PNG behind the session
+            # gives the frame real variance from the first pixel, independent of whether a client has
+            # started. `feh --bg-fill` sets it on the root window; `xsetroot` stays as a fallback for a
+            # tree without feh or the image.
+            "if [ -f /opt/wall.png ] && command -v feh >/dev/null 2>&1; then\n"
+            "  feh --no-fehbg --bg-fill /opt/wall.png 2>/dev/null || true\n"
+            "else xsetroot -solid '#2f4f6f' 2>/dev/null || true; fi\n"
+            "# AND AGAIN AFTER THE WINDOW MANAGER TAKES THE ROOT WINDOW, because it overwrites it.\n"
+            "( for d in 12 25 45; do sleep $d; if [ -f /opt/wall.png ] && command -v feh >/dev/null 2>&1; "
+            "then feh --no-fehbg --bg-fill /opt/wall.png 2>/dev/null || true; "
+            "else xsetroot -solid '#2f4f6f' 2>/dev/null || true; fi; done ) &\n"
             "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop +
             # THE TEST CLIENT, IN THE SESSION'S OWN BUS AND DISPLAY: an xterm running fastfetch.
             # Backgrounded with a short delay so the window manager has a chance to take the root
@@ -561,7 +570,8 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
             "    position top\n"
             "    status_command i3status || while true; do echo 'ARCH I3 MICROVM'; sleep 5; done\n"
             "}\n"
-            "exec --no-startup-id xsetroot -solid '#2f4f6f'\n"
+            "exec --no-startup-id sh -c '[ -f /opt/wall.png ] && command -v feh >/dev/null 2>&1 "
+            "&& feh --no-fehbg --bg-fill /opt/wall.png || xsetroot -solid #2f4f6f'\n"
             "exec --no-startup-id xterm -T 'ARCH I3 MICROVM' -e sh -c 'echo ARCH I3 MICROVM; sleep 3600'\n")
 
     if desktop == "sway":
@@ -820,7 +830,7 @@ def build(work: pathlib.Path, desktop: str) -> None:
     # builder kept it: it is the fallback when the modesetting driver refuses the GPU.
     if desktop in X11:
         packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "xorg-server-xvfb",
-                     "mesa",
+                     "mesa", "feh",
                      # `dbus-run-session` IS IN `dbus`, and the session manager runs under it.
                      # MEASURED by the shell builder: without a session bus XFCE printed "Unable
                      # to contact settings server" and drew a dialog instead of a desktop.
