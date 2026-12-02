@@ -122,7 +122,7 @@ jobs:
           {
             "name": "arch-lxqt",
             "script": "prepare/arch-lxqt/walkthrough.py",
-            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.raw": "rootfs-arch-lxqt-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.raw.zst": "rootfs-arch-lxqt-disk"},
             "pull": "",
             "out": "",
             "publish": "",

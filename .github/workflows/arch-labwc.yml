@@ -122,7 +122,7 @@ jobs:
           {
             "name": "arch-labwc",
             "script": "prepare/arch-labwc/walkthrough.py",
-            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.raw": "rootfs-arch-labwc-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.raw.zst": "rootfs-arch-labwc-disk"},
             "pull": "",
             "out": "",
             "publish": "",

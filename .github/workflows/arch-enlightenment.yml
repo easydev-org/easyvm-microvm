@@ -122,7 +122,7 @@ jobs:
           {
             "name": "arch-enlightenment",
             "script": "prepare/arch-enlightenment/walkthrough.py",
-            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.raw": "rootfs-arch-enlightenment-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "arch.raw.zst": "rootfs-arch-enlightenment-disk"},
             "pull": "",
             "out": "",
             "publish": "",

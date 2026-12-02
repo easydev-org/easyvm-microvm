@@ -9,7 +9,7 @@ GENERATED FROM `alpine-microvm/steps/console.walk` BY `.github/walk-to-python.py
 
 WHAT IT DOES
 
-    needs   microvm-bzImage, arch.raw
+    needs   microvm-bzImage, arch.raw.zst
 
     THE KERNEL IS SHARED AND HAS NO INITRAMFS. `microvm-bzImage` is built once by
     `.github/kernel.py` from Linux 7.3.7 with Firecracker's microvm config, whose `=m: 0` means every
@@ -37,7 +37,10 @@ from easyvm.progress import step as log_step
 
 # THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
 # ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
-NEEDS = ['microvm-bzImage', 'arch.raw']
+# THE DISK ARRIVES AS A ZSTD STREAM, not a raw file: the producer pushes `arch.raw.zst` and the
+# install stage's client image has no zstd handling, so `pull` writes the stream as-is under
+# this name. `_unpack_disk` turns it into `DISK` below before anything boots it.
+NEEDS = ['microvm-bzImage', 'arch.raw.zst']
 
 # THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
 # UNDER TCG.
@@ -54,6 +57,10 @@ NEEDS = ['microvm-bzImage', 'arch.raw']
 MACHINE = 'microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off'
 
 DISK = 'arch.raw'
+# THE NAME THE ASSET MAP PULLS, which is the producer's own filename. `pull` leaves a `.zst`
+# layer as the compressed stream under this name - the install image predates the unpack - so
+# this script decompresses it, sparingly, into `DISK`.
+PACKED = 'arch.raw.zst'
 BOOT_TIMEOUT = 180
 # THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
 #
@@ -203,6 +210,26 @@ def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
     return out
 
 
+def _unpack_disk(work: pathlib.Path) -> None:
+    """`arch.raw.zst` -> `arch.raw`, WITH THE HOLES KEPT.
+
+    `--sparse` IS THE WHOLE POINT: `mke2fs -d` wrote a 16 GiB disk of which ~1 GiB has blocks, and a
+    plain `zstd -d` would write all 16 GiB. The guest only needs the file to be 16 GiB APPARENT with
+    the data blocks allocated, which is exactly what `--sparse` restores.
+    """
+    import subprocess
+    packed = work / PACKED
+    plain = work / DISK
+    if plain.exists():
+        return
+    r = subprocess.run(["zstd", "-d", "-q", "-f", "--sparse", str(packed), "-o", str(plain)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("zstd could not unpack %s: %s" % (PACKED, r.stderr or r.stdout))
+    log_step("unpacked the disk", "%s -> %s (%d MiB allocated)"
+             % (PACKED, DISK, (plain.stat().st_blocks * 512) >> 20))
+
+
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
     console = work / "console.log"
@@ -210,6 +237,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     for name in NEEDS:
         if not (work / name).exists():
             raise SystemExit("no %s in %s - the assets pull step must run first" % (name, work))
+
+    # THE DISK ARRIVES COMPRESSED: make the raw file the argv boots.
+    await asyncio.to_thread(_unpack_disk, work)
 
     # A CONSOLE FROM A PREVIOUS RUN WOULD MAKE THE FIRST WAIT PASS INSTANTLY on a machine that has
     # not booted, so it is removed before the launch.

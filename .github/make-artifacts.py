@@ -469,12 +469,11 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "          KA\n"
         )
 
-    # A `.zst` LAYER ARRIVES UNDER ITS NAME WITHOUT THE SUFFIX: `oci.pull` decompresses a title
-    # ending `.zst` into the plain file, keeping the sparseness. So the install stage names the file
-    # `arch.raw` even though the producer pushed `arch.raw.zst`, and the walkthrough boots that name.
-    def local_name(f: str) -> str:
-        return f[:-len(".zst")] if f.endswith(".zst") else f
-    assets = ", ".join('"%s": "%s"' % (local_name(f), t) for t, f in all_tags)
+    # THE ASSET KEY IS THE PRODUCER'S FILENAME, `.zst` AND ALL. The install stage's `v0.0.5` client
+    # image has NO zstd handling, so `pull` writes the stream under whatever name it is given - and
+    # the stage's magic-number guard only globs `*.raw`/`*.qcow2`, so naming it `arch.raw.zst` keeps
+    # that guard from firing on a file the walkthrough is about to decompress itself.
+    assets = ", ".join('"%s": "%s"' % (f, t) for t, f in all_tags)
     (pathlib.Path(".github/workflows") / (artifact + ".yml")).write_text(WORKFLOW.format(
         artifact=artifact, build_line=("%s %s" % (build_script, build_line.replace("`", ""))).strip(),
         assert_what=walk_shape, build_timeout=60, install_timeout=45,
