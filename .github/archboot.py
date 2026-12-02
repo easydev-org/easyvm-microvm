@@ -382,23 +382,53 @@ WantedBy=multi-user.target
                    unit.encode(), 0o644)
 
 
-async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathlib.Path) -> None:
-    """Build `desktop` on the published `arch-minimal` disk. See `build()`'s branch.
+def _daemon_args(work: pathlib.Path, disk_name: str, kernel_name: str) -> list[str]:
+    """The qemu argv for the base disk, with every path the DAEMON can resolve.
 
-    = REUSE THE PROVEN BOOT HOOK, DO NOT INJECT A NEW UNIT ==============================
+    `vm.launch` takes a verbatim vector and resolves nothing, so the disk and kernel are named by the
+    daemon's own spelling (`/work/...`); `remote_path` then leaves them alone. The QGA socket the daemon
+    dials is `qga.sock` in that same directory.
+    """
+    dw = os.environ.get("EASYVM_DAEMON_WORK", "/work").rstrip("/")
+    return [
+        "-machine", MACHINE, "-cpu", "Skylake-Client-v4", "-smp", "4", "-m", "2048",
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "virtio-serial-device",
+        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+        "-serial", "file:console.log",
+        "-drive", "file=%s/%s,if=none,format=raw,discard=unmap,id=target" % (dw, disk_name),
+        "-device", "virtio-blk-device,drive=target",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
+        "-kernel", "%s/%s" % (dw, kernel_name),
+        "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
+    ]
+
+
+def _desktop_unit_name(desktop: str) -> str:
+    """The unit to `systemctl enable` for `desktop`: the session manager's, by the arch builders' rules.
+
+    Non-display-manager sessions use `session.service` (written by `arch._session_service`). The
+    display-manager desktops (gnome/plasma...) use `gdm`/`sddm`, which `arch._display_manager` enables by
+    writing `display-manager.service`; enabling the alias here is a no-op if it already is.
+    """
+    import arch as _arch
+    if desktop in _arch.DISPLAY_MANAGERS:
+        return "display-manager.service"
+    return "session.service"
+
+
+async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathlib.Path) -> None:
+    """Build `desktop` on the published `arch-minimal` disk, driving the guest through QEMU's QGA.
+
+    = WHY QGA, AND NOT OFFLINE IMAGE EDITS =============================================
     #
-    # The base disk ALREADY carries `easyvm-bootstrap.service` (and its runner), which fetches
-    # `easyvm-bootstrap.sh` from the bridge and runs it - the mechanism every Linux guest here uses.
-    # Injecting a NEW unit never worked: a hand-written unit in multi-user/sysinit wants, whether a
-    # symlink (`debugfs symlink` is broken in 1.47.2), a hard link, or a regular file, did not run (no
-    # ExecStartPre echo in runs 46899540242 / 46900456948). So the base hook is simply RE-ARMED:
-    #
-    #   1. debugfs `rm /var/lib/easyvm-bootstrapped`  - un-gate the existing unit (RELIABLE: verified)
-    #   2. the DESKTOP script is served as <work>/shared/easyvm-bootstrap.sh - what the hook fetches
-    #   3. boot; the existing unit fetches and runs the desktop script; it prints EASYVM-BOOTSTRAP-DONE
-    #
-    # The session files (autologin + session.service + /opt/session.sh) are still INJECTED with debugfs,
-    # because those ARE just files - only the unit-loading was the fragile part, and it is not needed now.
+    # Editing the published ext4 offline (debugfs) proved unreliable: debugfs edits do not update the
+    # ext4 journal, so a `needs_recovery` boot replays it and RESURRECTS a file just deleted (the base
+    # marker), and `e2fsck -fy` does the same (MEASURED: runs 46901256116 and 46902635753). `arch-minimal`
+    # ALREADY ships and enables `qemu-guest-agent`, so the base disk is BOOTED and the desktop is
+    # installed by running commands THROUGH QGA - a virtio-serial channel that needs no network and no
+    # account. The image is never edited on the host; the guest's own `pacman` and `systemctl` do the work.
     """
     from easyvm.oci import Registry
     import arch as _arch
@@ -409,8 +439,9 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
                      "xterm", "fastfetch", "ttf-dejavu", "ttf-liberation"]
     else:
         packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation"]
+    pkgs = " ".join(packages)
 
-    # 1. THE BASE DISK: pull `arch.raw.zst` and unpack it SPARSE to a 128 GiB arch.raw.
+    # 1. THE BASE DISK: pull `arch.raw.zst` and unpack it SPARSE to a 128 GiB arch.raw. NO edits.
     raw = work / "arch.raw"
     packed_in = work / "arch-minimal.raw.zst"
     repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", os.environ.get("GITHUB_REPOSITORY", ""))
@@ -422,64 +453,55 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
         say("unpacking the base disk (zstd -d --sparse)")
         run(["zstd", "-d", "-q", "-f", "--sparse", str(packed_in), "-o", str(raw)], step="zstd -d")
 
-    # 2a. INJECT the SESSION FILES only (files debugfs writes reliably), not a unit.
-    say("injecting the desktop session files into %s (debugfs)" % raw.name)
-    for rel, text in _session_staging(desktop).items():
-        _debugfs_write(raw, rel, text.encode(), 0o755 if rel.endswith(".sh") else 0o644)
-
-    # 2b. RE-ARM the existing base hook: delete its marker so it runs once more, then serve the DESKTOP
-    #     script where it fetches from.
-    subprocess.run(["debugfs", "-w", "-R", "rm /var/lib/easyvm-bootstrapped", str(raw)],
-                   capture_output=True, text=True)
-    # VERIFY THE MARKER IS GONE by reading it back; a debugfs `rm` that silently did nothing would
-    # leave the base unit thinking it already ran, and the guest would `exit 0` at ~3 s (MEASURED).
-    chk = subprocess.run(["debugfs", "-R", "cat /var/lib/easyvm-bootstrapped", str(raw)],
-                         capture_output=True, text=True)
-    if "File not found" not in (chk.stdout + chk.stderr):
-        raise SystemExit("the base marker /var/lib/easyvm-bootstrapped is still present after rm; "
-                         "the desktop bootstrap cannot run. debugfs said: %s"
-                         % ((chk.stdout or chk.stderr).strip()[-300:]))
-    # CLEAR THE EXT4 RECOVERY FLAG: debugfs edits do not update the journal, and a filesystem flagged
-    # `needs_recovery` has the journal replayed on boot, RESURRECTING the file just deleted. `e2fsck -fy`
-    # writes the deletions through and marks the fs clean, so the boot sees the edited image.
-    ec = subprocess.run(["e2fsck", "-fy", str(raw)], capture_output=True, text=True)
-    # VERIFY e2fsck DID NOT UNDO THE EDITS: it corrects inconsistencies, and a debugfs write into a
-    # mounted-at-build filesystem can look inconsistent, so `-fy` may "fix" by deleting the injected
-    # files. Re-read the marker (must be gone) AND the runner (must still be present).
-    def _cat(path):
-        x = subprocess.run(["debugfs", "-R", "cat %s" % path, str(raw)], capture_output=True, text=True)
-        return x.stdout + x.stderr
-    marker_left = "File not found" not in _cat("/var/lib/easyvm-bootstrapped")
-    runner_ok = "/bin/sh" in _cat("/usr/local/sbin/easyvm-bootstrap-runner")
-    say("after e2fsck: marker_gone=%s runner_present=%s" % (not marker_left, runner_ok))
-    if marker_left or not runner_ok:
-        raise SystemExit("e2fsck undid the injection (marker_left=%s runner_present=%s); the offline "
-                         "ext4 editing is not reliable enough here." % (marker_left, runner_ok))
-    shared = work / "shared"
-    shared.mkdir(parents=True, exist_ok=True)
-    (shared / "easyvm-bootstrap.sh").write_text(_desktop_bootstrap(desktop, packages))
-    (shared / "easyvm-bootstrap.sh").chmod(0o755)
-
-    # 3. BOOT; the existing unit fetches the desktop script and runs it; wait for its own DONE marker.
+    # 2. BOOT the base disk.
     vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
                      work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
-    await seedboot.run_marker(
-        vm, work, disk=raw.name,
-        args=[
-            "-machine", MACHINE, "-cpu", "Skylake-Client-v4", "-smp", "4", "-m", "2048",
-            "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
-            "-device", "virtio-serial-device",
-            "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
-            "-serial", "file:console.log",
-            "-drive", "file=%s,if=none,format=raw,discard=unmap,id=target" % raw.name,
-            "-device", "virtio-blk-device,drive=target",
-            "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
-            "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
-            "-kernel", kernel.name,
-            "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
-        ],
-        marker=seedboot.DONE,
-        timeout=45 * 60)
+    async with budget(10 * 60, "boot the base disk") as step:
+        await vm.launch(disk=str(work / raw.name),
+                        args=_daemon_args(work, raw.name, kernel.name),
+                        overlay=False, timeout_sec=10 * 60)
+        step.note("qemu answered")
+
+    # 3. WAIT FOR QGA, then DRIVE THE GUEST entirely through it.
+    async with budget(10 * 60, "the guest agent answers") as step:
+        while True:
+            st = await vm.state()
+            if st.get("qga_ready"):
+                break
+            step.note("waiting for qemu-guest-agent; state=%r" % (st.get("status"),))
+            await step.sleep(3)
+    say("qemu-guest-agent is up")
+
+    async def run_in_guest(cmd: str, timeout: float = 120.0, step_name: str = "") -> str:
+        res = await vm.qga(cmd, timeout=timeout)
+        say("qga[%s] status=%d" % (step_name or cmd[:40], res.status))
+        return res.output
+
+    # 3a. the session files, written by the guest (no host-side image edit)
+    session = _session_staging(desktop)
+    for rel, text in session.items():
+        import base64
+        b64 = base64.b64encode(text.encode()).decode()
+        mkdir = "/".join(rel.split("/")[:-1]) or "/"
+        await run_in_guest("mkdir -p '%s' && echo %s | base64 -d > '%s' && chmod %s '%s'"
+                           % (mkdir, b64, rel, "755" if rel.endswith(".sh") else "644", rel),
+                           step_name="write %s" % rel)
+
+    # 3b. install the desktop packages with the guest's own pacman (a real machine).
+    async with budget(45 * 60, "install the desktop packages") as step:
+        out = await run_in_guest(
+            "pacman -S --noconfirm --needed --disable-download-timeout %s 2>&1" % pkgs,
+            timeout=int(45 * 60), step_name="pacman -S %s" % desktop)
+        say("pacman tail: %s" % out[-300:].replace("\n", " | "))
+
+    # 3c. enable + flush + power off (the guest shuts down, so the image is clean).
+    await run_in_guest("systemctl enable %s 2>/dev/null || true; sync; "
+                       "systemctl poweroff" % _desktop_unit_name(desktop),
+                       step_name="enable + poweroff")
+    try:
+        await vm.stop()
+    except Exception:  # noqa: BLE001
+        pass
 
     # 4. PUBLISH the sparse raw as a zstd stream (the transport sends apparent bytes).
     allocated = raw.stat().st_blocks * 512 / 1048576
