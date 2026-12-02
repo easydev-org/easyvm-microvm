@@ -125,14 +125,24 @@ async def build(work: pathlib.Path, desktop: str) -> None:
         raise SystemExit("no %s in %s - pull the shared kernel first" % (KERNEL, work))
 
     # --- 1. THE SOURCE, UNPACKED (tar, no mount) --------------------------------------
-    if not (tree / "etc").is_dir():
+    #
+    # THE TEST IS A FILE THE DISTRIBUTION ALWAYS HAS, not the presence of a directory: MEASURED on the
+    # first run of this builder, `(tree / "etc").is_dir()` was TRUE on an EMPTY directory - the work
+    # directory is the git checkout, and something had already made `root/` - so the unpack was
+    # skipped and the next `write_text` failed with FileNotFoundError on `root/etc/resolv.conf`.
+    # `/etc/os-release` is a file every distribution here ships and no checkout makes.
+    if not (tree / "etc/os-release").exists():
         from guestcfg import fetch_tarball, lxc_rootfs_url
         from easyvm.rootfs import unpack_image
+        if tree.exists():
+            import shutil
+            shutil.rmtree(tree)
         url = lxc_rootfs_url("archlinux", "current")
         archive = work / "arch-rootfs.tar.xz"
         if not archive.exists():
             fetch_tarball(url, archive)
         unpack_image(archive, tree)
+        say("unpacked the rootfs into %s" % tree)
 
     packages = ["openssh", "e2fsprogs", "qemu-guest-agent"]
     # DESKTOP PACKAGES ARE THE CALLER'S LIST; a console adds none.
@@ -145,6 +155,10 @@ async def build(work: pathlib.Path, desktop: str) -> None:
         else:
             packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation"]
 
+    # THE TREE MUST BE A DISTRIBUTION, NOT AN EMPTY DIRECTORY - a check the first run would have
+    # caught two lines earlier than `write_text` did.
+    if not (tree / "etc/os-release").exists():
+        raise SystemExit("no root filesystem at %s - the unpack did not happen" % tree)
     write_files(tree, desktop)
 
     # THE DISK, FROM THE DIRECTORY. `-d` is ext4's own "populate from a tree" - no mount anywhere.
