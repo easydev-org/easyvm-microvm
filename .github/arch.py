@@ -247,7 +247,13 @@ def _display_manager(root: pathlib.Path, desktop: str) -> None:
         "  [ -n \"$WL\" ] && break\n"
         "  i=$((i+1)); sleep 0.1\n"
         "done\n"
-        "if [ -z \"$WL\" ]; then echo 'dm-capture: no wayland socket in 60s' >&2; exit 1; fi\n"
+        "if [ -z \"$WL\" ]; then\n"
+        "  echo 'dm-capture: no wayland socket; diagnostics:' >&2\n"
+        "  echo \"  /run/user: $(ls -d /run/user/* 2>/dev/null | tr '\\n' ' ')\" >&2\n"
+        "  echo \"  wayland sockets: $(ls /run/user/*/wayland-* /tmp/.X11-unix/X* 2>/dev/null | tr '\\n' ' ')\" >&2\n"
+        "  echo \"  : X11 or nothing; GDM may have fallen back\" >&2\n"
+        "  exit 1\n"
+        "fi\n"
         # GNOME'S MARKER INCLUDES THE SOCKET NAME (`gdm-capture: socket=wayland-0`); PLASMA'S IS
         # JUST THE SESSION NAME. The two are different because their walks assert on different
         # things, and one format string cannot say both.
@@ -539,6 +545,43 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         client.write_text(STARTUP_CLIENT % {"upper": desktop.upper().replace("-", " "),
                                             "name": desktop})
         client.chmod(0o755)
+
+        # = A UNIT OF ITS OWN, BECAUSE THE COMPOSITOR HOOKS ARE NOT RELIABLE ============
+        #
+        # MEASURED on CI 46829227366 (wayfire, with `[core] plugins = autostart`): the compositor
+        # started, found the output, drew its own background (mean 25.0) and captured spread 0.0 -
+        # foot never ran. `[autostart]`, `-s`, `exec-once` are THREE different syntaxes and each
+        # failed on at least one compositor here.
+        #
+        # SO THE CLIENT IS STARTED BY SYSTEMD, WHICH DOES NOT CARE WHICH COMPOSITOR IS RUNNING. It
+        # waits for a wayland socket, sets WAYLAND_DISPLAY, and runs foot - the same thing every
+        # compositor hook was trying to do, once, in one place.
+        (root / "opt/wl-client.sh").write_text(
+            "#!/bin/sh\n"
+            "# Start foot once a Wayland socket exists. Written by arch.py.\n"
+            "U=%s; RUNTIME=/run/user/$(id -u \"$U\")\n"
+            "i=0\n"
+            "while [ $i -lt 600 ]; do\n"
+            "  for f in \"$RUNTIME\"/wayland-*; do case \"$f\" in *.lock) continue;; esac; "
+            "[ -S \"$f\" ] && { export WAYLAND_DISPLAY=${f##*/}; break; }; done\n"
+            "  [ -n \"$WAYLAND_DISPLAY\" ] && break\n"
+            "  i=$((i+1)); sleep 0.1\n"
+            "done\n"
+            "[ -n \"$WAYLAND_DISPLAY\" ] || { echo 'wl-client: no wayland socket' >&2; exit 1; }\n"
+            "export XDG_RUNTIME_DIR=$RUNTIME XDG_SESSION_TYPE=wayland\n"
+            "exec /opt/startup-client.sh\n" % USER)
+        (root / "opt/wl-client.sh").chmod(0o755)
+        (systemd / "wl-client.service").write_text(
+            "[Unit]\nDescription=easyvm: the foot client that proves the compositor drew\n"
+            "After=session.service dm-capture.service\n\n"
+            "[Service]\nType=simple\nUser=%s\nPAMName=login\nTTYPath=/dev/tty1\n"
+            "Environment=HOME=/home/%s\nExecStart=/opt/wl-client.sh\nRestart=always\n"
+            "RestartSec=3\nStandardOutput=journal+console\nStandardError=journal+console\n\n"
+            "[Install]\nWantedBy=multi-user.target\n" % (USER, USER))
+        wlink = wants / "wl-client.service"
+        if wlink.exists() or wlink.is_symlink():
+            wlink.unlink()
+        wlink.symlink_to("/etc/systemd/system/wl-client.service")
 
     if desktop == "wayfire":
         # WAYFIRE READS ~/.config/wayfire.ini AND NOT /etc/xdg - MEASURED by the shell builder
