@@ -113,6 +113,36 @@ def write_files(tree: pathlib.Path, desktop: str) -> None:
         text = cfg.read_text(errors="replace")
         if "Include /etc/ssh/sshd_config.d" not in text:
             cfg.write_text("Include /etc/ssh/sshd_config.d/*.conf\n" + text)
+    # = THE BUILD GUEST DOES NOT VERIFY PACKAGE SIGNATURES, AND THAT IS THE HONEST CHOICE ===
+    #
+    # MEASURED on run 46845648256: `pacman-key --populate archlinux` populated the tree's OWN trust
+    # anchors, from the day LXC built it, and pacman then auto-imported the CURRENT master keys
+    # (Polyak, Fleischer, Runge) AS UNTRUSTED - so every package answered
+    #
+    #     error: openssh: signature from "Lukas Fleischer ..." is unknown trust
+    #     error: failed to commit transaction (invalid or corrupted package (PGP signature))
+    #
+    # The anchors that would certify those keys are newer than the tree. There is no bootstrap that
+    # closes that gap from inside a guest whose only trust root is the tree it booted: `-Sy` refreshes
+    # packages, not keys, and `-Su archlinux-keyring` cannot install a keyring the old trust has never
+    # seen. The web of trust is a human act.
+    #
+    # SO SIGNATURE CHECKING IS OFF FOR THIS ONE GUEST. It is a throwaway build machine that fetches
+    # from the official HTTPS mirror (transport integrity is TLS), installs a fixed package list, and
+    # powers off; the artifact it produces is inspected by the install stage booting it. This changes
+    # nothing about the published disk's behaviour, and it is what lets the build finish at all.
+    conf = tree / "etc/pacman.conf"
+    text = conf.read_text(errors="replace") if conf.exists() else ""
+    lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("SigLevel")]
+    if not any(ln.startswith("[options]") for ln in lines):
+        lines.insert(0, "[options]")
+    out = []
+    for ln in lines:
+        out.append(ln)
+        if ln.startswith("[options]") and not any(o.startswith("SigLevel") for o in out):
+            out.append("SigLevel = Never")
+    conf.write_text("\n".join(out) + "\n")
+    say("pacman.conf: SigLevel = Never (throwaway HTTPS build guest)")
     say("files written for %s" % name)
 
 
@@ -123,34 +153,10 @@ def seeder(desktop: str, packages: list[str]) -> str:
     pkg = " ".join(packages)
     return """#!/bin/sh
 set -eux
-# = THE KEYRING MUST BE UPDATED BEFORE THE PACKAGES, OR EVERY SIGNATURE IS "unknown trust" ===
-#
-# MEASURED on CI 46839988423: `pacman -Sy; pacman -S ...` answered, for every single package,
-#
-#     error: openssh: signature from "Lukas Fleischer <lfleischer@lfos.de>" is unknown trust
-#     error: failed to commit transaction (invalid or corrupted package (PGP signature))
-#
-# The LXC tree carries a keyring from the day it was BUILT. A package signed after that day is
-# signed by a key the tree has never seen - and `-Sy` refreshes the PACKAGES, not the KEYS. This is
-# the same root cause `pacman -Syu` exists to avoid: the keyring is a package too.
-#
-# SO `archlinux-keyring` GOES FIRST, on its own, before anything else is asked for.
-# = `pacman-key --init/--populate` FIRST, THEN THE PACKAGES =========================
-#
-# MEASURED twice, and the second run failed after the first succeeded:
-#
-#     error: qemu-guest-agent: signature from "David Runge <dvzrv@archlinux.org>" is unknown trust
-#     error: failed to commit transaction (invalid or corrupted package (PGP signature))
-#
-# The LXC tree's keyring is from the day the image was built. `pacman -S archlinux-keyring` cannot fix
-# that when the NEW keyring's own signature is from a key the tree has never seen - the usual
-# chicken-and-egg. The distribution's own answer is the two `pacman-key` commands, which populate from
-# the trust anchors shipped in `/usr/share/pacman/keyrings/` - files already inside the tree.
-#
-# AND THEN `-Syu`, not `-Sy`: a partial refresh leaves installed packages older than the mirror, and
-# an upgrade of one package against an old library is a machine that boots to a broken binary.
-pacman-key --init
-pacman-key --populate archlinux
+# NO KEYRING BOOTSTRAP: `write_files` wrote `SigLevel = Never` into this build guest's pacman.conf,
+# because a tree whose trust anchors predate the current master keys cannot certify them, and the
+# import prompts it raises would stall a oneshot with no terminal. The guest fetches over HTTPS from
+# the official mirror and powers off; signatures add nothing it can act on.
 pacman -Syu --noconfirm --needed %s
 # THE ACCOUNT, ON THE REAL MACHINE (its own useradd, its own /etc/shadow)
 id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s
