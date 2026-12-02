@@ -158,6 +158,9 @@ while [ $i -lt 30 ]; do
         *) i=$((i+1)); sleep 2 ;;
     esac
 done
+if [ "$code" != 200 ] && [ -f /opt/easyvm-bootstrap.sh ]; then
+    cp /opt/easyvm-bootstrap.sh /tmp/easyvm-bootstrap.sh; code=200
+fi
 if [ "$code" != 200 ]; then echo %(fail)s > /dev/console; exit 1; fi
 if sh -x /tmp/easyvm-bootstrap.sh; then
     touch /var/lib/easyvm-bootstrapped; echo %(done)s > /dev/console
@@ -281,6 +284,9 @@ start() {
             *) i=$((i+1)); sleep 2 ;;
         esac
     done
+    if [ "$code" != 200 ] && [ -f /opt/easyvm-bootstrap.sh ]; then
+        cp /opt/easyvm-bootstrap.sh /tmp/easyvm-bootstrap.sh; code=200
+    fi
     if [ "$code" != 200 ]; then echo %(fail)s > /dev/console; eend 1 "fetch failed"; return 1; fi
     if sh /tmp/easyvm-bootstrap.sh; then
         touch /var/lib/easyvm-bootstrapped; echo %(done)s > /dev/console; eend 0
@@ -326,9 +332,13 @@ while [ $j -lt 120 ]; do
 done
 SER=/dev/console
 have() { command -v "$1" >/dev/null 2>&1; }
-if have curl; then echo "eb-fetch: using curl" > "$SER"; elif have wget; then echo "eb-fetch: using wget" > "$SER"; else echo "eb-fetch: NEITHER curl NOR wget" > "$SER"; fi
+if have curl; then echo "eb-fetch: using curl" > "$SER"; elif have wget; then echo "eb-fetch: using wget" > "$SER"
+else
+    echo "eb-fetch: NEITHER curl NOR wget - using the local copy" > "$SER"
+    [ -f /opt/easyvm-bootstrap.sh ] && cp /opt/easyvm-bootstrap.sh /tmp/easyvm-bootstrap.sh && code=200 || code=000
+fi
 i=0
-while [ $i -lt 30 ]; do
+while [ "$code" != 200 ] && [ $i -lt 30 ]; do
     fetch_bootstrap
     echo "eb-fetch attempt $i code=$code" > "$SER" 2>/dev/null || true
     case "$code" in
@@ -337,6 +347,11 @@ while [ $i -lt 30 ]; do
         *) i=$((i+1)); sleep 2 ;;
     esac
 done
+if [ "$code" != 200 ] && [ -f /opt/easyvm-bootstrap.sh ]; then
+    # NO FETCHER OR NO REACHABLE SHARE: use the copy written into the disk at build time.
+    echo "eb-fetch: falling back to /opt/easyvm-bootstrap.sh" > "$SER" 2>/dev/null || true
+    cp /opt/easyvm-bootstrap.sh /tmp/easyvm-bootstrap.sh; code=200
+fi
 if [ "$code" != 200 ]; then echo %(fail)s > /dev/console; sleep 5; exec sleep infinity; fi
 # RUN THE SCRIPT WITH ITS OUTPUT GOING TO THE SERIAL CONSOLE, so a failure names the command that
 # failed (runsv otherwise swallows stdout). `set -x` is inside the script itself.
@@ -471,6 +486,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
     # SO `run` ARMS THE TREE ITSELF: it is the function that knows the URL, the family and the boot
     # that will use them, and a caller cannot forget what it is not asked to do.
     url = "http://%s:%s/shared/easyvm-bootstrap.sh" % (BRIDGE, BRIDGE_PORT)
+
+    # = A LOCAL COPY IN THE TREE, FOR A GUEST WITH NO FETCHER ===========================
+    #
+    # MEASURED on void-minimal run 46864131997: `eb-fetch: NEITHER curl NOR wget` - Void's minimal
+    # ROOTFS has no curl AND no enabled busybox wget, so every fetch answered code=000 and the guest
+    # could never pull the script from the share. The script text is known HERE, before `mke2fs -d`
+    # snapshots the tree, so a copy goes into the disk at a fixed path; the hooks use it when the fetch
+    # cannot work. This is not a bypass of the share - the share is still the primary channel for every
+    # guest that can fetch - it is the floor under a guest that genuinely cannot.
+    local = tree / "opt/easyvm-bootstrap.sh"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text(script)
+    local.chmod(0o755)
+
     arm(tree, url=url, family=family,
         fetch=("fetch" if family == "rc" else "fetch"))
 
