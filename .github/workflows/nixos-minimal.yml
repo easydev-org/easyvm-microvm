@@ -66,13 +66,11 @@ jobs:
       - name: install nix (the client image has no nix)
         run: |
           set -eu
-          # THE INSTALLER CALLS `sudo` EVEN AS ROOT, AND THE CONTAINER HAS NONE. MEASURED
-          # on run 46961773958: `install: 150: sudo: not found`, exit 1. `sudo` as root is
-          # a no-op that succeeds, so installing the package is the whole fix.
-          (command -v sudo >/dev/null 2>&1 || (apt-get update && apt-get install -y --no-install-recommends sudo))
-          curl -L https://nixos.org/nix/install -o /tmp/install-nix.sh
-          sh /tmp/install-nix.sh --no-daemon --yes
-          . /root/.nix-profile/etc/profile.d/nix.sh 2>/dev/null || . $HOME/.nix-profile/etc/profile.d/nix.sh
+          apt-get update
+          apt-get install -y --no-install-recommends nix-bin xz-utils
+          mkdir -p /etc/nix
+          echo 'build-users-group =' >> /etc/nix/nix.conf
+          echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf
           nix --version
       - name: the kernel this guest boots (microvm-bzImage)
         run: |

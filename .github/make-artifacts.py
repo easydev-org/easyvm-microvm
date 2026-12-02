@@ -425,13 +425,18 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "      - name: install nix (the client image has no nix)\n"
             "        run: |\n"
             "          set -eu\n"
-            "          # THE INSTALLER CALLS `sudo` EVEN AS ROOT, AND THE CONTAINER HAS NONE. MEASURED\n"
-            "          # on run 46961773958: `install: 150: sudo: not found`, exit 1. `sudo` as root is\n"
-            "          # a no-op that succeeds, so installing the package is the whole fix.\n"
-            "          (command -v sudo >/dev/null 2>&1 || (apt-get update && apt-get install -y --no-install-recommends sudo))\n"
-            "          curl -L https://nixos.org/nix/install -o /tmp/install-nix.sh\n"
-            "          sh /tmp/install-nix.sh --no-daemon --yes\n"
-            "          . /root/.nix-profile/etc/profile.d/nix.sh 2>/dev/null || . $HOME/.nix-profile/etc/profile.d/nix.sh\n"
+            # = NIX FROM THE DISTRIBUTION'S OWN REPOSITORY, NOT THE UPSTREAM INSTALLER =========
+            # MEASURED on runs 46961773958 and 46962064435: the upstream single-user installer
+            # refuses to run as root (`installing Nix as root is not supported`), then dies
+            # `unable to install Nix into your default profile` even after `sudo` and the `nixbld`
+            # group are supplied. This client image is Debian trixie, which PACKAGES nix itself
+            # (`nix-bin`), so apt installs a working `/usr/bin/nix` with none of that. `build-users-
+            # group =` is blanked so a root build needs no nixbld accounts.
+            "          apt-get update\n"
+            "          apt-get install -y --no-install-recommends nix-bin xz-utils\n"
+            "          mkdir -p /etc/nix\n"
+            "          echo 'build-users-group =' >> /etc/nix/nix.conf\n"
+            "          echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf\n"
             "          nix --version\n"
         )
     if distro in ("netbsd", "freebsd"):
