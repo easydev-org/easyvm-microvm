@@ -49,7 +49,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import seedboot
 from guestcfg import BRIDGE, USER
 
-from easyvm.asyncvm import AsyncEasyVM
+from easyvm.asyncvm import AsyncEasyVM, budget
 
 KERNEL = "microvm-bzImage"
 MACHINE = "microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off"
