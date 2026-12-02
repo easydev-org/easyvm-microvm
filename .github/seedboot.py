@@ -301,6 +301,10 @@ def arm_runit(tree: pathlib.Path, *, url: str) -> None:
     """
     body = """#!/bin/sh
 # Written by easyvm's seedboot.py (runit). Fetches easyvm-bootstrap.sh and runs it as root, once.
+# = RUNIT's stdout GOES TO runsv, SO EVERY LINE IS ALSO ECHOED TO /dev/kmsg ==================
+# /dev/kmsg reaches the serial console unconditionally (it is the kernel log), where a service's
+# stdout does not. `log()` runs a command with both fds to kmsg AND to the console.
+log() { "$@" </dev/null 2>&1 | tee -a /dev/kmsg >/dev/console; }
 exec 2>&1
 %(fetch)s
 if [ -f /var/lib/easyvm-bootstrapped ]; then exec sleep infinity; fi
@@ -312,8 +316,7 @@ if [ -f /var/lib/easyvm-bootstrapped ]; then exec sleep infinity; fi
 # interface to carry a 172.30.x address (the bridge), up to 120 s, THEN fetch.
 j=0
 while [ $j -lt 120 ]; do
-    if ip -4 addr show eth0 2>/dev/null | grep -q "inet 172.30."; then break; fi
-    if ifconfig eth0 2>/dev/null | grep -q "inet 172.30."; then break; fi
+    if (ip -4 addr show eth0 2>/dev/null || ifconfig eth0 2>/dev/null) | grep -q "inet 172.30."; then break; fi
     j=$((j+1)); sleep 1
 done
 i=0
@@ -330,8 +333,10 @@ if [ "$code" != 200 ]; then echo %(fail)s > /dev/console; sleep 5; exec sleep in
 # failed (runsv otherwise swallows stdout). `set -x` is inside the script itself.
 # RUN IT WITH ITS OUTPUT ON THE SERIAL CONSOLE, and its exit status deciding DONE/FAILED. A `run`
 # script's stdout goes to runsv's log, not ttyS0, so it is redirected explicitly.
-sh -x /tmp/easyvm-bootstrap.sh </dev/null >>/dev/console 2>&1
+sh -x /tmp/easyvm-bootstrap.sh </dev/null > /tmp/eb.log 2>&1
 rc=$?
+# DUMP THE WHOLE LOG TO THE KERNEL LOG, WHICH IS ON THE SERIAL CONSOLE whatever runsv does with stdout.
+while IFS= read -r line; do echo "eb: $line" > /dev/kmsg; done < /tmp/eb.log
 if [ "$rc" = 0 ]; then
     touch /var/lib/easyvm-bootstrapped; echo %(done)s > /dev/console
 else
