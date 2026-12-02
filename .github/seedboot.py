@@ -244,6 +244,33 @@ WantedBy=multi-user.target
         link.unlink()
     link.symlink_to("/etc/systemd/system/" + name + ".service")
 
+    # = A SECOND TRIGGER VIA /etc/rc.local, BECAUSE FEDORA'S SYSTEMD IGNORES THE UNIT =====
+    #
+    # MEASURED on fedora-minimal run 46874083147: the unit is present AND enabled
+    # (`systemd unit present=True enabled=True`), the guest reaches `multi-user.target` and
+    # `Login Prompts`, yet `easyvm-bootstrap.service` NEVER runs and the console never shows its output.
+    # Every other systemd row (debian, ubuntu, opensuse) runs it. Rather than keep chasing one
+    # distribution's systemd, the SAME runner is also wired through `/etc/rc.local`, which
+    # `rc-local.service` (part of systemd) executes on every systemd guest when the file is executable.
+    # The runner's `/var/lib/easyvm-bootstrapped` marker makes a double invocation harmless: the second
+    # one sees the marker and exits.
+    rcl = tree / "etc/rc.local"
+    runner_call = "/usr/local/sbin/easyvm-bootstrap-runner"
+    if rcl.exists():
+        body = rcl.read_text(errors="replace")
+        if runner_call not in body:
+            rcl.write_text(body.rstrip("\n") + "\n" + runner_call + "\nexit 0\n")
+            rcl.chmod(0o755)
+    else:
+        _write(rcl, "#!/bin/sh\n" + runner_call + "\nexit 0\n", 0o755)
+    # rc-local.service is shipped but only starts a target that wants it; enable it so it runs.
+    for base in ("/usr/lib/systemd/system/", "/lib/systemd/system/"):
+        if (tree / base / "rc-local.service").exists():
+            rw = tree / "etc/systemd/system/multi-user.target.wants/rc-local.service"
+            if not (rw.exists() or rw.is_symlink()):
+                rw.symlink_to(base + "rc-local.service")
+            break
+
 
 def arm_rc(tree: pathlib.Path, *, url: str, fetch: str = "fetch", rc_conf_key: str = "rc_local_enable",
            rc_conf: str = "rc.conf") -> None:
