@@ -163,6 +163,7 @@ RemainAfterExit=yes
 ExecStart=/bin/sh -c '\
 set -x; \
 fetch() { if command -v curl >/dev/null 2>&1; then code=$(curl -sS -o /tmp/easyvm-bootstrap.sh -w "%%{http_code}" "%s" 2>/dev/null); [ -z "$code" ] && code=000; elif wget -q -O /tmp/easyvm-bootstrap.sh "%s" 2>/tmp/easyvm-fetch.err; then code=200; elif grep -q 404 /tmp/easyvm-fetch.err 2>/dev/null; then code=404; else code=000; fi; }; \
+j=0; while [ $j -lt 120 ]; do (ip -4 addr show eth0 2>/dev/null || ifconfig eth0 2>/dev/null) | grep -q "inet 172.30." && break; j=$((j+1)); sleep 1; done; \
 i=0; \
 while [ $i -lt 30 ]; do \
   fetch; \
@@ -303,6 +304,18 @@ def arm_runit(tree: pathlib.Path, *, url: str) -> None:
 exec 2>&1
 %(fetch)s
 if [ -f /var/lib/easyvm-bootstrapped ]; then exec sleep infinity; fi
+# = runit HAS NO `After=network.target`, SO THIS WAITS FOR A LEASE ITSELF ================
+#
+# MEASURED on void-minimal run 46861999985: FAILED printed ~60 s after boot - exactly the 30x2 s the
+# fetch retried before giving up - because runsvdir starts services in runlevel 1, BEFORE dhcpcd has an
+# address, and systemd's ordering that arch/debian rely on does not exist here. So wait for the
+# interface to carry a 172.30.x address (the bridge), up to 120 s, THEN fetch.
+j=0
+while [ $j -lt 120 ]; do
+    if ip -4 addr show eth0 2>/dev/null | grep -q "inet 172.30."; then break; fi
+    if ifconfig eth0 2>/dev/null | grep -q "inet 172.30."; then break; fi
+    j=$((j+1)); sleep 1
+done
 i=0
 while [ $i -lt 30 ]; do
     fetch_bootstrap
