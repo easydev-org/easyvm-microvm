@@ -226,14 +226,124 @@ exit 0
             conf.write_text(text + '%s="YES"\n' % rc_conf_key)
 
 
+# = ONE FETCHER, THREE INITS ==========================================================
+#
+# The fetch-and-dispatch logic is the same in every init hook: ask for the script, tell 200 from 404
+# from no-network, run it once, print the marker. Only the WRAPPER differs (a systemd unit, an OpenRC
+# init script, a runit service). This shell function is included verbatim in the OpenRC and runit
+# bodies; the systemd unit inlines the same case statement in its `ExecStart` because a unit has no
+# place for a helper.
+_FETCH_FN = """fetch_bootstrap() {
+    if command -v curl >/dev/null 2>&1; then
+        code=$(curl -sS -o /tmp/easyvm-bootstrap.sh -w "%%{http_code}" "%(url)s" 2>/dev/null)
+        [ -z "$code" ] && code=000
+    else
+        if wget -q -O /tmp/easyvm-bootstrap.sh "%(url)s" 2>/tmp/easyvm-fetch.err; then code=200
+        elif grep -q 404 /tmp/easyvm-fetch.err 2>/dev/null; then code=404
+        else code=000; fi
+    fi
+}"""
+
+
+def arm_openrc(tree: pathlib.Path, *, url: str) -> None:
+    """OpenRC (alpine): an init script in the `default` runlevel that fetches and runs the script.
+
+    ALPINE DOES NOT RUN systemd, so a unit written into an OpenRC tree is a file nothing reads and the
+    guest reports SKIPPED forever. OpenRC runs every `/etc/init.d/<name>` symlinked into a runlevel;
+    `default` is the one reached after `boot` (where networking takes its lease).
+    """
+    body = """#!/sbin/openrc-run
+# Written by easyvm's seedboot.py (openrc). Fetches easyvm-bootstrap.sh and runs it as root, once.
+description="easyvm: configure this guest on its first boot"
+depend() { after localmount; }
+%(fetch)s
+start() {
+    ebegin "easyvm bootstrap"
+    [ -f /var/lib/easyvm-bootstrapped ] && { eend 0 "already bootstrapped"; return 0; }
+    i=0
+    while [ $i -lt 30 ]; do
+        fetch_bootstrap
+        case "$code" in
+            200) break ;;
+            404) echo %(skipped)s > /dev/console; eend 0 "no script on the share - skipped"; return 0 ;;
+            *) i=$((i+1)); sleep 2 ;;
+        esac
+    done
+    if [ "$code" != 200 ]; then echo %(fail)s > /dev/console; eend 1 "fetch failed"; return 1; fi
+    if sh /tmp/easyvm-bootstrap.sh; then
+        touch /var/lib/easyvm-bootstrapped; echo %(done)s > /dev/console; eend 0
+    else
+        echo %(fail)s > /dev/console; eend 1
+    fi
+}
+""" % {"fetch": _FETCH_FN % {"url": url}, "skipped": SKIPPED, "fail": FAIL, "done": DONE}
+    _write(tree / "etc/init.d/easyvm-bootstrap", body, 0o755)
+    link = tree / "etc/runlevels/default/easyvm-bootstrap"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to("/etc/init.d/easyvm-bootstrap")
+
+
+def arm_runit(tree: pathlib.Path, *, url: str) -> None:
+    """runit (void): a supervised service that fetches, runs once, then idles.
+
+    VOID RUNS runit, NOT systemd AND NOT OpenRC. Services live under `/etc/sv/<name>/run` and are
+    enabled by a symlink from `/var/service`. runsv RESTARTS a `run` that exits, so after the one
+    bootstrap this script `exec sleep infinity` to stay up without re-running.
+    """
+    body = """#!/bin/sh
+# Written by easyvm's seedboot.py (runit). Fetches easyvm-bootstrap.sh and runs it as root, once.
+exec 2>&1
+%(fetch)s
+if [ -f /var/lib/easyvm-bootstrapped ]; then exec sleep infinity; fi
+i=0
+while [ $i -lt 30 ]; do
+    fetch_bootstrap
+    case "$code" in
+        200) break ;;
+        404) echo %(skipped)s > /dev/console; exec sleep infinity ;;
+        *) i=$((i+1)); sleep 2 ;;
+    esac
+done
+if [ "$code" != 200 ]; then echo %(fail)s > /dev/console; sleep 5; exec sleep infinity; fi
+if sh /tmp/easyvm-bootstrap.sh; then
+    touch /var/lib/easyvm-bootstrapped; echo %(done)s > /dev/console
+else
+    echo %(fail)s > /dev/console
+fi
+exec sleep infinity
+""" % {"fetch": _FETCH_FN % {"url": url}, "skipped": SKIPPED, "fail": FAIL, "done": DONE}
+    svdir = tree / "etc/sv/easyvm-bootstrap"
+    svdir.mkdir(parents=True, exist_ok=True)
+    _write(svdir / "run", body, 0o755)
+    var = tree / "var/service"
+    var.mkdir(parents=True, exist_ok=True)
+    link = var / "easyvm-bootstrap"
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to("/etc/sv/easyvm-bootstrap")
+
+
 def arm(tree: pathlib.Path, *, url: str, family: str, fetch: str = "fetch") -> None:
-    """Write the boot hook for `family` ("systemd" or "rc"). One call, no mount, no chroot."""
+    """Write the boot hook for `family`. One call, no mount, no chroot.
+
+    Four init systems, because the distributions here use four:
+        systemd   arch, debian, fedora, ubuntu, opensuse   an enabled oneshot unit
+        openrc    alpine                                    an /etc/init.d script in `default`
+        runit     void, void-musl                           an /etc/sv service under /var/service
+        rc        BSD (freebsd, netbsd)                     /etc/rc.local
+    """
     if family == "systemd":
         arm_systemd(tree, url=url)
+    elif family == "openrc":
+        arm_openrc(tree, url=url)
+    elif family == "runit":
+        arm_runit(tree, url=url)
     elif family == "rc":
         arm_rc(tree, url=url, fetch=fetch)
     else:
-        raise ValueError("family must be 'systemd' or 'rc', got %r" % (family,))
+        raise ValueError("family must be systemd|openrc|runit|rc, got %r" % (family,))
 
 
 def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:

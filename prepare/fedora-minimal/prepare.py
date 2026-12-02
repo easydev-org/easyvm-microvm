@@ -15,11 +15,11 @@
 
 = THE BUILD ===========================================================================
 
-    .github/pkgdistro.py .github/pkgdistro.py fedora
+    .github/bootdistro.py .github/bootdistro.py fedora
 
 = THE TAGS ============================================================================
 
-fedora.qcow2                       rootfs-fedora-minimal-disk
+fedora.raw.zst                     rootfs-fedora-minimal-disk
 
     ONE TAG PER FILE. They are independent downloads - the disk is the big one - and a re-push of an
     unchanged kernel transfers nothing because the registry already has that digest.
@@ -37,9 +37,9 @@ from easyvm.assets import push_many
 from easyvm.oci import Registry
 
 # THE FILES THIS ARTIFACT PRODUCES, and the tag each one publishes to.
-OUTPUTS = [('rootfs-fedora-minimal-disk', 'fedora.qcow2')]
+OUTPUTS = [('rootfs-fedora-minimal-disk', 'fedora.raw.zst')]
 
-BUILD_SCRIPT = '.github/pkgdistro.py'
+BUILD_SCRIPT = '.github/bootdistro.py'
 # THE VARIABLE THE SCRIPT READS FOR ITS VARIANT, and the value: `DESKTOP=gnome`, `DESKTOP=1`, or
 # nothing at all for a distribution with one build.
 BUILD_ENV = {'DISTRO': 'fedora'}

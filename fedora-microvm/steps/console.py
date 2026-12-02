@@ -9,7 +9,7 @@ GENERATED FROM `alpine-microvm/steps/console.walk` BY `.github/walk-to-python.py
 
 WHAT IT DOES
 
-    needs   microvm-bzImage, fedora.qcow2
+    needs   microvm-bzImage, fedora.raw.zst
 
     THE KERNEL IS SHARED AND HAS NO INITRAMFS. `microvm-bzImage` is built once by
     `.github/kernel.py` from Linux 7.3.7 with Firecracker's microvm config, whose `=m: 0` means every
@@ -37,7 +37,9 @@ from easyvm.progress import step as log_step
 
 # THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
 # ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
-NEEDS = ['microvm-bzImage', 'fedora.qcow2']
+# THE DISK ARRIVES AS A ZSTD STREAM (see bootdistro.py): `pull` leaves it compressed under
+# this name and `_unpack_disk` turns it into the sparse raw the argv boots.
+NEEDS = ['microvm-bzImage', 'fedora.raw.zst']
 
 # THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
 # UNDER TCG.
@@ -53,7 +55,8 @@ NEEDS = ['microvm-bzImage', 'fedora.qcow2']
 # accelerator, and a boot that never reached a QMP socket within the budget.
 MACHINE = 'microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off'
 
-DISK = 'fedora.qcow2'
+DISK = 'fedora.raw'
+PACKED = 'fedora.raw.zst'
 BOOT_TIMEOUT = 180
 # THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
 #
@@ -114,7 +117,7 @@ ARGS = ["-machine", MACHINE] + [
     '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
     # and the CONSOLE, which the daemon reads as a file
     '-serial', 'file:console.log',
-    '-drive', 'file=fedora.qcow2,if=none,format=qcow2,discard=unmap,id=target',
+    '-drive', 'file=fedora.raw,if=none,format=raw,discard=unmap,id=target',
     '-device', 'virtio-blk-device,drive=target',
     '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no',
     '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01',
@@ -203,6 +206,25 @@ def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
     return out
 
 
+def _unpack_disk(work: pathlib.Path) -> None:
+    """`fedora.raw.zst` -> `fedora.raw`, WITH THE HOLES KEPT.
+
+    `--sparse` is what makes a 16 GiB disk whose data is ~1 GiB cost ~1 GiB on disk: the guest needs
+    the file APPARENT at 16 GiB with only the data blocks allocated.
+    """
+    import subprocess
+    packed = work / PACKED
+    plain = work / DISK
+    if plain.exists():
+        return
+    r = subprocess.run(["zstd", "-d", "-q", "-f", "--sparse", str(packed), "-o", str(plain)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("zstd could not unpack %s: %s" % (PACKED, r.stderr or r.stdout))
+    log_step("unpacked the disk", "%s -> %s (%d MiB allocated)"
+             % (PACKED, DISK, (plain.stat().st_blocks * 512) >> 20))
+
+
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
     console = work / "console.log"
@@ -210,6 +232,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     for name in NEEDS:
         if not (work / name).exists():
             raise SystemExit("no %s in %s - the assets pull step must run first" % (name, work))
+
+    # THE DISK ARRIVES COMPRESSED: make the raw file the argv boots.
+    await asyncio.to_thread(_unpack_disk, work)
 
     # A CONSOLE FROM A PREVIOUS RUN WOULD MAKE THE FIRST WAIT PASS INSTANTLY on a machine that has
     # not booted, so it is removed before the launch.

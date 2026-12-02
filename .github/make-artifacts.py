@@ -84,7 +84,7 @@ MINIMAL_FILES = {
     #
     # The kernel is consumed through `SHARED_KERNEL` below, which goes into the workflow's `assets`
     # map and the walkthrough's NEEDS - the two places a CONSUMER is described.
-    "alpine": ["alpine.qcow2"],
+    "alpine": ["alpine.raw.zst"],
     # FreeBSD's kernel is cross-compiled by `.github/freebsd-kernel.py` and published separately, so
     # this build makes the disk alone - the same split as alpine, for the same reason.
     "freebsd": ["freebsd.qcow2"],
@@ -98,11 +98,11 @@ MINIMAL_FILES = {
     # `ubuntu` MOVED HERE FROM `["ubuntu-vmlinuz", "ubuntu-initramfs", "ubuntu.qcow2"]`: it is built
     # by `pkgdistro.py` now (from the LXC tree), not `debuntu.py`, and that builder makes no kernel.
     "debian": ["debian.raw.zst"],
-    "fedora": ["fedora.qcow2"],
-    "opensuse": ["opensuse.qcow2"],
-    "ubuntu": ["ubuntu.qcow2"],
-    "void": ["void.qcow2"],
-    "void-musl": ["void-musl.qcow2"],
+    "fedora": ["fedora.raw.zst"],
+    "opensuse": ["opensuse.raw.zst"],
+    "ubuntu": ["ubuntu.raw.zst"],
+    "void": ["void.raw.zst"],
+    "void-musl": ["void-musl.raw.zst"],
     # arch still ships its own kernel: `.github/arch.py` installs `linux` and builds an initramfs
     # because arch's kernel has modules. It is the one row left that is not `pkgdistro.py`.
     "arch": ["arch.raw.zst"],
@@ -121,7 +121,8 @@ MINIMAL_FILES = {
 # `for d in */` that copied a directory onto itself, a `#` in a backslash continuation that ate the
 # next argument - cannot happen in a list passed to `subprocess`.
 BUILDERS = {
-    "alpine": (".github/pkgdistro.py", "DISTRO", "alpine"),
+    # BOOTS the guest so its own package manager runs on a real machine - see `.github/bootdistro.py`.
+    "alpine": (".github/bootdistro.py", "DISTRO", "alpine"),
     # BOOTS the guest so its own pacman runs on a real machine - see `.github/archboot.py`.
     "arch": (".github/archboot.py", "DESKTOP", "0"),
     "freebsd": (".github/freebsd.py", None, None),
@@ -134,11 +135,16 @@ BUILDERS = {
     # the apt-from-scratch path and is no longer named here - ubuntu comes from LXC like the rest.
     # BOOTS the guest so its own apt runs on a real machine - see `.github/bootdistro.py`.
     "debian": (".github/bootdistro.py", "DISTRO", "debian"),
-    "fedora": (".github/pkgdistro.py", "DISTRO", "fedora"),
-    "opensuse": (".github/pkgdistro.py", "DISTRO", "opensuse"),
-    "ubuntu": (".github/pkgdistro.py", "DISTRO", "ubuntu"),
-    "void": (".github/pkgdistro.py", "DISTRO", "void"),
-    "void-musl": (".github/pkgdistro.py", "DISTRO", "void-musl"),
+    # BOOTS the guest so its own package manager runs on a real machine - see `.github/bootdistro.py`.
+    "fedora": (".github/bootdistro.py", "DISTRO", "fedora"),
+    # BOOTS the guest so its own package manager runs on a real machine - see `.github/bootdistro.py`.
+    "opensuse": (".github/bootdistro.py", "DISTRO", "opensuse"),
+    # BOOTS the guest so its own package manager runs on a real machine - see `.github/bootdistro.py`.
+    "ubuntu": (".github/bootdistro.py", "DISTRO", "ubuntu"),
+    # BOOTS the guest so its own package manager runs on a real machine - see `.github/bootdistro.py`.
+    "void": (".github/bootdistro.py", "DISTRO", "void"),
+    # BOOTS the guest so its own package manager runs on a real machine - see `.github/bootdistro.py`.
+    "void-musl": (".github/bootdistro.py", "DISTRO", "void-musl"),
 }
 
 # THE ARCH SESSIONS, from `arch-rootfs.sh`'s own list. Each is its own artifact.

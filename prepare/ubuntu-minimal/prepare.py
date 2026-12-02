@@ -15,11 +15,11 @@
 
 = THE BUILD ===========================================================================
 
-    .github/pkgdistro.py .github/pkgdistro.py ubuntu
+    .github/bootdistro.py .github/bootdistro.py ubuntu
 
 = THE TAGS ============================================================================
 
-ubuntu.qcow2                       rootfs-ubuntu-minimal-disk
+ubuntu.raw.zst                     rootfs-ubuntu-minimal-disk
 
     ONE TAG PER FILE. They are independent downloads - the disk is the big one - and a re-push of an
     unchanged kernel transfers nothing because the registry already has that digest.
@@ -37,9 +37,9 @@ from easyvm.assets import push_many
 from easyvm.oci import Registry
 
 # THE FILES THIS ARTIFACT PRODUCES, and the tag each one publishes to.
-OUTPUTS = [('rootfs-ubuntu-minimal-disk', 'ubuntu.qcow2')]
+OUTPUTS = [('rootfs-ubuntu-minimal-disk', 'ubuntu.raw.zst')]
 
-BUILD_SCRIPT = '.github/pkgdistro.py'
+BUILD_SCRIPT = '.github/bootdistro.py'
 # THE VARIABLE THE SCRIPT READS FOR ITS VARIANT, and the value: `DESKTOP=gnome`, `DESKTOP=1`, or
 # nothing at all for a distribution with one build.
 BUILD_ENV = {'DISTRO': 'ubuntu'}

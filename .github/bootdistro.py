@@ -126,6 +126,24 @@ def unpack_source(work: pathlib.Path, distro: str, spec: dict) -> pathlib.Path:
     return tree
 
 
+# ----------------------------------------------------------------------------- the init system
+
+# = EACH DISTRIBUTION RUNS ONE OF THREE INITS, AND THE BOOT HOOK IS DIFFERENT FOR EACH ===
+#
+# The hook that fetches and runs `easyvm-bootstrap.sh` is not one file: systemd reads a unit, OpenRC an
+# init script, runit a service. Passing the wrong family writes a file nothing reads and the guest
+# reports SKIPPED forever. `guestcfg`'s family name is the package-manager shape (alpine/debian/...);
+# THIS is the INIT shape, which is what the boot hook keys on.
+def init_family(distro: str, spec: dict) -> str:
+    if distro == "alpine":
+        return "openrc"
+    if distro in ("void", "void-musl"):
+        return "runit"
+    if (spec.get("family") == "bsd") or distro in ("freebsd", "netbsd"):
+        return "rc"
+    return "systemd"
+
+
 # ----------------------------------------------------------------------------- the files
 
 def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
@@ -137,13 +155,14 @@ def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
     """
     family = spec.get("family") or distro
     prefix = spec["prefix"]
+    boot_family = init_family(distro, spec)
 
     # THE BOOT HOOK FIRST. It must exist before `mke2fs -d` snapshots the tree into the disk.
-    # systemd for the systemd rows, rc.local for a BSD (this builder is Linux-only today, but the hook
-    # chooser is `family`, so a BSD row added later takes the same path).
-    boot_family = "rc" if family == "bsd" else "systemd"
     if boot_family == "systemd":
         seedboot.ensure_network(tree)
+    elif boot_family == "openrc" and distro == "alpine":
+        # ALPINE ASKS FOR ITS LEASE ITSELF (already written below); nothing systemd to add.
+        pass
     seedboot.arm(tree, url="http://%s:%s/shared/easyvm-bootstrap.sh"
                  % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), family=boot_family)
     say("boot hook written (family=%s)" % boot_family)
@@ -252,15 +271,30 @@ def bootstrap_script(distro: str, spec: dict) -> str:
     for cmd in spec.get("pre_install") or []:
         pre += " ".join(cmd) + "\n"
 
-    # ENABLE + ACCOUNT, per init family. A BSD would use sysrc + rc.conf, but every row here is
-    # systemd or (alpine) openrc, and alpine's inittab autologin needs its account to exist.
-    if family == "alpine":
+    # ENABLE + ACCOUNT, per INIT SYSTEM (not package-manager family): the unit/service name and the
+    # enable command are the init's, and getting them wrong starts nothing.
+    boot_family = init_family(distro, spec)
+    if boot_family == "openrc":
+        # ALPINE: OpenRC. `rc-update add` is what `systemctl enable` is for systemd.
         enable = ("rc-update add sshd default 2>/dev/null || true\n"
                   "rc-update add qemu-guest-agent default 2>/dev/null || true\n")
         mkuser = ("id %s >/dev/null 2>&1 || adduser -D -s /bin/ash %s\n"
                   "echo '%s:%s' | chpasswd\n"
                   "echo 'root:%s' | chpasswd\n" % (USER, USER, USER, PASSWORD, PASSWORD))
-        # ALPINE'S locaLE IS busybox; a profile is what it reads.
+        locale = ("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
+                  "> /etc/profile.d/locale.sh\n")
+    elif boot_family == "runit":
+        # VOID: runit. Enable by symlinking the service into /var/service. sshd is `sshd`, qga is
+        # `qemu-guest-agent`; a missing service is not fatal for the build.
+        enable = ("mkdir -p /var/service\n"
+                  "for svc in sshd qemu-guest-agent; do "
+                  "[ -d /etc/sv/$svc ] && ln -sf /etc/sv/$svc /var/service/$svc; done\n"
+                  "sv up sshd 2>/dev/null || true\n")
+        mkuser = ("id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s\n"
+                  "echo '%s:%s' | chpasswd\n"
+                  "echo 'root:%s' | chpasswd\n"
+                  "usermod -aG wheel %s 2>/dev/null || true\n"
+                  % (USER, USER, USER, PASSWORD, PASSWORD, USER))
         locale = ("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
                   "> /etc/profile.d/locale.sh\n")
     else:
@@ -343,7 +377,8 @@ async def build(work: pathlib.Path, distro: str) -> None:
             "-kernel", kernel.name,
             "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
         ],
-        script=bootstrap_script(distro, spec), family="systemd", boot_marker="Linux version",
+        script=bootstrap_script(distro, spec), family=init_family(distro, spec),
+        boot_marker="Linux version",
         allow_skip=False)
 
     # PUBLISH THE SPARSE RAW AS A ZSTD STREAM, for the same reason `archboot` does: `push` sends the
