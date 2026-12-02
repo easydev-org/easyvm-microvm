@@ -585,7 +585,7 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
 
     packages = list(_arch.DESKTOP_PACKAGES[desktop])
     if desktop in _arch.X11:
-        packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "mesa", "dbus", "feh",
+        packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "mesa", "dbus", "imv",
                      "xterm", "fastfetch", "ttf-dejavu", "ttf-liberation"]
     else:
         # `imv` DRAWS THE RAINBOW FULL-SCREEN ON WAYLAND (see arch.py STARTUP_CLIENT) - the one client
