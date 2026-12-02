@@ -619,9 +619,11 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
         packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "mesa", "dbus", "imv",
                      "xterm", "fastfetch", "ttf-dejavu", "ttf-liberation"]
     else:
-        # `imv` DRAWS THE RAINBOW FULL-SCREEN ON WAYLAND (see arch.py STARTUP_CLIENT) - the one client
-        # that proves the compositor painted, native to Wayland. `foot` stays as its fallback.
-        packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation", "imv"]
+        # `imv` DRAWS THE RAINBOW FULL-SCREEN ON WAYLAND (see arch.py STARTUP_CLIENT), and `mesa`
+        # gives the compositor LIBEGL - MEASURED on xfce-wayland: `Could not initialize EGL` from the
+        # compositor, so no Wayland socket and the frame stayed mean 0.2. The X11 set already had mesa;
+        # a Wayland compositor needs it just as much (software EGL via `LIBGL_ALWAYS_SOFTWARE=1`).
+        packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation", "imv", "mesa"]
 
     # 1. THE BASE DISK: pull `arch.raw.zst` and unpack it SPARSE to the 128 GiB arch.raw. NO edits.
     raw = work / "arch.raw"
