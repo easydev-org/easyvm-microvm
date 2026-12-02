@@ -174,7 +174,12 @@ rm -rf /var/log/* /tmp/* 2>/dev/null || true
 sync
 # AND pacman's database of installed files is kept - `pacman -Q` must still work - but its cache
 # directory is not, which is what the line above empties.
+# THE GUEST SHUTS ITSELF DOWN, AFTER THE MARKER. `ACPI power` from outside is a power-button press,
+# and a kernel whose journal has not finished is a disk that lost the cleanup. MEASURED: the published
+# image was 394 MiB while ~250 MiB of `/usr/share` had just been deleted - the deletions were in page
+# cache, not on the medium. `systemctl poweroff` flushes and unmounts, and the daemon sees qemu exit.
 echo EASYVM-SEED-DONE > /dev/console
+systemctl poweroff
 """ % (pkg, USER, USER, USER, PASSWORD, PASSWORD, USER)
 
 

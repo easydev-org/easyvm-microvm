@@ -278,6 +278,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
 
     # POWER OFF, so the disk is quiescent before it is published. A guest that is merely killed can
     # leave a dirty filesystem; these images are booted read-write.
+    # THE GUEST MAY HAVE SHUT ITSELF DOWN ALREADY (the seeder ends with `systemctl poweroff`), so this
+    # is a FALLBACK rather than the mechanism: ACPI to a machine that is already going down is harmless,
+    # and `stop()` below releases qemu either way.
     log_step("power off the guest")
     # ACPI POWER, NOT THE AGENT: `qemu-guest-agent` is one of the things the seeder may have just
     # installed, and a shutdown that depends on it would fail on a guest whose seeder chose not to.
