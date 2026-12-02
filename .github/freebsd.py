@@ -492,7 +492,7 @@ def main() -> int:
 
     # --- 3. the disk ------------------------------------------------------------------
     makefs = _freebsd_makefs(work)
-    raw = work / "rootfs.raw"
+    raw = work / "freebsd.raw"
     if makefs is not None:
         # = FREEBDS'S OWN `makefs`, WHICH WRITES UFS2 WHERE FREEBDS READS IT =============
         #

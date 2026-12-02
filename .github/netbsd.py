@@ -190,7 +190,7 @@ def build(work: pathlib.Path) -> None:
     #
     # `makefs -t ffs` IS NETBSD'S OWN TOOL, ported to Debian as the `makefs` package, and it writes a
     # NATIVE FFS image from a directory with NO MOUNT - the same property `mke2fs -d` has.
-    raw = work / "rootfs.raw"
+    raw = work / "netbsd.raw"
     if shutil.which("makefs") is None:
         raise BuildError("makefs", "makefs is not installed; it is Debian's package for NetBSD's "
                                    "filesystem builder and it is what writes a native FFS image")
