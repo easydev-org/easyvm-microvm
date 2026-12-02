@@ -4,7 +4,7 @@ name: ubuntu-minimal
 #
 # ONE WORKFLOW PER RUNNABLE ARTIFACT, because each is ONE BUILD OF ONE THING:
 #
-#     prepare   .github/debuntu.py .github/debuntu.py ubuntu
+#     prepare   .github/pkgdistro.py .github/pkgdistro.py ubuntu
 #     install   boots the three files and asserts on its console
 #
 # A MATRIX IN ONE FILE COULD NOT EXPRESS THIS. The rows would carry a different build command AND a
@@ -64,7 +64,7 @@ jobs:
             export GITHUB_TOKEN="${{ github.token }}"
             export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
             # THE BUILD SCRIPT RESOLVES ITSELF UNDER `<work>/.github/`, so the checkout IS the work
-            # directory: `.github/debuntu.py` then needs no copy.
+            # directory: `.github/pkgdistro.py` then needs no copy.
             cd "$GITHUB_WORKSPACE"
             PYTHONUNBUFFERED=1 python3 prepare/ubuntu-minimal/prepare.py --work "$GITHUB_WORKSPACE"
 
@@ -88,7 +88,7 @@ jobs:
           {
             "name": "ubuntu-minimal",
             "script": "prepare/ubuntu-minimal/walkthrough.py",
-            "assets": {"ubuntu-vmlinuz": "rootfs-ubuntu-minimal-vmlinuz", "ubuntu-initramfs": "rootfs-ubuntu-minimal-initramfs", "ubuntu.qcow2": "rootfs-ubuntu-minimal-disk"},
+            "assets": {"microvm-bzImage": "microvm-bzImage", "ubuntu.qcow2": "rootfs-ubuntu-minimal-disk"},
             "pull": "",
             "out": "",
             "publish": "",

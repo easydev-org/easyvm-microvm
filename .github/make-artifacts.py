@@ -54,8 +54,22 @@ import sys
 # THE ONE FILE A BUILD PULLS INSTEAD OF MAKING, per distribution. `microvm-bzImage` is the shared
 # kernel; a distribution that builds its own kernel has no entry here.
 SHARED_KERNEL = {
+    # = EVERY LINUX GUEST BOOTS THE ONE SHARED Kernel ==================================
+    #
+    # `microvm-bzImage` is built ONCE by `.github/kernel.py` (Linux 7.3.7, Firecracker's microvm
+    # config, `=m: 0`) and PULLED by every Linux distribution. Each of these six makes a ROOT
+    # FILESYSTEM and nothing else, so `microvm-bzImage` appears in their `assets` map and in their
+    # walkthrough's `NEEDS` - the two places a CONSUMER is described - and never in `MINIMAL_FILES`,
+    # which is what a build PRODUCES.
     "alpine": "microvm-bzImage",
-    # FreeBSD boots its own kernel, built from FreeBSD's `FIRECRACKER` config by
+    "debian": "microvm-bzImage",
+    "fedora": "microvm-bzImage",
+    "opensuse": "microvm-bzImage",
+    "ubuntu": "microvm-bzImage",
+    "void": "microvm-bzImage",
+    # arch ships its OWN kernel (`.github/arch.py` installs `linux` and builds an initramfs) because
+    # its kernel has modules; it consumes nothing shared.
+    # FreeBSD boots its own kernel, built from FreeBSD's `QEMUMICROVM` config by
     # `.github/freebsd-kernel.py` - a Linux bzImage cannot boot a FreeBSD userland.
     "freebsd": "freebsd-kern.bin",
 }
@@ -74,9 +88,24 @@ MINIMAL_FILES = {
     # FreeBSD's kernel is cross-compiled by `.github/freebsd-kernel.py` and published separately, so
     # this build makes the disk alone - the same split as alpine, for the same reason.
     "freebsd": ["freebsd.qcow2"],
+    # THE SIX PACKAGE-MANAGER DISTRIBUTIONS ALL PRODUCE `.<distro>.qcow2` ALONE.
+    #
+    # They name no kernel because the shared microvm bzImage (`.github/kernel.py`) is pulled, and
+    # `pkgdistro.py`'s `kernel_glob` is `None` for each of them - so `produced` in that builder is the
+    # disk and nothing else. MEASURED on local runs: `debian.qcow2` (190 MiB), `fedora.qcow2`
+    # (315 MiB), both with systemd and sshd inside.
+    #
+    # `ubuntu` MOVED HERE FROM `["ubuntu-vmlinuz", "ubuntu-initramfs", "ubuntu.qcow2"]`: it is built
+    # by `pkgdistro.py` now (from the LXC tree), not `debuntu.py`, and that builder makes no kernel.
+    "debian": ["debian.qcow2"],
+    "fedora": ["fedora.qcow2"],
+    "opensuse": ["opensuse.qcow2"],
+    "ubuntu": ["ubuntu.qcow2"],
+    "void": ["void.qcow2"],
+    # arch still ships its own kernel: `.github/arch.py` installs `linux` and builds an initramfs
+    # because arch's kernel has modules. It is the one row left that is not `pkgdistro.py`.
     "arch": ["arch-vmlinuz", "arch-initramfs", "arch.qcow2"],
     "netbsd": ["netbsd-MICROVM", "netbsd.qcow2"],
-    "ubuntu": ["ubuntu-vmlinuz", "ubuntu-initramfs", "ubuntu.qcow2"],
 }
 
 # EVERY BUILDER IS PYTHON NOW. Three modules cover seven distributions, because the five steps are

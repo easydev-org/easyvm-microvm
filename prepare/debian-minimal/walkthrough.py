@@ -1,0 +1,256 @@
+# THIS ARTIFACT: debian-minimal
+# The body is debian-microvm/steps/console.py's generated script, copied so each artifact has its
+# own three tags and its own workflow; only the tags in `assets` differ.
+#!/usr/bin/env python3
+"""debian — the console walk, as coroutines.
+
+GENERATED FROM `alpine-microvm/steps/console.walk` BY `.github/walk-to-python.py`, AND THEN OWNED BY A PERSON.
+
+    The qemu argv below is PARSED OUT OF THAT WALK, not re-typed: every value in it was measured on
+    a real guest (`-m`, `microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off`), and a transcription that got one wrong would boot a
+    machine and wait 180s for a prompt that cannot come.
+
+WHAT IT DOES
+
+    needs   microvm-bzImage, debian.qcow2
+
+    THE KERNEL IS SHARED AND HAS NO INITRAMFS. `microvm-bzImage` is built once by
+    `.github/kernel.py` from Linux 7.3.7 with Firecracker's microvm config, whose `=m: 0` means every
+    driver the guest needs is inside the image - so the kernel mounts `/dev/vda` itself and `-initrd`
+    is gone from the argv.
+    boot    a microvm from a kernel and an initramfs over a disk that is already a system
+    wait    the console reaches 2 point(s), each with its own budget
+    sit     20 seconds at the prompt, so the recording is a machine that stayed up
+    stop    the machine, which releases /dev/kvm for the next leg
+
+THE CONSOLE IS READ AS A FILE, because a microvm has no display: `<work>/console.log` is the
+machine's whole output and the two containers share that directory. THE ENGINE OPENS THAT FILE - it
+adds `-serial file:<work>/console.log` to a verbatim vector that has none, because `/api/state`
+promises it. This script only reads it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import pathlib
+
+from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm.progress import step as log_step
+
+# THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
+# ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
+NEEDS = ['microvm-bzImage', 'debian.qcow2']
+
+# THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
+# UNDER TCG.
+#
+# MEASURED on run 46182730862, the first leg with qemu's own stderr in the work directory:
+#
+#     qemu-system-x86_64: warning: TCG doesn't support requested feature: ...
+#
+# TCG IS SOFTWARE EMULATION. The walk writes the machine on the `boot:` step's OWN line -
+# `machine "microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off"` - and `args:` holds only
+# the devices. A walkthrough engine added the `-machine` itself; `launch` takes a VERBATIM argv and
+# adds nothing, so THIS FILE MUST CARRY IT. Without it qemu picked its default machine, no
+# accelerator, and a boot that never reached a QMP socket within the budget.
+MACHINE = 'microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off'
+
+DISK = 'debian.qcow2'
+BOOT_TIMEOUT = 180
+# THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
+#
+# `-serial` IS NOT HERE, BECAUSE IT IS THE DAEMON'S, NOT THE CALLER'S.
+#
+# `/api/state` promises that `<work>/console.log` holds the guest's serial output, and the engine now
+# adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
+# `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
+# daemon already owns, and the two would drift.
+# = TWO CHANNELS: THE CONSOLE AND THE GUEST AGENT ARE DIFFERENT PORTS ==============
+#
+# MEASURED, in two runs that each taught one half:
+#
+#   run 46704615236  `-device isa-serial,chardev=qga0` - THE GUEST STOPPED AT 0.275 s.
+#                    The kernel was fine (`CONFIG_SERIAL_8250=y`), but `-machine microvm` HAS NO ISA
+#                    BUS, so the device never existed and every line after 0.275 s went nowhere.
+#
+#   run 46706214389  `-serial chardev:qga0` - `console tail: (no console yet)` FOR THE WHOLE RUN.
+#                    `-serial` is the machine-level attachment and it works, but the DAEMON ONLY ADDS
+#                    `-serial file:<work>/console.log` WHEN THE ARGV HAS NO `-serial` AT ALL
+#                    (`hasSerial` in `internal/daemon/driver.go`). Naming one replaced the file the
+#                    daemon reads, so the console was live and unobservable.
+#
+# SO THEY ARE TWO PORTS, NAMED SEPARATELY: the guest agent keeps its own chardev and a
+# `virtserialport` device, and the console is `-serial file:console.log` - the exact spelling the
+# daemon would have used itself, and the file whose byte count `/api/state` reports.
+ARGS = ["-machine", MACHINE] + [
+    # = `-cpu Skylake-Client-v4`: A MODELLED CPU, AND THE SPECIFIC MODEL IS THE CONTRACT =
+    #
+    # NOT `host`. The guest must run on ANY KVM host these images reach, and `-cpu host` hands the
+    # guest whatever CPUID the runner happens to expose - which makes the image's behaviour a
+    # property of the machine rather than of the image. A modelled Skylake is the same guest
+    # everywhere.
+    #
+    # v4 IS THE CHOSEN MODEL (v1..v4 are Skylake-Client variants; v4 = IBRS + XSAVES, no TSX).
+    # It is the model the guest contract is written against, so the ARM the runner must satisfy is
+    # "KVM that can present Skylake-Client-v4", and that is a requirement of the platform rather
+    # than a parameter of this file.
+    #
+    # If qemu exits 1 before its QMP socket appears with this CPU, the host KVM cannot present v4 -
+    # the fix is the runner, not a weaker model here, because a weaker model silently changes what
+    # the guest was promised.
+    '-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768',
+    # = THE GUEST AGENT'S PORT NEEDS A BUS, AND ITS BUS MUST BE THE MMIO ONE ==========
+    #
+    # MEASURED on the first `launch` that reached qemu in a pod with KVM, from the daemon's own log:
+    #
+    #     qemu-system-x86_64: -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0:
+    #         No 'virtio-serial-bus' bus found for device 'virtserialport'
+    #
+    # `virtserialport` is a DEVICE THAT PLUGS INTO `virtio-serial-bus`, and the bus itself has to be
+    # created - `-device virtio-serial` was in the original hypervisor-style vector and was dropped
+    # when the serial handling was reworked. On `-machine microvm` the bus has to be the VIRTIO (MMIO)
+    # form: `qemu-system-x86_64 -device help` lists three, and only `virtio-serial-device` sits on
+    # `virtio-bus` - `virtio-serial-pci` needs PCI, which microvm turns off with `pcie=off`.
+    '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off',
+    '-device', 'virtio-serial-device',
+    '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
+    # and the CONSOLE, which the daemon reads as a file
+    '-serial', 'file:console.log',
+    '-drive', 'file=debian.qcow2,if=none,format=qcow2,discard=unmap,id=target',
+    '-device', 'virtio-blk-device,drive=target',
+    '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no',
+    '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01',
+    '-kernel', 'microvm-bzImage',
+    '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4',
+]
+
+# EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
+# = THE PROMPT IS THE GUEST'S OWN, AND ITS NAME IS NOT THIS FILE'S TO GUESS ==========
+#
+# MEASURED on run 46709897549: the guest came up completely -
+#
+#     udhcpc: lease of 172.30.0.2 obtained from 172.30.0.1
+#      * Starting sshd ... [ ok ]
+#     easyvm-alpine:~$
+#
+# - and the wait still timed out 180 s later, because it was written for `localhost:~$`. The
+# hostname is `easyvm-alpine` BECAUSE `configure_guest` SET IT, so a prompt that says `localhost` is
+# a prompt from a guest whose hostname was never configured.
+#
+# SO THE WAIT IS FOR THE PROMPT ITSELF, NOT FOR A NAME IN IT: a `:~$` suffix appears on every busybox
+# ash prompt whatever the hostname, and `Starting local` is the LAST service OpenRC starts. Requiring
+# both means "the system finished booting AND gave a shell", without borrowing a value that lives in
+# another module.
+WAITS = [('Linux version', 180), ('login:', 300)]
+
+SETTLE_SECONDS = 20
+DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr
+
+
+def _create_disk(path: pathlib.Path, gigabytes: int) -> None:
+    """An empty qcow2, made HOST-SIDE because it is a file and not a machine."""
+    import subprocess
+    r = subprocess.run(["qemu-img", "create", "-f", "qcow2", str(path), "%dG" % gigabytes],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("qemu-img create: %s" % (r.stderr or r.stdout))
+
+
+async def wait_console(step, console: pathlib.Path, wanted: str, poll: float = 1.0) -> None:
+    """Wait for `wanted` in the console log, INSIDE the step's budget.
+
+    THE TAIL IS THE MESSAGE. A guest that does not reach a prompt leaves a kernel panic, a
+    `mount: /dev/vda: No such device`, or an emergency shell - a sentence in this file. `step.note`
+    keeps the tail so a timeout names it instead of sending the next reader to qemu's argv.
+    """
+    while True:
+        try:
+            text = console.read_text(errors="replace")
+        except FileNotFoundError:
+            text = ""
+        if wanted in text:
+            log_step("console said %r" % wanted)
+            return
+        tail = text[-300:].replace("\n", " | ") if text else "(no console yet)"
+        step.note("waiting for %r; console tail: %s" % (wanted, tail))
+        await step.sleep(poll)
+
+
+def _bare_to_abs(name: str, daemon_work: str) -> str:
+    """`arch.qcow2` -> `/work/arch.qcow2`; an absolute path is left alone."""
+    return name if name.startswith("/") else daemon_work.rstrip("/") + "/" + name
+
+
+def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
+    """The argv with the files it names made absolute for the DAEMON.
+
+    THE WALK NAMES FILES WITHOUT A DIRECTORY - `file=arch.qcow2`, and `arch-vmlinuz` as the value
+    after `-kernel` - because qemu ran in the work directory. `launch` takes a verbatim argv and
+    resolves nothing, so every path in it is joined to the daemon's own work path here, and the
+    client's `remote_path` translation then leaves them alone (they are already `/work`).
+
+    THREE PLACES A PATH APPEARS, and each is handled by name rather than by a guess at the string:
+        -drive  ...,file=<path>,if=none,...        the `file=` field of a comma list
+        -kernel <path>                              the NEXT argv element
+        -initrd <path>                              the NEXT argv element
+    """
+    out = list(args)
+    for i, a in enumerate(out):
+        if a.startswith("file="):
+            field = a[len("file="):]
+            name, sep, rest = field.partition(",")
+            out[i] = "file=" + _bare_to_abs(name, daemon_work) + sep + rest
+        elif a in ("-kernel", "-initrd") and i + 1 < len(out):
+            out[i + 1] = _bare_to_abs(out[i + 1], daemon_work)
+    return out
+
+
+async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
+    daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
+    console = work / "console.log"
+
+    for name in NEEDS:
+        if not (work / name).exists():
+            raise SystemExit("no %s in %s - the assets pull step must run first" % (name, work))
+
+    # A CONSOLE FROM A PREVIOUS RUN WOULD MAKE THE FIRST WAIT PASS INSTANTLY on a machine that has
+    # not booted, so it is removed before the launch.
+    try:
+        console.unlink()
+    except FileNotFoundError:
+        pass
+
+    # A DISK THE WALK CREATES IS ONE THE GUEST IS NOT ALREADY ON, so it is made here: a 1 GiB empty
+    # qcow2, host-side, because `qemu-img create` is a file operation and the daemon drives a
+    # machine. A walk that only NAMES its disk skips this line entirely.
+    if DISK_SIZE:
+        if not (work / DISK).exists():
+            log_step("create the disk", "%s, %d GiB" % (DISK, DISK_SIZE))
+            await asyncio.to_thread(_create_disk, work / DISK, DISK_SIZE)
+
+    log_step("boot the microvm", "%s + kernel over %s" % (daemon_work, DISK))
+    async with budget(BOOT_TIMEOUT, "boot the microvm") as step:
+        await vm.launch(disk=str(work / DISK),
+                        # THE ARGV NAMES FILES RELATIVELY, because qemu runs in the daemon's work
+                        # directory. `launch` translates every path it is given, so the vector is
+                        # built with the DAEMON's spelling here - the one place the two names meet.
+                        args=_daemon_paths(ARGS, daemon_work),
+                        overlay=False, timeout_sec=BOOT_TIMEOUT)
+        step.note("qemu answered")
+
+    for wanted, seconds in WAITS:
+        async with budget(seconds, "the console says %r" % wanted) as step:
+            await wait_console(step, console, wanted)
+
+    # A GUEST AT A PROMPT FOR A WHILE, so the recording is a machine that stayed up rather than a
+    # boot log that scrolled past.
+    async with budget(SETTLE_SECONDS + 5, "sit at the console") as step:
+        await step.sleep(SETTLE_SECONDS)
+
+    # NO SCREEN CHECK: this guest has no display adapter, so the console is the sensor.
+    text = console.read_text(errors="replace")
+    log_step("console", "%d bytes, ends with %r" % (len(text), text.strip().splitlines()[-1]))
+
+    await vm.stop()
+    log_step("microvm: booted, reached its console, and stopped")

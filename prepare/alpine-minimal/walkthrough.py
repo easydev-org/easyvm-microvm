@@ -84,18 +84,22 @@ BOOT_TIMEOUT = 180
 # `virtserialport` device, and the console is `-serial file:console.log` - the exact spelling the
 # daemon would have used itself, and the file whose byte count `/api/state` reports.
 ARGS = ["-machine", MACHINE] + [
-    # = `-cpu host`, WHICH IS WHAT A MICROVM IS FOR ==============================
+    # = `-cpu Skylake-Client-v4`: A MODELLED CPU, AND THE SPECIFIC MODEL IS THE CONTRACT =
     #
-    # MEASURED on run 46706996599: qemu EXITED 1 BEFORE ITS QMP SOCKET APPEARED, with
-    # `-cpu Skylake-Client-v4`. The same argv runs here under TCG (only CPUID warnings), so the
-    # failure is specific to KVM - and `Skylake-Client-v4` is a MODELLED cpu, which is the right
-    # choice when the host's own CPU is unknown or must be hidden.
+    # NOT `host`. The guest must run on ANY KVM host these images reach, and `-cpu host` hands the
+    # guest whatever CPUID the runner happens to expose - which makes the image's behaviour a
+    # property of the machine rather than of the image. A modelled Skylake is the same guest
+    # everywhere.
     #
-    # A MICROVM IS THE OPPOSITE CASE: it exists to run on THIS host's KVM, at full speed, and its
-    # configuration is a stripped kernel with virtio and nothing to hide. NetBSD's own MICROVM
-    # documentation uses `-cpu host,+invtsc` in its sample qemu line, and `host` is what removes the
-    # whole class of "this model is not available on this KVM" failure.
-    '-cpu', 'host', '-smp', '4', '-m', '768',
+    # v4 IS THE CHOSEN MODEL (v1..v4 are Skylake-Client variants; v4 = IBRS + XSAVES, no TSX).
+    # It is the model the guest contract is written against, so the ARM the runner must satisfy is
+    # "KVM that can present Skylake-Client-v4", and that is a requirement of the platform rather
+    # than a parameter of this file.
+    #
+    # If qemu exits 1 before its QMP socket appears with this CPU, the host KVM cannot present v4 -
+    # the fix is the runner, not a weaker model here, because a weaker model silently changes what
+    # the guest was promised.
+    '-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768',
     # = THE GUEST AGENT'S PORT NEEDS A BUS, AND ITS BUS MUST BE THE MMIO ONE ==========
     #
     # MEASURED on the first `launch` that reached qemu in a pod with KVM, from the daemon's own log:

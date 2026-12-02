@@ -15,13 +15,11 @@
 
 = THE BUILD ===========================================================================
 
-    .github/debuntu.py .github/debuntu.py ubuntu
+    .github/pkgdistro.py .github/pkgdistro.py ubuntu
 
 = THE TAGS ============================================================================
 
-ubuntu-vmlinuz                     rootfs-ubuntu-minimal-vmlinuz
-    ubuntu-initramfs                   rootfs-ubuntu-minimal-initramfs
-    ubuntu.qcow2                       rootfs-ubuntu-minimal-disk
+ubuntu.qcow2                       rootfs-ubuntu-minimal-disk
 
     ONE TAG PER FILE. They are independent downloads - the disk is the big one - and a re-push of an
     unchanged kernel transfers nothing because the registry already has that digest.
@@ -39,9 +37,9 @@ from easyvm.assets import push_many
 from easyvm.oci import Registry
 
 # THE FILES THIS ARTIFACT PRODUCES, and the tag each one publishes to.
-OUTPUTS = [('rootfs-ubuntu-minimal-vmlinuz', 'ubuntu-vmlinuz'), ('rootfs-ubuntu-minimal-initramfs', 'ubuntu-initramfs'), ('rootfs-ubuntu-minimal-disk', 'ubuntu.qcow2')]
+OUTPUTS = [('rootfs-ubuntu-minimal-disk', 'ubuntu.qcow2')]
 
-BUILD_SCRIPT = '.github/debuntu.py'
+BUILD_SCRIPT = '.github/pkgdistro.py'
 # THE VARIABLE THE SCRIPT READS FOR ITS VARIANT, and the value: `DESKTOP=gnome`, `DESKTOP=1`, or
 # nothing at all for a distribution with one build.
 BUILD_ENV = {'DISTRO': 'ubuntu'}

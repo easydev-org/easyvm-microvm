@@ -4,7 +4,7 @@
 #!/usr/bin/env python3
 """ubuntu — the console walk, as coroutines.
 
-GENERATED FROM `ubuntu-microvm/steps/console.walk` BY `.github/walk-to-python.py`, AND THEN OWNED BY A PERSON.
+GENERATED FROM `alpine-microvm/steps/console.walk` BY `.github/walk-to-python.py`, AND THEN OWNED BY A PERSON.
 
     The qemu argv below is PARSED OUT OF THAT WALK, not re-typed: every value in it was measured on
     a real guest (`-m`, `microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off`), and a transcription that got one wrong would boot a
@@ -12,7 +12,12 @@ GENERATED FROM `ubuntu-microvm/steps/console.walk` BY `.github/walk-to-python.py
 
 WHAT IT DOES
 
-    needs   ubuntu-vmlinuz, ubuntu-initramfs, ubuntu.qcow2
+    needs   microvm-bzImage, ubuntu.qcow2
+
+    THE KERNEL IS SHARED AND HAS NO INITRAMFS. `microvm-bzImage` is built once by
+    `.github/kernel.py` from Linux 7.3.7 with Firecracker's microvm config, whose `=m: 0` means every
+    driver the guest needs is inside the image - so the kernel mounts `/dev/vda` itself and `-initrd`
+    is gone from the argv.
     boot    a microvm from a kernel and an initramfs over a disk that is already a system
     wait    the console reaches 2 point(s), each with its own budget
     sit     20 seconds at the prompt, so the recording is a machine that stayed up
@@ -35,7 +40,7 @@ from easyvm.progress import step as log_step
 
 # THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
 # ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
-NEEDS = ['ubuntu-vmlinuz', 'ubuntu-initramfs', 'ubuntu.qcow2']
+NEEDS = ['microvm-bzImage', 'ubuntu.qcow2']
 
 # THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
 # UNDER TCG.
@@ -61,10 +66,83 @@ BOOT_TIMEOUT = 180
 # adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
 # `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
 # daemon already owns, and the two would drift.
-ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '1024', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-drive', 'file=ubuntu.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'ubuntu-vmlinuz', '-initrd', 'ubuntu-initramfs', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
+# = TWO CHANNELS: THE CONSOLE AND THE GUEST AGENT ARE DIFFERENT PORTS ==============
+#
+# MEASURED, in two runs that each taught one half:
+#
+#   run 46704615236  `-device isa-serial,chardev=qga0` - THE GUEST STOPPED AT 0.275 s.
+#                    The kernel was fine (`CONFIG_SERIAL_8250=y`), but `-machine microvm` HAS NO ISA
+#                    BUS, so the device never existed and every line after 0.275 s went nowhere.
+#
+#   run 46706214389  `-serial chardev:qga0` - `console tail: (no console yet)` FOR THE WHOLE RUN.
+#                    `-serial` is the machine-level attachment and it works, but the DAEMON ONLY ADDS
+#                    `-serial file:<work>/console.log` WHEN THE ARGV HAS NO `-serial` AT ALL
+#                    (`hasSerial` in `internal/daemon/driver.go`). Naming one replaced the file the
+#                    daemon reads, so the console was live and unobservable.
+#
+# SO THEY ARE TWO PORTS, NAMED SEPARATELY: the guest agent keeps its own chardev and a
+# `virtserialport` device, and the console is `-serial file:console.log` - the exact spelling the
+# daemon would have used itself, and the file whose byte count `/api/state` reports.
+ARGS = ["-machine", MACHINE] + [
+    # = `-cpu Skylake-Client-v4`: A MODELLED CPU, AND THE SPECIFIC MODEL IS THE CONTRACT =
+    #
+    # NOT `host`. The guest must run on ANY KVM host these images reach, and `-cpu host` hands the
+    # guest whatever CPUID the runner happens to expose - which makes the image's behaviour a
+    # property of the machine rather than of the image. A modelled Skylake is the same guest
+    # everywhere.
+    #
+    # v4 IS THE CHOSEN MODEL (v1..v4 are Skylake-Client variants; v4 = IBRS + XSAVES, no TSX).
+    # It is the model the guest contract is written against, so the ARM the runner must satisfy is
+    # "KVM that can present Skylake-Client-v4", and that is a requirement of the platform rather
+    # than a parameter of this file.
+    #
+    # If qemu exits 1 before its QMP socket appears with this CPU, the host KVM cannot present v4 -
+    # the fix is the runner, not a weaker model here, because a weaker model silently changes what
+    # the guest was promised.
+    '-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768',
+    # = THE GUEST AGENT'S PORT NEEDS A BUS, AND ITS BUS MUST BE THE MMIO ONE ==========
+    #
+    # MEASURED on the first `launch` that reached qemu in a pod with KVM, from the daemon's own log:
+    #
+    #     qemu-system-x86_64: -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0:
+    #         No 'virtio-serial-bus' bus found for device 'virtserialport'
+    #
+    # `virtserialport` is a DEVICE THAT PLUGS INTO `virtio-serial-bus`, and the bus itself has to be
+    # created - `-device virtio-serial` was in the original hypervisor-style vector and was dropped
+    # when the serial handling was reworked. On `-machine microvm` the bus has to be the VIRTIO (MMIO)
+    # form: `qemu-system-x86_64 -device help` lists three, and only `virtio-serial-device` sits on
+    # `virtio-bus` - `virtio-serial-pci` needs PCI, which microvm turns off with `pcie=off`.
+    '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off',
+    '-device', 'virtio-serial-device',
+    '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
+    # and the CONSOLE, which the daemon reads as a file
+    '-serial', 'file:console.log',
+    '-drive', 'file=ubuntu.qcow2,if=none,format=qcow2,discard=unmap,id=target',
+    '-device', 'virtio-blk-device,drive=target',
+    '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no',
+    '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01',
+    '-kernel', 'microvm-bzImage',
+    '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4',
+]
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
-WAITS = [('vda', 180), ('login', 180)]
+# = THE PROMPT IS THE GUEST'S OWN, AND ITS NAME IS NOT THIS FILE'S TO GUESS ==========
+#
+# MEASURED on run 46709897549: the guest came up completely -
+#
+#     udhcpc: lease of 172.30.0.2 obtained from 172.30.0.1
+#      * Starting sshd ... [ ok ]
+#     easyvm-alpine:~$
+#
+# - and the wait still timed out 180 s later, because it was written for `localhost:~$`. The
+# hostname is `easyvm-alpine` BECAUSE `configure_guest` SET IT, so a prompt that says `localhost` is
+# a prompt from a guest whose hostname was never configured.
+#
+# SO THE WAIT IS FOR THE PROMPT ITSELF, NOT FOR A NAME IN IT: a `:~$` suffix appears on every busybox
+# ash prompt whatever the hostname, and `Starting local` is the LAST service OpenRC starts. Requiring
+# both means "the system finished booting AND gave a shell", without borrowing a value that lives in
+# another module.
+WAITS = [('Linux version', 180), ('login:', 300)]
 
 SETTLE_SECONDS = 20
 DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr

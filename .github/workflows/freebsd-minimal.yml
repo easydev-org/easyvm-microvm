@@ -43,35 +43,13 @@ jobs:
       options: --cap-add NET_RAW
     steps:
       - uses: actions/checkout@v4
-      - name: the FreeBSD toolchain, for ITS makefs - the only one that writes UFS2 at 0x10000
-        # = DEBIAN'S makefs CANNOT WRITE A UFS2 FREEBDS WILL MOUNT ==========================
-        #
-        # Its `ffs.c` lays the superblock at 0x2000 (`SBLOCK_UFS1`) because of a hardcoded
-        # `(SBLOCK_UFS1 + SBLOCKSIZE) * ncg` with a "XXX make this an option" comment. FreeBSD's UFS2
-        # requires `SBLOCK_UFS2` = 0x10000 AND a cylinder-group geometry built around it
-        # (`fs_sblkno` 72). MEASURED: such a disk mounts as `mountroot>` on the guest.
-        #
-        # So the disk builder uses FreeBSD's OWN bootstrap makefs, which ships INSIDE the toolchain
-        # artifact (`MK_DISK_IMAGE_TOOLS_BOOTSTRAP=yes`). This step unpacks that artifact; `--pull`
-        # is the same path `freebsd-kernel` uses and it fails, rather than falling back, if the tag
-        # is missing. `freebsd.py` then finds `freebsd-obj/**/legacy/bin/makefs` and uses it.
-        run: |
-          set -eu
-          # THE CLIENT IS ALREADY IN THE IMAGE (the container is the easyvm client); the toolchain
-          # script imports `easyvm.oci` and `easyvm.assets` from it.
-          export GITHUB_TOKEN="${{ github.token }}"
-          export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
-          PYTHONUNBUFFERED=1 python3 .github/freebsd-toolchain.py --work "$GITHUB_WORKSPACE" --pull
-          ls -l "$GITHUB_WORKSPACE"/freebsd-obj/*/legacy/bin/makefs 2>/dev/null             || find "$GITHUB_WORKSPACE/freebsd-obj" -name makefs -type f | head
-
-      - name: Debian's makefs, as the UFS1-only fallback if the toolchain is absent
-        # KEPT so a checkout without the artifact still builds SOMETHING (a UFS1 disk that boots).
-        # The build log says which path ran; the assertion in freebsd.py says which format it is.
+      - name: makefs, which writes the NATIVE FFS image
         run: |
           set -eu
           command -v makefs >/dev/null && { echo 'already present'; exit 0; }
           apt-get update -qq
           apt-get install -y -qq makefs
+          makefs -t ffs -s 8m /tmp/probe.img /etc 2>&1 | tail -2
       - name: build and publish
         uses: easydev-org/easyactions/log-stream@main
         with:

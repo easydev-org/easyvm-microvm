@@ -102,7 +102,7 @@ BOOT_TIMEOUT = 180
 # that far. Without it the kernel mounts its root and hands off, and `/etc/ttys` decides what runs -
 # which is why `configure_guest` turns the `console` line from `off` to `on`.
 ARGS = ["-machine", MACHINE] + [
-    '-cpu', 'host', '-smp', '2', '-m', '1024',
+    '-cpu', 'Skylake-Client-v4', '-smp', '2', '-m', '1024',
     # the guest agent's port needs its bus, and on microvm that is the MMIO virtio bus
     '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off',
     '-device', 'virtio-serial-device',
