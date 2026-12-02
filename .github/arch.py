@@ -661,6 +661,8 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # So wayfire gets no config from this builder at all, which is wayfire's own defaults.
         pass
 
+    # the VT capability, for X11 only (see the note inside the unit)
+    _cap = "AmbientCapabilities=CAP_SYS_TTY_CONFIG\n" if desktop in X11 else ""
     (systemd / "session.service").write_text(
         "[Unit]\n"
         "Description=easyvm desktop session\n"
@@ -683,8 +685,11 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # is not enough on this logind/kernel. The capability is granted to the unit's ambient set (not
         # full root) so Xorg can take its VT; i3 won the race and passed, the others lost it - this
         # removes the race.
-        "AmbientCapabilities=CAP_SYS_TTY_CONFIG\n"
-        "CapabilityBoundingSet=CAP_SYS_TTY_CONFIG CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER\n"
+        # X11 (Xorg) needs CAP_SYS_TTY_CONFIG to activate its VT. WAYLAND MUST NOT BE CAPPED: a wlroots
+        # compositor becomes DRM master through logind's seat (TakeDevice), and a `CapabilityBoundingSet`
+        # that omits CAP_SYS_ADMIN made sway die with `/usr/bin/sway: Operation not permitted` (MEASURED
+        # run 46927227048). So the cap is granted only for X11; Wayland is left unbounded.
+        "%s"  # the cap line (X11 only), computed below
         "ExecStartPre=/bin/sh -c 'mkdir -p /dev; [ -e /dev/tty1 ] || mknod /dev/tty1 c 4 1; "
         "chmod 620 /dev/tty1; chown root:tty /dev/tty1 2>/dev/null || true'\n"
         "ExecStart=/opt/session.sh\n"
@@ -693,7 +698,7 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         "StandardOutput=journal+console\n"
         "StandardError=journal+console\n\n"
         "[Install]\n"
-        "WantedBy=multi-user.target\n" % (USER, USER)
+        "WantedBy=multi-user.target\n" % (USER, USER, _cap)
     )
     link = wants / "session.service"
     if link.exists() or link.is_symlink():
