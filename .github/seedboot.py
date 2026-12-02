@@ -335,8 +335,12 @@ if [ "$code" != 200 ]; then echo %(fail)s > /dev/console; sleep 5; exec sleep in
 # script's stdout goes to runsv's log, not ttyS0, so it is redirected explicitly.
 sh -x /tmp/easyvm-bootstrap.sh </dev/null > /tmp/eb.log 2>&1
 rc=$?
-# DUMP THE WHOLE LOG TO THE KERNEL LOG, WHICH IS ON THE SERIAL CONSOLE whatever runsv does with stdout.
-while IFS= read -r line; do echo "eb: $line" > /dev/kmsg; done < /tmp/eb.log
+# DUMP THE WHOLE LOG TO ttyS0 DIRECTLY. `/dev/console` and `/dev/kmsg` both failed to reach the serial
+# capture under runsv; `/dev/ttyS0` is the actual serial device the daemon reads (`-serial file:`), so
+# writing there is unambiguous.
+SER=/dev/ttyS0; [ -c "$SER" ] || SER=/dev/console
+while IFS= read -r line; do echo "eb: $line" > "$SER" 2>/dev/null || true; done < /tmp/eb.log
+echo "eb-rc: $rc" > "$SER" 2>/dev/null || true
 if [ "$rc" = 0 ]; then
     touch /var/lib/easyvm-bootstrapped; echo %(done)s > /dev/console
 else
