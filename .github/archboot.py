@@ -503,6 +503,20 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
                            % (mkdir, b64, rel, "755" if rel.endswith(".sh") else "644", rel),
                            step_name="write %s" % rel)
 
+    # 3a-bis. PUT vmuser IN THE `tty` GROUP. MEASURED on run 46916336622, from the Xorg.0.log the
+    # build now dumps:
+    #
+    #     (WW) xf86OpenConsole: VT_ACTIVATE failed: Operation not permitted
+    #     (EE) Fatal server error: xf86OpenConsole: Switching VT failed
+    #
+    # Xorg runs as vmuser and cannot switch the virtual console without membership in `tty` (the group
+    # that owns /dev/tty*), so it aborted and i3 had no display. `arch.py` (the old chroot builder) did
+    # exactly this with `chroot groupadd -f tty; usermod -aG tty vmuser`, which STAGING could not run
+    # (the chroot fails on the Linux host for lack of /bin/sh in the staging tree) - so it is done HERE,
+    # in the guest, where usermod is the real one.
+    await run_in_guest("groupadd -f tty; id -nG %s | grep -qw tty || usermod -aG tty %s" % (USER, USER),
+                       step_name="add %s to tty" % USER)
+
     # 3b. install the desktop packages with the guest's own pacman (a real machine).
     async with budget(45 * 60, "install the desktop packages") as step:
         out = await run_in_guest(
