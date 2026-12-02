@@ -568,22 +568,24 @@ def _desktop_install_script(desktop: str, packages: list[str], session: dict[str
         # - so `session.service` had no `startdde` and the frame stayed black. The transaction is now
         # RETRIED, and if it still fails the script EXITS NON-ZERO (no DONE, no poweroff), so the build
         # fails instead of publishing an empty desktop.
-        # = A MIRROR THAT HAS THE PACKAGES: `geo` SERVED 404s FOR ITS OWN INDEX ============
+        # = KEEP THE BASE'S OWN MIRROR (geo), AND RESYNC IT FULLY ========================
         #
-        # MEASURED on deepin/phosh: `geo.mirror.pkgbuild.com` returned
-        # `dtk6widget-...: 404` and `gnome-shell-1:51.1: 404` for packages its database named. A single
-        # redirector that is momentarily out of sync fails every retry. The mirrorlist is REPLACED with
-        # two independent official mirrors (a Server line each - pacman tries them in order), so a
-        # stale/partial one is not the only source.
-        "printf 'Server = https://mirror.rackspace.com/archlinux/$repo/os/$arch\\n"
-        "Server = https://mirrors.kernel.org/archlinux/$repo/os/$arch\\n' "
-        "> /etc/pacman.d/mirrorlist",
+        # The rackspace mirror LAGGED the base and caused `downgrade dbus ... could not satisfy
+        # dependencies`. geo is Arch's newest redirector (what the base was built from); a 404 from it
+        # is a momentarily-stale index, which `-Syyu` re-fetches. So the mirrorlist is left alone and
+        # the whole system is upgraded to geo's current state before the desktop is added.
         # A STALE INDEX SERVES 404s, SO THE INDEX IS FORCED TO REFRESH BEFORE EACH TRY.
         # MEASURED on deepin/phosh: `geo.mirror.pkgbuild.com` served a database that named packages the
         # mirror did not have (`dtk6widget-...: 404`, `gnome-shell-1:51.1: 404`), so every retry hit the
         # same 404. `-Syy` (double-y) re-downloads the database even when it looks current; then the
         # fetch uses whatever the mirror really has.
-        "i=0; until { pacman -Syy --noconfirm --disable-download-timeout; "
+        # = FULL UPGRADE, NOT A PARTIAL -S: THE BASE CARRIES NEWER PACKAGES THAN A LAGGING MIRROR ====
+        #
+        # MEASURED on deepin: `pacman -S deepin` wanted to `downgrade dbus (1.16.4-1 => 1.16.2-2)` and
+        # failed `could not satisfy dependencies` - a PARTIAL transaction against a tree NEWER than the
+        # mirror. `-Syyu` reconciles the whole system to the mirror first, then installs the desktop on
+        # top: one consistent state.
+        "i=0; until { pacman -Syyu --noconfirm --disable-download-timeout; "
         "pacman -S --noconfirm --needed --disable-download-timeout %s; }; do "
         "i=$((i+1)); [ $i -ge 4 ] && { echo EASYVM-DESKTOP-PKGFAIL > /dev/console; exit 1; }; "
         "echo \"pacman retry $i\"; sleep 8; done" % pkg,
