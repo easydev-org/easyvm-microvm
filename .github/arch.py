@@ -387,9 +387,17 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # mean 0.0 / spread 0.0 - a bare wlroots compositor paints no wallpaper. `swaybg` paints an
         # image (here the same rainbow the X11 roots use), so the frame has variance from the first
         # pixel. sway configures its own background and needs none.
+        # = swaybg MUST WAIT FOR THE COMPOSITOR'S SOCKET =================================
+        #
+        # MEASURED on labwc run 469205...: starting `swaybg` BEFORE `exec labwc` did nothing - swaybg
+        # needs a Wayland socket that does not exist yet, so it exited and the frame stayed mean 0.0.
+        # A background subshell waits for `$XDG_RUNTIME_DIR/wayland-*` and THEN paints; it survives the
+        # `exec` because it is a separate process already forked.
         + ("" if desktop in X11 else
-           ("(command -v swaybg >/dev/null 2>&1 && [ -f /opt/wall.png ] && "
-            "swaybg -i /opt/wall.png >/dev/null 2>&1 &) || true\n" if desktop != "sway" else ""))
+           ("( i=0; while [ $i -lt 300 ]; do for s in \"$XDG_RUNTIME_DIR\"/wayland-*; do "
+            "[ -S \"$s\" ] && { i=999; break; }; done; [ $i -eq 999 ] && break; i=$((i+1)); sleep 0.2; done; "
+            "command -v swaybg >/dev/null 2>&1 && [ -f /opt/wall.png ] && "
+            "exec swaybg -i /opt/wall.png ) >/dev/null 2>&1 &\n" if desktop != "sway" else ""))
         + ("" if desktop in X11 else "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop)
         + ("" if desktop in X11 else "%s\n" % SESSION_COMMANDS[desktop])
     )
