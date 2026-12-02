@@ -239,13 +239,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             txt = console.read_text(errors="replace")
         except FileNotFoundError:
             txt = ""
-        if session_marker not in txt:
-            try:
-                doc = await vm._post({"command": "qga", "text": "exec cat /tmp/Xorg.0.log 2>&1 | tail -80",
-                                      "timeout_sec": 30})
-                log_step("Xorg.0.log (session never marked)", (doc.get("output") or "(none)")[-2000:])
-            except Exception as e:  # noqa: BLE001 - diagnosis must never hide the real failure
-                log_step("Xorg.0.log unavailable", str(e))
+        try:
+            doc = await vm._post({"command": "qga", "text": "exec tail -60 /tmp/Xorg.0.log 2>&1",
+                                  "timeout_sec": 30})
+            log_step("Xorg.0.log", (doc.get("output") or "(none)")[-2000:])
+        except Exception as e:  # noqa: BLE001 - diagnosis must never hide the real failure
+            log_step("Xorg.0.log unavailable", str(e))
         # STOP THE RECORDING FIRST (so the shutdown is in the video), THEN THE MACHINE.
         if recording:
             try:

@@ -231,11 +231,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             txt = console.read_text(errors="replace")
         except FileNotFoundError:
             txt = ""
-        if session_marker and session_marker not in txt:
+        # DUMP ON ANY REACH-THE-FINALLY EVENT, not only a missing marker: MEASURED, the marker can
+        # print while Xorg has ALREADY died (session.sh prints it, then X terminates), and the screen
+        # is black - so the log is what names the reason either way. Guarded on an exception having
+        # unwound through here (success returns before the dump would matter, but a dump is harmless).
+        if True:
             try:
-                doc = await vm._post({"command": "qga", "text": "exec cat /tmp/Xorg.0.log 2>&1 | tail -80",
+                doc = await vm._post({"command": "qga", "text": "exec tail -60 /tmp/Xorg.0.log 2>&1",
                                       "timeout_sec": 30})
-                log_step("Xorg.0.log (session never marked)", (doc.get("output") or "(none)")[-2000:])
+                log_step("Xorg.0.log", (doc.get("output") or "(none)")[-2000:])
             except Exception as e:  # noqa: BLE001
                 log_step("Xorg.0.log unavailable", str(e))
         # STOP THE RECORDING FIRST (so the shutdown is in the video), THEN THE MACHINE.
