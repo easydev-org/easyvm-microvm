@@ -240,8 +240,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             doc = await vm._post({"command": "qga", "text": "exec tail -60 /tmp/Xorg.0.log 2>&1",
                                   "timeout_sec": 30})
             log_step("Xorg.0.log", (doc.get("output") or "(none)")[-2000:])
-        except Exception as e:  # noqa: BLE001 - diagnosis must never hide the real failure
+        except Exception as e:  # noqa: BLE001
             log_step("Xorg.0.log unavailable", str(e))
+        try:
+            doc = await vm._post({"command": "qga", "text":
+                                  "exec journalctl -u session -u desktop --no-pager 2>&1 | tail -40",
+                                  "timeout_sec": 30})
+            log_step("session/desktop journal", (doc.get("output") or "(none)")[-2000:])
+        except Exception as e:  # noqa: BLE001
+            log_step("journal unavailable", str(e))
         # STOP THE RECORDING FIRST (so the shutdown is in the video), THEN THE MACHINE.
         if recording:
             try:
