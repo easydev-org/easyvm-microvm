@@ -18,16 +18,31 @@ pretence:
 None of those exist on a REAL machine. So the guest is booted, and the configuration runs where it
 was always meant to run: INSIDE the guest, as its own root, with its own /proc and its own /dev.
 
+= THE NAME: `easyvm-bootstrap.sh` ===================================================
+
+EVERY LAYER OF THE BOOTSTRAP USES THIS ONE NAME, so a reader who sees any of them can find the rest:
+
+    shared volume     <work>/shared/easyvm-bootstrap.sh   the script the host writes before the boot
+    guest file        /tmp/easyvm-bootstrap.sh            where the unit/rc.local fetches it
+    systemd unit      easyvm-bootstrap.service            the oneshot that fetches and runs it
+    done marker       /var/lib/easyvm-bootstrapped        ConditionPathExists skips a second run
+    console marker    EASYVM-BOOTSTRAP-DONE / -FAILED     the line a caller waits for
+
+"bootstrap" NOT "seed": the script does not seed anything (there is no PRNG, no seed data); it
+CONFIGURES the guest on its first boot - installs packages, enables units - which is what the word
+means here. "bootstrap" alone would collide with `freebsd.py`'s bootstrap TOOLCHAIN (build-time tools),
+which is why every layer carries the `easyvm-` prefix.
+
 = HOW A SCRIPT GETS INTO A GUEST THAT HAS NO NETWORK UNTIL IT BOOTS ==================
 
 `put_share` writes the script into the daemon's HTTP share BEFORE the boot; the boot unit is a file
 this module writes into the unpacked root tree (a plain `write_text` - NOT a mount, NOT a chroot);
 and the unit fetches the script from the bridge the first time the guest has an address.
 
-    Linux      /etc/systemd/system/easyvm-seed.service   WantedBy=multi-user.target
+    Linux      /etc/systemd/system/easyvm-bootstrap.service   WantedBy=multi-user.target
     BSD        /etc/rc.local                             called by /etc/rc at the end of boot
 
-The unit ends by writing a marker to the console (`EASYVM-SEED-DONE`), so the evidence a caller waits
+The unit ends by writing a marker to the console (`EASYVM-BOOTSTRAP-DONE`), so the evidence a caller waits
 for is the one line the guest promises, not a picture and not a guess.
 
 = WHAT THE CALLER PROVIDES ==========================================================
@@ -53,8 +68,8 @@ from easyvm.progress import step as log_step
 # THE MARKER THE GUEST ITSELF WRITES WHEN THE SCRIPT HAS FINISHED. Not the script's exit status -
 # a console carries no status - but a line it prints last, so its presence means "every command
 # above ran, and this one ran after them".
-DONE = "EASYVM-SEED-DONE"
-FAIL = "EASYVM-SEED-FAILED"
+DONE = "EASYVM-BOOTSTRAP-DONE"
+FAIL = "EASYVM-BOOTSTRAP-FAILED"
 
 # HOW LONG THE WHOLE CONFIGURATION MAY TAKE. A desktop is hundreds of packages over a bridge; the
 # install legs this replaces measured twenty minutes for the package step alone.
@@ -85,7 +100,7 @@ def _write(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
     path.chmod(mode)
 
 
-def arm_systemd(tree: pathlib.Path, *, url: str, name: str = "easyvm-seed") -> None:
+def arm_systemd(tree: pathlib.Path, *, url: str, name: str = "easyvm-bootstrap") -> None:
     """Write a oneshot unit that fetches `url` and runs it as root on first boot.
 
     = THE UNIT IS ENABLED BY A SYMLINK, WHICH IS A FILE OPERATION ======================
@@ -113,7 +128,7 @@ Description=easyvm: configure this guest on its first boot
 After=network.target
 Wants=network.target
 # RUN ONCE. The marker file lives on the disk this script is configuring, so a second boot skips it.
-ConditionPathExists=!/var/lib/easyvm-seeded
+ConditionPathExists=!/var/lib/easyvm-bootstrapped
 
 [Service]
 Type=oneshot
@@ -121,7 +136,7 @@ RemainAfterExit=yes
 # `sh -c` SO THE CURL AND THE INTERPRETER ARE ONE COMMAND. MEASURED in the sd-linux seeder: a pipe
 # typed on a console loses characters, but a pipe WRITTEN IN A FILE has no line discipline to lose
 # them. Fetch to a file first anyway, so a failed fetch names itself instead of an empty script.
-ExecStart=/bin/sh -c 'set -x; i=0; while [ $i -lt 60 ]; do curl -fsSL -o /tmp/easyvm-seed "%s" && break; i=$((i+1)); sleep 2; done; [ -s /tmp/easyvm-seed ] || { echo %s > /dev/console; exit 1; }; sh /tmp/easyvm-seed && { touch /var/lib/easyvm-seeded; echo %s > /dev/console; } || echo %s > /dev/console'
+ExecStart=/bin/sh -c 'set -x; i=0; while [ $i -lt 60 ]; do curl -fsSL -o /tmp/easyvm-bootstrap.sh "%s" && break; i=$((i+1)); sleep 2; done; [ -s /tmp/easyvm-bootstrap.sh ] || { echo %s > /dev/console; exit 1; }; sh /tmp/easyvm-bootstrap.sh && { touch /var/lib/easyvm-bootstrapped; echo %s > /dev/console; } || echo %s > /dev/console'
 StandardOutput=journal+console
 StandardError=journal+console
 
@@ -151,11 +166,11 @@ def arm_rc(tree: pathlib.Path, *, url: str, fetch: str = "fetch", rc_conf_key: s
     """
     body = """#!/bin/sh
 # Written by easyvm's seedboot.py. Fetches the seeder and runs it as root, once.
-[ -f /var/lib/easyvm-seeded ] && exit 0
+[ -f /var/lib/easyvm-bootstrapped ] && exit 0
 mkdir -p /var/lib
 set -x
-%s -o /tmp/easyvm-seed "%s" || { echo %s > /dev/console; exit 1; }
-sh /tmp/easyvm-seed && { touch /var/lib/easyvm-seeded; echo %s > /dev/console; } || echo %s > /dev/console
+%s -o /tmp/easyvm-bootstrap.sh "%s" || { echo %s > /dev/console; exit 1; }
+sh /tmp/easyvm-bootstrap.sh && { touch /var/lib/easyvm-bootstrapped; echo %s > /dev/console; } || echo %s > /dev/console
 exit 0
 """ % (fetch, url, FAIL, DONE, FAIL)
     _write(tree / "etc/rc.local", body, 0o755)
@@ -218,12 +233,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
     #
     # MEASURED on CI 46838073772: the guest booted, reached `Graphical Interface`, and the oneshot
     # NEVER RAN - because `archboot.write_files` called `ensure_network` and never called `arm`, so
-    # `easyvm-seed.service` was never written into the tree. The unit, the symlink and the fetch line
+    # `easyvm-bootstrap.service` was never written into the tree. The unit, the symlink and the fetch line
     # that the whole flow depends on existed only in this module's tests.
     #
     # SO `run` ARMS THE TREE ITSELF: it is the function that knows the URL, the family and the boot
     # that will use them, and a caller cannot forget what it is not asked to do.
-    url = "http://%s:%s/shared/easyvm-seed" % (BRIDGE, BRIDGE_PORT)
+    url = "http://%s:%s/shared/easyvm-bootstrap.sh" % (BRIDGE, BRIDGE_PORT)
     arm(tree, url=url, family=family,
         fetch=("fetch" if family == "rc" else "fetch"))
 
@@ -239,8 +254,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: 
     # this process sees as `<work>/shared`. A plain `open()` and no protocol at all.
     shared = work / "shared"
     shared.mkdir(parents=True, exist_ok=True)
-    (shared / "easyvm-seed").write_text(script)
-    (shared / "easyvm-seed").chmod(0o755)
+    (shared / "easyvm-bootstrap.sh").write_text(script)
+    (shared / "easyvm-bootstrap.sh").chmod(0o755)
     for name, body in (extra_share or {}).items():
         (shared / name).write_bytes(body)
     log_step("publish the seeder", url)

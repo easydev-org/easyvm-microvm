@@ -18,14 +18,14 @@ NONE OF THAT EXISTS ON A REAL MACHINE. So:
 
     1  fetch the LXC rootfs, unpack it              (tar, no mount)
     2  WRITE THE FILES the guest needs               (write_text / symlink, no chroot)
-         /etc/systemd/system/easyvm-seed.service     the oneshot that runs the seeder
-         multi-user.target.wants/easyvm-seed.service  enabled - what `systemctl enable` writes
+         /etc/systemd/system/easyvm-bootstrap.service     the oneshot that runs the seeder
+         multi-user.target.wants/easyvm-bootstrap.service  enabled - what `systemctl enable` writes
          /etc/systemd/network/10-eth0.network        DHCP, so the fetch can reach the bridge
     3  mke2fs -d the tree into a disk                (no mount - ext4 has a -d)
     4  PUT the seeder in the daemon's share          (before the boot; the guest has no network yet)
     5  boot it                                       (microvm + tap + the shared kernel)
     6  the oneshot fires, fetches the seeder, runs `pacman -S ...` as real root
-    7  wait for EASYVM-SEED-DONE, then ACPI power off
+    7  wait for EASYVM-BOOTSTRAP-DONE, then ACPI power off
     8  qcow2, publish
 
 = WHY THE SEEDER IS SHORT ==========================================================
@@ -90,7 +90,7 @@ def write_files(tree: pathlib.Path, desktop: str) -> None:
     # BEFORE `mke2fs -d`, because that call SNAPSHOTS THE TREE into the disk - a unit written after
     # it would exist only on the host.
     seedboot.ensure_network(tree)
-    seedboot.arm(tree, url="http://%s:%s/shared/easyvm-seed"
+    seedboot.arm(tree, url="http://%s:%s/shared/easyvm-bootstrap.sh"
                  % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), family="systemd")
     # HOSTNAME
     name = "easyvm-arch" if desktop == "0" else "easyvm-arch-" + desktop
@@ -186,7 +186,7 @@ def write_files(tree: pathlib.Path, desktop: str) -> None:
     say("files written for %s" % name)
 
 
-def seeder(desktop: str, packages: list[str]) -> str:
+def bootstrap_script(desktop: str, packages: list[str]) -> str:
     """The shell the guest runs as root. It creates the account too, since `useradd` needs a real
     machine - not because it is hard, but because a chroot's `useradd` writes files this one can
     write directly, and doing it here keeps ONE place that knows the account."""
@@ -247,7 +247,7 @@ systemctl enable qemu-guest-agent 2>/dev/null || true
 # The published size is the price of that, and it is honest.
 # FLUSH BEFORE THE MARKER: the disk is about to be read on another machine, and page cache that never
 # reached the block device is a disk that lost the cleanup. `sync` is the syscall; the marker follows
-# it, so a caller that sees EASYVM-SEED-DONE knows the bytes are on the medium.
+# it, so a caller that sees EASYVM-BOOTSTRAP-DONE knows the bytes are on the medium.
 sync
 # AND pacman's database of installed files is kept - `pacman -Q` must still work - but its cache
 # directory is not, which is what the line above empties.
@@ -255,7 +255,7 @@ sync
 # and a kernel whose journal has not finished is a disk that lost the cleanup. MEASURED: the published
 # image was 394 MiB while ~250 MiB of `/usr/share` had just been deleted - the deletions were in page
 # cache, not on the medium. `systemctl poweroff` flushes and unmounts, and the daemon sees qemu exit.
-echo EASYVM-SEED-DONE > /dev/console
+echo EASYVM-BOOTSTRAP-DONE > /dev/console
 systemctl poweroff
 """ % (pkg, USER, USER, USER, PASSWORD, PASSWORD, USER)
 
@@ -328,7 +328,7 @@ async def build(work: pathlib.Path, desktop: str) -> None:
             "-kernel", kernel.name,
             "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
         ],
-        script=seeder(desktop, packages), family="systemd", boot_marker="Linux version")
+        script=bootstrap_script(desktop, packages), family="systemd", boot_marker="Linux version")
 
     # = THE DISK IS PUBLISHED AS A ZSTD STREAM, BECAUSE `push` SENDS APPARENT BYTES ======
     #

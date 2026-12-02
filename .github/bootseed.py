@@ -21,7 +21,7 @@ BELONG TO. A real machine needs none of them, so the guest is booted and does it
 = WHAT THE SEEDER DOES, AND WHY IT IS SHORT =========================================
 
 `bash` inside the guest, as root: `pacman -Sy`, `pacman -S <packages>`, `systemctl enable ...`, and
-then `echo EASYVM-SEED-DONE > /dev/console`. The twelve facts `guestcfg.configure_guest` writes are
+then `echo EASYVM-BOOTSTRAP-DONE > /dev/console`. The twelve facts `guestcfg.configure_guest` writes are
 ALREADY IN THE TREE - they are file writes, which need no chroot and no guest - so the seeder only
 does the things that genuinely need to run: install packages and enable units.
 
@@ -90,8 +90,8 @@ def qemu_args(disk: pathlib.Path, kernel: pathlib.Path, *, memory: int = 2048) -
     ]
 
 
-def seeder(*, packages: list[str], manager: str, extra: str = "") -> str:
-    """The shell the guest runs as root. Short because the hard part is `configure_guest`'s."""
+def bootstrap_script(*, packages: list[str], manager: str, extra: str = "") -> str:
+    """The `easyvm-bootstrap.sh` the guest runs as root on first boot."""
     if manager == "pacman":
         install = ("pacman -Sy --noconfirm\npacman -S --noconfirm --needed %s"
                    % " ".join(packages))
@@ -120,7 +120,7 @@ set -eux
 %s
 %s
 %s
-echo EASYVM-SEED-DONE > /dev/console
+echo EASYVM-BOOTSTRAP-DONE > /dev/console
 """ % (install, enable, extra)
 
 
@@ -136,7 +136,7 @@ async def build(work: pathlib.Path, *, tree: pathlib.Path, disk: pathlib.Path, p
     run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
          str(raw), "4096M"], step="mke2fs (ext4 from a directory, no mount)")
 
-    body = seeder(packages=packages, manager=manager, extra=extra)
+    body = bootstrap_script(packages=packages, manager=manager, extra=extra)
     vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
                      work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
     text = await seedboot.run(vm, work, tree=tree, disk=raw.name,
