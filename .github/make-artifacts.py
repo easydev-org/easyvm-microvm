@@ -69,6 +69,9 @@ SHARED_KERNEL = {
     "ubuntu": "microvm-bzImage",
     "void": "microvm-bzImage",
     "void-musl": "microvm-bzImage",
+    # NixOS boots the SHARED kernel too: its rootfs comes from `nix build`, but the kernel that
+    # mounts `/dev/vda` is `microvm-bzImage`, exactly like every other Linux guest here.
+    "nixos": "microvm-bzImage",
     # FreeBSD boots its own kernel, built from FreeBSD's `QEMUMICROVM` config by
     # `.github/freebsd-kernel.py` - a Linux bzImage cannot boot a FreeBSD userland.
     "freebsd": "freebsd-kern.bin",
@@ -103,6 +106,8 @@ MINIMAL_FILES = {
     "ubuntu": ["ubuntu.raw.zst"],
     "void": ["void.raw.zst"],
     "void-musl": ["void-musl.raw.zst"],
+    # NixOS produces a disk and nothing else - the kernel is the shared one.
+    "nixos": ["nixos.raw.zst"],
     # arch still ships its own kernel: `.github/arch.py` installs `linux` and builds an initramfs
     # because arch's kernel has modules. It is the one row left that is not `pkgdistro.py`.
     "arch": ["arch.raw.zst"],
@@ -145,6 +150,9 @@ BUILDERS = {
     "void": (".github/bootdistro.py", "DISTRO", "void"),
     # BOOTS the guest so its own package manager runs on a real machine - see `.github/bootdistro.py`.
     "void-musl": (".github/bootdistro.py", "DISTRO", "void-musl"),
+    # NixOS: `nix build` produces the rootfs, then this builder boots the shared kernel over it. No
+    # package manager runs in the guest - a NixOS system is declared, not installed.
+    "nixos": (".github/nixos.py", None, None),
 }
 
 # THE ARCH SESSIONS, from `arch-rootfs.sh`'s own list. Each is its own artifact.
@@ -406,6 +414,22 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     # `<work>/freebsd-obj/**/legacy/bin/makefs`. A missing artifact FAILS the job by name - there is no
     # Debian fallback in the builders.
     extra = ""
+    # = NIXOS NEEDS NIX, AND THE CLIENT IMAGE DOES NOT CARRY IT =========================
+    #
+    # `nixos.py` runs `nix build` on an expression; the client container is an ordinary Ubuntu
+    # image with no nix. The official single-user installer puts nix in the invoking user's profile;
+    # the build then sources it. `--no-daemon` because a container has no systemd to run the daemon,
+    # and single-user nix needs no daemon. `NIX_CONFIG` enables flakes for the build script too.
+    if distro == "nixos":
+        extra = (
+            "      - name: install nix (the client image has no nix)\n"
+            "        run: |\n"
+            "          set -eu\n"
+            "          curl -L https://nixos.org/nix/install -o /tmp/install-nix.sh\n"
+            "          sh /tmp/install-nix.sh --no-daemon --yes\n"
+            "          . /root/.nix-profile/etc/profile.d/nix.sh 2>/dev/null || . $HOME/.nix-profile/etc/profile.d/nix.sh\n"
+            "          nix --version\n"
+        )
     if distro in ("netbsd", "freebsd"):
         extra = (
             "      - name: the FreeBSD toolchain, whose makefs writes the UFS2 image\n"
@@ -430,7 +454,8 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     # package-manager distributions - it fetches the vendor tree, writes the boot hook, and lets the
     # guest run `easyvm-bootstrap.sh`. Both need `/dev/kvm`, which lives on the daemon service - the
     # same container the install stage already starts.
-    boots = build_script.endswith(("archboot.py", "bootdistro.py", "freebsd.py", "netbsd.py"))
+    boots = build_script.endswith(("archboot.py", "bootdistro.py", "freebsd.py", "netbsd.py",
+                                   "nixos.py"))
     daemon_services = ""
     build_command = ('            PYTHONUNBUFFERED=1 python3 prepare/%s/prepare.py '
                      '--work "$GITHUB_WORKSPACE"' % artifact)
@@ -498,7 +523,9 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     assets = ", ".join('"%s": "%s"' % (f, t) for t, f in all_tags)
     (pathlib.Path(".github/workflows") / (artifact + ".yml")).write_text(WORKFLOW.format(
         artifact=artifact, build_line=("%s %s" % (build_script, build_line.replace("`", ""))).strip(),
-        assert_what=walk_shape, build_timeout=60, install_timeout=45,
+        assert_what=walk_shape,
+        build_timeout=(90 if distro == "nixos" else 60),
+        install_timeout=(60 if distro == "nixos" else 45),
         disk_gb="12", build_script=pathlib.Path(build_script).name,
         assets="{" + assets + "}", extra_steps=extra,
         daemon_services=daemon_services, build_command=build_command,

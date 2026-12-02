@@ -1,0 +1,139 @@
+name: nixos-minimal
+
+# nixos-minimal: PREPARE publishes it, INSTALL boots it.
+#
+# ONE WORKFLOW PER RUNNABLE ARTIFACT, because each is ONE BUILD OF ONE THING:
+#
+#     prepare   .github/nixos.py no variant
+#     install   boots the three files and asserts on its console
+#
+# A MATRIX IN ONE FILE COULD NOT EXPRESS THIS. The rows would carry a different build command AND a
+# different assertion, and the first attempt - one `arch` row that shipped the bare root filesystem
+# while 24 desktop rows asked for tags nothing produced - was a consumer with no producer.
+#
+# THE TWO CONTAINERS: the daemon in `services:` (the easyvm image's own CMD is `serve`), the steps in
+# easyvm-client. NO FALLBACK TO UPSTREAM in the install half: a missing tag fails and names itself.
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "prepare, install, or both"
+        default: "both"
+
+concurrency:
+  group: nixos-minimal
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  prepare:
+    if: inputs.only != 'install'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --cap-add NET_RAW
+    services:
+      daemon:
+        image: ghcr.io/easydev-org/easyvm:${{ vars.EASYVM_DAEMON_TAG || 'v0.0.5-rc' }}
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        options: >-
+          --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN --cap-add NET_RAW
+        env:
+          HOME: /work
+        volumes:
+          - ${{ github.workspace }}:/work
+        ports:
+          - 8080:8080
+    env:
+      EASYVM_HTTP: http://daemon:8080
+      EASYVM_DAEMON: http://daemon:8080
+      EASYVM_WORK: ${{ github.workspace }}
+      EASYVM_DAEMON_WORK: /work
+      EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: install nix (the client image has no nix)
+        run: |
+          set -eu
+          curl -L https://nixos.org/nix/install -o /tmp/install-nix.sh
+          sh /tmp/install-nix.sh --no-daemon --yes
+          . /root/.nix-profile/etc/profile.d/nix.sh 2>/dev/null || . $HOME/.nix-profile/etc/profile.d/nix.sh
+          nix --version
+      - name: the kernel this guest boots (microvm-bzImage)
+        run: |
+          set -eu
+          python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
+          export GITHUB_TOKEN="${{ github.token }}"
+          PYTHONUNBUFFERED=1 python3 - <<'KA'
+          import os, pathlib
+          from easyvm.oci import Registry
+          reg = Registry('ghcr.io', os.environ.get('EASYVM_PUBLISH_REPOSITORY', os.environ['GITHUB_REPOSITORY']), token=os.environ['GITHUB_TOKEN'])
+          out = pathlib.Path(os.environ['EASYVM_WORK']) / 'microvm-bzImage'
+          reg.pull('microvm-bzImage', out)
+          print('kernel:', out.stat().st_size, 'bytes')
+          KA
+      - name: build and publish
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: nixos-minimal-prepare
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            # THE TOKEN AND THE PACKAGE GO IN EXPLICITLY, AND LEAVING THEM OUT COST A RUN.
+            #
+            # MEASURED (run 46179720566): the build finished - `done: alpine-vmlinuz, ...` with
+            # 12/10/74 MiB - and every one of the three pushes answered
+            #
+            #     a push needs a token; set GITHUB_TOKEN or pass token=
+            #
+            # because a `uses:` step does not inherit the job's `env:`, and the token was never
+            # exported into the shell the action runs.
+            export GITHUB_TOKEN="${{ github.token }}"
+            export EASYVM_PUBLISH_REPOSITORY="${{ github.repository }}"
+            # THE BUILD SCRIPT RESOLVES ITSELF UNDER `<work>/.github/`, so the checkout IS the work
+            # directory: `.github/nixos.py` then needs no copy.
+            cd "$GITHUB_WORKSPACE"
+            PYTHONPATH="$GITHUB_WORKSPACE/.github:$GITHUB_WORKSPACE" \
+              PYTHONUNBUFFERED=1 python3 prepare/nixos-minimal/prepare.py --work "$GITHUB_WORKSPACE"
+
+  install:
+    needs: prepare
+    if: |
+      always() && inputs.only != 'prepare' &&
+      (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: v0.0.5-rc
+      client_image_tag: v0.0.5
+      group: nixos-minimal
+      disks_repository: easydev-org/easyvm-microvm
+      disk_gb: "12"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "nixos-minimal",
+            "script": "prepare/nixos-minimal/walkthrough.py",
+            "assets": {"microvm-bzImage": "microvm-bzImage", "nixos.raw.zst": "rootfs-nixos-minimal-disk"},
+            "pull": "",
+            "out": "",
+            "publish": "",
+            "seed": "",
+            "timeout": 60
+          }
+        ]

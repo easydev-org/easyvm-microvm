@@ -41,7 +41,10 @@ BUILDERS = ["arch.py", "debuntu.py", "pkgdistro.py", "netbsd.py", "archboot.py"]
 # BUILDERS THAT CONFIGURE BY BOOTING, NOT BY CHROOT: they do not call `configure_guest` (it
 # chroots internally, the thing they exist to avoid). They must instead import the boot
 # mechanism (`seedboot`) and, for the generic one, the spec source (`pkgdistro.DISTRIBUTIONS`).
-BOOT_BUILDERS = {"archboot.py": ("seedboot", None), "bootdistro.py": ("seedboot", "pkgdistro")}
+BOOT_BUILDERS = {"archboot.py": ("seedboot", None), "bootdistro.py": ("seedboot", "pkgdistro"),
+                 # nixos writes its own expression and boots the shared kernel; it has no vendor
+                 # spec (no `pkgdistro.DISTRIBUTIONS` row), only the boot mechanism.
+                 "nixos.py": ("seedboot", None)}
 
 
 def main() -> int:

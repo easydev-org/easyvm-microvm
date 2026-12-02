@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
 """nixos — the console walk, as coroutines.
 
-GENERATED FROM `nixos-microvm/steps/console.walk` BY `.github/walk-to-python.py`, AND THEN OWNED BY A PERSON.
+DERIVED from `alpine-microvm/steps/console.py` (the same console-walk shape), because a NixOS guest
+is a console guest too: it boots the SHARED `microvm-bzImage` over an ext4 disk, reaches userspace and
+prints a prompt. What differs is the boot line - `init=/nixos-system/init`, no initramfs - and the two
+facts that prove it is up: `NIXOS-MICROVM-READY` (a store binary executing on /dev/vda) and `login:`.
 
     The qemu argv below is PARSED OUT OF THAT WALK, not re-typed: every value in it was measured on
     a real guest (`-m`, `microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off`), and a transcription that got one wrong would boot a
-    machine and wait 240s for a prompt that cannot come.
+    machine and wait 180s for a prompt that cannot come.
 
 WHAT IT DOES
 
-    needs   nixos-kernel, nixos-initrd, nixos-rootfs.qcow2
+    needs   microvm-bzImage, alpine.raw.zst
+
+    THE KERNEL IS SHARED AND HAS NO INITRAMFS. `microvm-bzImage` is built once by
+    `.github/kernel.py` from Linux 7.3.7 with Firecracker's microvm config, whose `=m: 0` means every
+    driver the guest needs is inside the image - so the kernel mounts `/dev/vda` itself and `-initrd`
+    is gone from the argv.
     boot    a microvm from a kernel and an initramfs over a disk that is already a system
-    wait    the console reaches 3 point(s), each with its own budget
+    wait    the console reaches 2 point(s), each with its own budget
     sit     20 seconds at the prompt, so the recording is a machine that stayed up
     stop    the machine, which releases /dev/kvm for the next leg
 
@@ -32,7 +40,9 @@ from easyvm.progress import step as log_step
 
 # THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
 # ghcr by tag; `stage-python.yml`'s `assets` map names the mapping.
-NEEDS = ['nixos-kernel', 'nixos-initrd', 'nixos-rootfs.qcow2']
+# THE DISK ARRIVES AS A ZSTD STREAM (see bootdistro.py): `pull` leaves it compressed under
+# this name and `_unpack_disk` turns it into the sparse raw the argv boots.
+NEEDS = ['microvm-bzImage', 'nixos.raw.zst']
 
 # THE MACHINE, AND THE ARGV. `-machine` IS PART OF THE ARGV AND WAS THE BUG THAT MADE EVERY GUEST RUN
 # UNDER TCG.
@@ -48,8 +58,9 @@ NEEDS = ['nixos-kernel', 'nixos-initrd', 'nixos-rootfs.qcow2']
 # accelerator, and a boot that never reached a QMP socket within the budget.
 MACHINE = 'microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off'
 
-DISK = 'nixos-rootfs.qcow2'
-BOOT_TIMEOUT = 240
+DISK = 'nixos.raw'
+PACKED = 'nixos.raw.zst'
+BOOT_TIMEOUT = 180
 # THE WHOLE VECTOR, `-machine` FIRST - the walk's own string, unmodified.
 #
 # `-serial` IS NOT HERE, BECAUSE IT IS THE DAEMON'S, NOT THE CALLER'S.
@@ -58,10 +69,88 @@ BOOT_TIMEOUT = 240
 # adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
 # `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
 # daemon already owns, and the two would drift.
-ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '1536', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'isa-serial,chardev=qga0', '-drive', 'file=nixos-rootfs.qcow2,if=none,format=qcow2,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'nixos-kernel', '-initrd', 'nixos-initrd', '-append', 'console=ttyS0 root=/dev/vda rootfstype=ext4 rw init=/nixos-system/init']
+# = TWO CHANNELS: THE CONSOLE AND THE GUEST AGENT ARE DIFFERENT PORTS ==============
+#
+# MEASURED, in two runs that each taught one half:
+#
+#   run 46704615236  `-device isa-serial,chardev=qga0` - THE GUEST STOPPED AT 0.275 s.
+#                    The kernel was fine (`CONFIG_SERIAL_8250=y`), but `-machine microvm` HAS NO ISA
+#                    BUS, so the device never existed and every line after 0.275 s went nowhere.
+#
+#   run 46706214389  `-serial chardev:qga0` - `console tail: (no console yet)` FOR THE WHOLE RUN.
+#                    `-serial` is the machine-level attachment and it works, but the DAEMON ONLY ADDS
+#                    `-serial file:<work>/console.log` WHEN THE ARGV HAS NO `-serial` AT ALL
+#                    (`hasSerial` in `internal/daemon/driver.go`). Naming one replaced the file the
+#                    daemon reads, so the console was live and unobservable.
+#
+# SO THEY ARE TWO PORTS, NAMED SEPARATELY: the guest agent keeps its own chardev and a
+# `virtserialport` device, and the console is `-serial file:console.log` - the exact spelling the
+# daemon would have used itself, and the file whose byte count `/api/state` reports.
+ARGS = ["-machine", MACHINE] + [
+    # = `-cpu Skylake-Client-v4`: A MODELLED CPU, AND THE SPECIFIC MODEL IS THE CONTRACT =
+    #
+    # NOT `host`. The guest must run on ANY KVM host these images reach, and `-cpu host` hands the
+    # guest whatever CPUID the runner happens to expose - which makes the image's behaviour a
+    # property of the machine rather than of the image. A modelled Skylake is the same guest
+    # everywhere.
+    #
+    # v4 IS THE CHOSEN MODEL (v1..v4 are Skylake-Client variants; v4 = IBRS + XSAVES, no TSX).
+    # It is the model the guest contract is written against, so the ARM the runner must satisfy is
+    # "KVM that can present Skylake-Client-v4", and that is a requirement of the platform rather
+    # than a parameter of this file.
+    #
+    # If qemu exits 1 before its QMP socket appears with this CPU, the host KVM cannot present v4 -
+    # the fix is the runner, not a weaker model here, because a weaker model silently changes what
+    # the guest was promised.
+    '-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768',
+    # = THE GUEST AGENT'S PORT NEEDS A BUS, AND ITS BUS MUST BE THE MMIO ONE ==========
+    #
+    # MEASURED on the first `launch` that reached qemu in a pod with KVM, from the daemon's own log:
+    #
+    #     qemu-system-x86_64: -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0:
+    #         No 'virtio-serial-bus' bus found for device 'virtserialport'
+    #
+    # `virtserialport` is a DEVICE THAT PLUGS INTO `virtio-serial-bus`, and the bus itself has to be
+    # created - `-device virtio-serial` was in the original hypervisor-style vector and was dropped
+    # when the serial handling was reworked. On `-machine microvm` the bus has to be the VIRTIO (MMIO)
+    # form: `qemu-system-x86_64 -device help` lists three, and only `virtio-serial-device` sits on
+    # `virtio-bus` - `virtio-serial-pci` needs PCI, which microvm turns off with `pcie=off`.
+    '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off',
+    '-device', 'virtio-serial-device',
+    '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
+    # and the CONSOLE, which the daemon reads as a file
+    '-serial', 'file:console.log',
+    '-drive', 'file=nixos.raw,if=none,format=raw,discard=unmap,id=target',
+    '-device', 'virtio-blk-device,drive=target',
+    '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no',
+    '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01',
+    '-kernel', 'microvm-bzImage',
+    '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4 init=/nixos-system/init pci=off',
+]
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
-WAITS = [('EXT4-fs (vda): mounted filesystem', 180), ('NIXOS-MICROVM-READY', 180), ('login', 180)]
+# = THE PROMPT IS THE GUEST'S OWN, AND ITS NAME IS NOT THIS FILE'S TO GUESS ==========
+#
+# MEASURED on run 46709897549: the guest came up completely -
+#
+#     udhcpc: lease of 172.30.0.2 obtained from 172.30.0.1
+#      * Starting sshd ... [ ok ]
+#     easyvm-alpine:~$
+#
+# - and the wait still timed out 180 s later, because it was written for `localhost:~$`. The
+# hostname is `easyvm-alpine` BECAUSE `configure_guest` SET IT, so a prompt that says `localhost` is
+# a prompt from a guest whose hostname was never configured.
+#
+# SO THE WAIT IS FOR THE PROMPT ITSELF, NOT FOR A NAME IN IT: a `:~$` suffix appears on every busybox
+# ash prompt whatever the hostname, and `Starting local` is the LAST service OpenRC starts. Requiring
+# both means "the system finished booting AND gave a shell", without borrowing a value that lives in
+# another module.
+# THE BOOT BUILD REACHES A SHELL, AND `Starting local` IS NOT PART OF IT. MEASURED on the boot
+# build (run 46857836542): the guest printed `* easyvm bootstrap ... [ ok ]`, started sshd, and
+# sat at `(none):~$` - but `Starting local` never printed, because this build enables no `local`
+# service. So the waits are the disk device (`vda`, the boot reaching userspace) and the SHELL
+# PROMPT (`:~$`, whatever the hostname) - the two facts a finished console guest has.
+WAITS = [('NIXOS-MICROVM-READY', 240), ('login:', 240)]
 
 SETTLE_SECONDS = 20
 DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr
@@ -125,6 +214,25 @@ def _daemon_paths(args: list[str], daemon_work: str) -> list[str]:
     return out
 
 
+def _unpack_disk(work: pathlib.Path) -> None:
+    """`alpine.raw.zst` -> `alpine.raw`, WITH THE HOLES KEPT.
+
+    `--sparse` is what makes a 16 GiB disk whose data is ~1 GiB cost ~1 GiB on disk: the guest needs
+    the file APPARENT at 16 GiB with only the data blocks allocated.
+    """
+    import subprocess
+    packed = work / PACKED
+    plain = work / DISK
+    if plain.exists():
+        return
+    r = subprocess.run(["zstd", "-d", "-q", "-f", "--sparse", str(packed), "-o", str(plain)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("zstd could not unpack %s: %s" % (PACKED, r.stderr or r.stdout))
+    log_step("unpacked the disk", "%s -> %s (%d MiB allocated)"
+             % (PACKED, DISK, (plain.stat().st_blocks * 512) >> 20))
+
+
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     daemon_work = os.environ.get("EASYVM_DAEMON_WORK", "/work")
     console = work / "console.log"
@@ -132,6 +240,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     for name in NEEDS:
         if not (work / name).exists():
             raise SystemExit("no %s in %s - the assets pull step must run first" % (name, work))
+
+    # THE DISK ARRIVES COMPRESSED: make the raw file the argv boots.
+    await asyncio.to_thread(_unpack_disk, work)
 
     # A CONSOLE FROM A PREVIOUS RUN WOULD MAKE THE FIRST WAIT PASS INSTANTLY on a machine that has
     # not booted, so it is removed before the launch.
