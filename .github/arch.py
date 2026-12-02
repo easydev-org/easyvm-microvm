@@ -584,46 +584,16 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         wlink.symlink_to("/etc/systemd/system/wl-client.service")
 
     if desktop == "wayfire":
-        # WAYFIRE READS ~/.config/wayfire.ini AND NOT /etc/xdg - MEASURED by the shell builder
-        # from wayfire's own log ("Using config file: /home/vmuser/.config/wayfire.ini"), so an
-        # autostart written under /etc/xdg would never have run.
-        home = root / "home" / USER / ".config"
-        home.mkdir(parents=True, exist_ok=True)
-        # THE COMMAND IS WRITTEN INLINE, NOT AS A SCRIPT, because the wayfire `[autostart]`
-        # value is EXECUTED AS A SHELL LINE. MEASURED on CI 46821980251: the run started
-        # `/opt/startup-client.sh` and the frame still had spread 0.0 - a script that `exec`s
-        # another program is one indirection more than this needs, and the shell line is what the
-        # shell builder wrote.
-        (home / "wayfire.ini").write_text(
-            # `[core] plugins` NAMES THE PLUGINS THAT LOAD, and `autostart` must be among them or
-            # its own section is ignored. The rest are wayfire's defaults.
-            "[core]\n"
-            "plugins = autostart \\\n"
-            "          move \\\n"
-            "          resize \\\n"
-            "          command \\\n"
-            "          background \\\n"
-            "          scale \\\n"
-            "          expo \\\n"
-            "\n"
-            "[autostart]\n"
-            'term = foot -T "ARCH WAYFIRE MICROVM" -e sh -c '
-            "'echo ARCH WAYFIRE MICROVM; echo compositor: wayfire; "
-            "echo socket: $WAYLAND_DISPLAY; sleep 3600'\n")
-        # OWNERSHIP BY NUMBER, WITHOUT A CHROOT. A `chroot ... chown` depends on the guest's own
-        # binaries running on this kernel, which is the same trap `guestcfg` documents for NetBSD;
-        # `os.chown` is the host's syscall and needs nothing from the tree.
-        import os as _os
-        for p2 in (root / "home" / USER, home, home / "wayfire.ini"):
-            try:
-                _os.chown(p2, 1000, 1000)
-            except OSError as e:
-                log("  wayfire home ownership %s: %s" % (p2.name, e))
-        for p2 in (root / "home" / USER / ".config",):
-            try:
-                _os.chown(p2, 1000, 1000)
-            except OSError:
-                pass
+        # = NO CUSTOM `[core] plugins` LIST ============================================
+        #
+        # MEASURED on CI 46829881908: my list named `background`, and wayfire answered
+        # `Failed to load plugin "background"` - the plugin is not installed under that name here,
+        # and a plugin list that names a missing one is worse than no list, because wayfire then
+        # loads ONLY what is listed. The foot client no longer depends on `[autostart]` either: it
+        # is `wl-client.service` (systemd), which starts whether or not wayfire's hook fires.
+        #
+        # So wayfire gets no config from this builder at all, which is wayfire's own defaults.
+        pass
 
     (systemd / "session.service").write_text(
         "[Unit]\n"
@@ -823,7 +793,15 @@ def build(work: pathlib.Path, desktop: str) -> None:
         # SO EVERY WAYLAND DESKTOP GETS A CLIENT: `foot`, a Wayland terminal, started through the
         # compositor's own startup hook and printing a line that names the session. That line is
         # what the walk's screen check finds pixels from.
-        packages += ["foot"]
+        # = FOOT NEEDS A MONOSPACE FONT OR IT EXITS ==================================
+        #
+        # MEASURED on CI 46829881908 (wayfire): wl-client.service STARTED and foot answered
+        #
+        #     fcft.c:572: monospace::size=8: failed to match font
+        #
+        # and exited. The image had no font at all. `ttf-dejavu` is what every desktop here already
+        # needs and what makes `monospace` resolve.
+        packages += ["foot", "ttf-dejavu", "ttf-liberation"]
     # = PACMAN'S SANDBOX USER DOES NOT EXIST IN A FRESH BOOTSTRAP ==================
     #
     # MEASURED on run 46681528210:
