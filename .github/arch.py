@@ -404,8 +404,7 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
            ("( i=0; while [ $i -lt 300 ]; do for s in \"$XDG_RUNTIME_DIR\"/wayland-*; do "
             "[ -S \"$s\" ] && { i=999; break; }; done; [ $i -eq 999 ] && break; i=$((i+1)); sleep 0.2; done; "
             "command -v swaybg >/dev/null 2>&1 && [ -f /opt/wall.png ] && "
-            "swaybg -i /opt/wall.png >/dev/null 2>&1 & "
-            "/opt/startup-client.sh >/dev/null 2>&1 & wait ) >/dev/null 2>&1 &\n"
+            "exec swaybg -i /opt/wall.png ) >/dev/null 2>&1 &\n"
             if desktop != "sway" else ""))
         + ("" if desktop in X11 else "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop)
         + ("" if desktop in X11 else "%s\n" % SESSION_COMMANDS[desktop])
