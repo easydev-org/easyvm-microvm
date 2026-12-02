@@ -372,8 +372,7 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # socket, and the frame is black. With no GPU (virtio-vga without virgl) the only EGL is
         # mesa's software stack, asked for explicitly on the surfaceless platform with the llvmpipe
         # driver. wlroots desktops ignore these because WLR_RENDERER=pixman never touches EGL.
-        "export EGL_PLATFORM=surfaceless\n"
-        "export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe\n"
+        "export MESA_LOADER_DRIVER_OVERRIDE=kms_swrast\n"
         "export GALLIUM_DRIVER=llvmpipe\n"
         "export XDG_SESSION_TYPE=%s\n" % ("x11" if desktop in X11 else "wayland") +
         "export XDG_CURRENT_DESKTOP=%s\n" % XDG_NAME.get(desktop, desktop) +
