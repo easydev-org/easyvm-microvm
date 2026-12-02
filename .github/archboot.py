@@ -599,7 +599,10 @@ def _desktop_install_script(desktop: str, packages: list[str], session: dict[str
         "sync",
         "echo EASYVM-DESKTOP-DONE > /dev/console",
         "echo DONE > /var/lib/easyvm-desktop-status",
-        "(systemctl poweroff || shutdown -p now) >/dev/null 2>&1 &",
+        # NO poweroff HERE: the build polls the status file, sees DONE, and stops the VM itself - so
+        # there is no race between the guest's shutdown and the poll's QGA call (MEASURED on deepin:
+        # the script powered off, the next poll found qga.sock gone).
+        "sync",
         "exit 0",
     ]
     return "\n".join(parts) + "\n"
@@ -696,11 +699,30 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
         await qga_exec(launch, timeout=60)
         say("started the in-guest install; polling /var/lib/easyvm-desktop-status")
         while True:
-            doc = await vm._post({"command": "qga",
-                                  "text": "exec cat /var/lib/easyvm-desktop-status 2>/dev/null; "
-                                          "echo ---; tail -3 /tmp/desktop-install.log 2>/dev/null",
-                                  "timeout_sec": 30}, timeout=60)
-            out = (doc.get("output") or "")
+            try:
+                doc = await vm._post({"command": "qga",
+                                      "text": "exec cat /var/lib/easyvm-desktop-status 2>/dev/null; "
+                                              "echo ---; tail -3 /tmp/desktop-install.log 2>/dev/null",
+                                      "timeout_sec": 30}, timeout=60)
+                out = (doc.get("output") or "")
+            except Exception as e:  # noqa: BLE001 - the guest may have powered off mid-poll
+                # = THE GUEST POWERED OFF, WHICH IS WHAT DONE DOES ==========================
+                #
+                # MEASURED on deepin: the install FINISHED (`Updating icon theme caches` ...), the
+                # script wrote DONE and ran `systemctl poweroff`, and the NEXT poll hit
+                # `dial unix /work/qga.sock: no such file` - the machine was already gone. So a lost
+                # QGA mid-poll is not a failure: read the console, and DONE there means publish.
+                import pathlib as _pp
+                con = _pp.Path(work) / "console.log"
+                txt = con.read_text(errors="replace") if con.exists() else ""
+                if "EASYVM-DESKTOP-DONE" in txt:
+                    say("guest powered off after DONE (%s); publishing" % e)
+                    break
+                if "EASYVM-DESKTOP-PKGFAIL" in txt:
+                    raise SystemExit("the desktop packages FAILED in the guest; NOT publishing.")
+                step.note("qga gone, no DONE yet: %s" % e)
+                await step.sleep(5)
+                continue
             status_word = out.split("---")[0].strip()
             if status_word == "DONE":
                 say("guest reports DONE")
