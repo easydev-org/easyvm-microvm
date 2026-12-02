@@ -233,8 +233,9 @@ Description=easyvm: configure this guest on its first boot
 # `network.target` is reached when the stack is UP; the runner then waits for the LEASE itself.
 After=network.target
 Wants=network.target
-# RUN ONCE. The marker lives on the disk this script is configuring, so a second boot skips it.
-ConditionPathExists=!/var/lib/easyvm-bootstrapped
+# RUN-ONCE IS ENFORCED BY THE RUNNER (an atomic /run lock + the /var/lib marker), NOT by
+# ConditionPathExists. MEASURED: fedora's systemd did not start this unit even enabled, and a condition
+# that reads /var before /var is mounted is one more thing systemd 257 can use to skip a unit.
 
 [Service]
 Type=oneshot
@@ -257,13 +258,15 @@ WantedBy=multi-user.target
     if link.exists() or link.is_symlink():
         link.unlink()
     link.symlink_to("/etc/systemd/system/" + name + ".service")
-    # ALSO on `sysinit.target.wants`, which every systemd reaches before multi-user. If multi-user's
-    # wants is somehow not honoured on a distribution, this one is.
-    sysinit_wants = tree / "etc/systemd/system/sysinit.target.wants"
-    sysinit_wants.mkdir(parents=True, exist_ok=True)
-    slink = sysinit_wants / (name + ".service")
-    if not (slink.exists() or slink.is_symlink()):
-        slink.symlink_to("/etc/systemd/system/" + name + ".service")
+    # ALSO ON EVERY TARGET A GUEST MIGHT REACH, so a distribution whose default target is not
+    # multi-user (fedora's is graphical) cannot miss it. The runner's lock makes multiple pulls harmless.
+    for tgt in ("sysinit.target.wants", "basic.target.wants", "multi-user.target.wants",
+                "graphical.target.wants", "default.target.wants"):
+        td = tree / "etc/systemd/system" / tgt
+        td.mkdir(parents=True, exist_ok=True)
+        sl = td / (name + ".service")
+        if not (sl.exists() or sl.is_symlink()):
+            sl.symlink_to("/etc/systemd/system/" + name + ".service")
 
     # = A SECOND TRIGGER VIA /etc/rc.local, BECAUSE FEDORA'S SYSTEMD IGNORES THE UNIT =====
     #
