@@ -467,9 +467,11 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
         #   FreeBSD freebsd-kern.bin  (cross-compiled by `.github/freebsd-kernel.py`)
         #   NetBSD  netbsd-MICROVM    (PRODUCED by this build from the mirror - nothing to pull)
         kern = SHARED_KERNEL.get(distro)
-        extra = ""
+        # `extra` MAY ALREADY HOLD THE makefs INSTALL (BSD). APPEND the kernel pull, never replace it -
+        # MEASURED on netbsd run 46888139448: overwriting `extra` dropped the makefs install, and the
+        # build died with `makefs is not installed` after the whole set had unpacked.
         if kern:
-            extra = (
+            extra = extra + (
                 "      - name: the kernel this guest boots (%s)\n" % kern
                 + "        run: |\n"
                 "          set -eu\n"
