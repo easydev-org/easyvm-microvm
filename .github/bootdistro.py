@@ -374,6 +374,15 @@ async def build(work: pathlib.Path, distro: str) -> None:
     tree = unpack_source(work, distro, spec)
     write_files(tree, distro, spec)
 
+    # DIAGNOSTIC: confirm the systemd hook is in the tree and enabled, so a guest that ignores it can be
+    # told apart from one whose fetch failed.
+    if init_family(distro, spec) == "systemd":
+        unit = tree / "etc/systemd/system/easyvm-bootstrap.service"
+        want = tree / "etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service"
+        say("systemd unit present=%s enabled=%s (wants is %s)"
+            % (unit.exists(), want.exists() or want.is_symlink(),
+               "symlink" if (tree/"etc/systemd/system/multi-user.target.wants").is_symlink() else "dir"))
+
     # = THE BOOTSTRAP IS ALSO ON THE DISK, FOR A GUEST THAT CANNOT FETCH =================
     #
     # MEASURED on void-minimal run 46864577505: `/opt/easyvm-bootstrap.sh` was NOT in the disk, so
