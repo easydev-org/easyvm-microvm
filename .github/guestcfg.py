@@ -678,40 +678,17 @@ def _autologin_and_screensaver(root: pathlib.Path, family: str, session: str) ->
                % USER)
         log("  serial-getty@ttyS0 autologin as %s" % USER)
 
-    # = THE BEACON THE WALKTHROUGH WAITS FOR, WHICH NOTHING USED TO WRITE ==============
+    # = THE SESSION MARKER IS NOT WRITTEN HERE =========================================
     #
-    # MEASURED on 2026-12-02: every `arch-<session>-microvm/steps/desktop.py` waits for a line
+    # An earlier version of this file wrote a `/usr/local/bin/easyvm-session-beacon` that printed
+    # `ARCH-SESSION-STARTING: <session>` to `/dev/console`. MEASURED on CI 46821227882 (the i3 leg):
     #
-    #     ARCH-SESSION-STARTING: <session>
+    #     /usr/local/bin/easyvm-session-beacon: line 3: /dev/console: Permission denied
     #
-    # - and NOTHING in this repository wrote it. `grep -rn ARCH-SESSION-STARTING .github/` found the
-    # waiters and no producer, which is why NO desktop artifact has ever been published: the wait
-    # could not be satisfied by any guest, so every run ended in a timeout regardless of whether the
-    # desktop worked.
-    #
-    # THE BEACON IS WRITTEN TO `/dev/console` AT THE START OF THE SESSION, not read from the display
-    # manager's own log: a Wayland compositor on a microvm writes its diagnostics to the journal and
-    # to the GPU, and neither reaches `console.log` (the file the walkthrough reads, which is the
-    # serial port). A line written to `/dev/console` lands on ttyS0 whatever the session does next.
-    #
-    # It is a SESSION-level fact, so it is written for every non-console session; `session` "0" is the
-    # console and its waiters ask for `login:` and a shell prompt instead.
-    if session and session != "0":
-        marker = "/usr/local/bin/easyvm-session-beacon"
-        _write(root, marker.lstrip("/"),
-               "#!/bin/sh\n"
-               "# Written by guestcfg.py: the walkthrough's WAITS read this line off ttyS0.\n"
-               "printf 'ARCH-SESSION-STARTING: %s\\n' > /dev/console\n" % session)
-        (root / marker.lstrip("/")).chmod(0o755)
-        # RUN IT FROM THE DISPLAY MANAGER'S OWN AUTOSTART PATH, and from an XDG autostart entry as a
-        # fallback for sessions whose DM ignores the former.
-        _write(root, "etc/xdg/autostart/00-easyvm-session-beacon.desktop",
-               "[Desktop Entry]\nType=Application\nName=easyvm: session beacon\n"
-               "Exec=%s\nNoDisplay=true\n" % marker)
-        # AND FROM /etc/profile.d, because a text login (the `vmuser` waiter) runs a shell, not a DM.
-        _write(root, "etc/profile.d/easyvm-beacon.sh", "[ -x %s ] && %s\n" % (marker, marker))
-        log("  session beacon written for %r" % session)
-
+    # - the profile.d copy runs AS VMUSER, and /dev/console is root-only. The marker for a session
+    # with no display manager is written by `/opt/session.sh` in `arch.py` instead, whose unit runs
+    # `StandardOutput=journal+console` and therefore reaches ttyS0 without opening the device. A
+    # display-manager session (GNOME) will get its own producer with the GDM work; there is none yet.
     log("  autologin for %s, lock/blank/suspend off" % (session or "console"))
 
 

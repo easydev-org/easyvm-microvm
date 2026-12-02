@@ -271,6 +271,32 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
             '    EndSubSection\n'
             'EndSection\n')
 
+    # = GETTY ON tty1 AND XORG RACE FOR THE SAME VT, AND GETTY WINS ==================
+    #
+    # MEASURED on CI 46821227882 (the i3 leg):
+    #
+    #     session.sh[1429]: Fatal server error:
+    #     session.sh[1429]: (EE) xf86OpenConsole: Switching VT failed
+    #     session.sh[1171]: i3: Cannot open display
+    #
+    # systemd's `autovt@tty1` starts a getty on tty1 as the graphical target comes up, and when it
+    # wins the race Xorg cannot take the VT and exits - the console then shows the session marker
+    # and a black frame, which is EXACTLY the mean 0.2 the walk reported.
+    #
+    # MASKED, NOT MERELY DISABLED: `ln -sf /dev/null` is systemd's own "this unit does not exist
+    # here", and it beats `systemctl disable` (which only removes a want link) and a Condition=
+    # (which still lets something else pull it in). The serial console on ttyS0 is where a person
+    # logs in, and it is untouched.
+    if desktop in X11:
+        wants_getty = systemd / "getty.target.wants"
+        wants_getty.mkdir(parents=True, exist_ok=True)
+        (wants_getty / "getty@tty1.service").unlink(missing_ok=True)
+        for unit in ("getty@tty1.service", "autovt@tty1.service"):
+            link = systemd / unit
+            if link.exists() or link.is_symlink():
+                link.unlink()
+            link.symlink_to("/dev/null")
+
     # XORG WANTS TO OPEN THE VT, which needs the `tty` group.
     if desktop in X11:
         try:
