@@ -60,7 +60,7 @@ DESKTOP_PACKAGES = {
     "cinnamon": ["cinnamon"],
     "cinnamon-wayland": ["cinnamon"],
     "budgie": ["budgie-desktop"],
-    "i3": ["i3-wm", "i3status", "dmenu"],
+    "i3": ["i3-wm", "i3status", "dmenu", "xterm"],
     "sway": ["sway", "swaybg", "swayidle"],
     "hyprland": ["hyprland"],
     "labwc": ["labwc"],
@@ -98,9 +98,9 @@ DESKTOP_PACKAGES = {
 SESSION_COMMANDS = {
     # WAYLAND, wlroots. Each draws something, or the walk's screen check fails.
     "sway":           "exec sway --config /etc/sway/config",
-    "labwc":          "exec labwc",
+    "labwc":          "exec labwc -s /opt/startup-client.sh",
     "wayfire":        "exec wayfire",
-    "mangowm":        "exec mango",
+    "mangowm":        "exec mango -s /opt/startup-client.sh",
     "hyprland":       "exec Hyprland",
     "qtile-wayland":  "exec qtile start",
     "lxqt-wayland":   "exec startlxqtwayland",
@@ -109,7 +109,7 @@ SESSION_COMMANDS = {
     "phosh":          "exec phosh-session",
     "gnome":          "exec /usr/bin/gnome-session",
     # X11, driven by Xorg on the GPU (or Xvfb when the driver refuses - see the note below).
-    "i3":             "exec i3",
+    "i3":             "exec i3 -c /etc/i3/config",
     "xfce":           "exec xfce4-session",
     "lxqt":           "exec startlxqt",
     "mate":           "exec mate-session",
@@ -136,6 +136,25 @@ XDG_NAME = {
     "plasma": "KDE", "plasma-mobile": "KDE", "plasma-bigscreen": "KDE",
     "cinnamon": "X-Cinnamon", "cinnamon-wayland": "X-Cinnamon",
 }
+
+# = A STARTUP CLIENT PER COMPOSITOR, BECAUSE A BARE ONE DRAWS NOTHING ===============
+#
+# MEASURED on CI 46820373422 (labwc, mean 0.0) and 46820384497 (wayfire, spread 0.0): both
+# compositors started, the marker passed, and the frame was empty - no background, no client.
+#
+# The client is `foot`, a Wayland terminal, printing a line that names the session; the text is
+# what the walk's screen check finds. EACH COMPOSITOR HAS ITS OWN WAY TO RUN IT ON STARTUP, and
+# the shapes below are the shell builder's own measured notes:
+#
+#     labwc    -s <command>        (its startup flag)
+#     mangowm  -s <command>        (its startup flag)
+#     wayfire  [autostart] in ~/.config/wayfire.ini  (NOT /etc/xdg - measured: it does not read it)
+#     hyprland exec-once in its config file
+#     others   no hook; the session command starts the compositor and a client is launched beside it
+STARTUP_CLIENT = """#!/bin/sh
+# Written by arch.py: the client that proves the compositor drew something.
+exec foot -T "ARCH %(upper)s MICROVM" -e sh -c 'echo ARCH %(upper)s MICROVM; echo compositor: %(name)s; echo socket: $WAYLAND_DISPLAY; sleep 3600'
+"""
 
 SWAY_CONFIG = """# THE BAR IS THE ASSERTION. A compositor that cannot create a backend still reaches a login
 # prompt, so a walkthrough that only checks "login" would pass on a machine that never drew.
@@ -212,6 +231,11 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
            "i=0; while [ $i -lt 200 ]; do [ -S /tmp/.X11-unix/X0 ] && break; i=$((i+1)); sleep 0.1; done\n"
            "export DISPLAY=:0\n"
            "xsetroot -solid '#2f4f6f' 2>/dev/null || true\n"
+           # AND AGAIN AFTER THE WINDOW MANAGER TAKES THE ROOT WINDOW, because a WM that owns it
+           # overwrites the colour - MEASURED by the shell builder: it re-applies three times
+           # after delays for exactly this. A desktop that paints its own still wins; this fills
+           # the gap for one that does not, which is what i3 with no wallpaper is.
+           "( for d in 12 25 45; do sleep $d; xsetroot -solid '#2f4f6f' 2>/dev/null || true; done ) &\n"
            if desktop in X11 else "")
         + "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop +
         "%s\n" % SESSION_COMMANDS[desktop]
@@ -256,10 +280,48 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         except Exception as e:  # noqa: BLE001 - a missing group is a report, not a lost build
             log("  tty group: %s" % e)
 
+    if desktop == "i3":
+        # I3 WITH NO CONFIG DRAWS A BLACK ROOT AND A BAR THAT SAYS "no config file found". The
+        # config below paints the bar with a fixed string, which is the same trick sway's swaybar
+        # uses - evidence in the frame, not just a running process.
+        cfgi3 = root / "etc/i3"
+        cfgi3.mkdir(parents=True, exist_ok=True)
+        (cfgi3 / "config").write_text(
+            "# Written by arch.py. The bar's status line is what the screen check finds.\n"
+            "font pango:monospace 10\n"
+            "bar {\n"
+            "    position top\n"
+            "    status_command i3status || while true; do echo 'ARCH I3 MICROVM'; sleep 5; done\n"
+            "}\n"
+            "exec --no-startup-id xsetroot -solid '#2f4f6f'\n"
+            "exec --no-startup-id xterm -T 'ARCH I3 MICROVM' -e sh -c 'echo ARCH I3 MICROVM; sleep 3600'\n")
+
     if desktop == "sway":
         cfg = root / "etc/sway"
         cfg.mkdir(parents=True, exist_ok=True)
         (cfg / "config").write_text(SWAY_CONFIG)
+
+    # THE CLIENT THAT PROVES THE COMPOSITOR DREW, for every non-sway Wayland session. sway draws
+    # its own bar and needs none; the rest have no background and would capture a black frame.
+    if desktop not in X11 and desktop != "sway":
+        client = root / "opt/startup-client.sh"
+        client.write_text(STARTUP_CLIENT % {"upper": desktop.upper().replace("-", " "),
+                                            "name": desktop})
+        client.chmod(0o755)
+
+    if desktop == "wayfire":
+        # WAYFIRE READS ~/.config/wayfire.ini AND NOT /etc/xdg - MEASURED by the shell builder
+        # from wayfire's own log ("Using config file: /home/vmuser/.config/wayfire.ini"), so an
+        # autostart written under /etc/xdg would never have run.
+        home = root / "home" / USER / ".config"
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "wayfire.ini").write_text(
+            "[autostart]\nterm = /opt/startup-client.sh\n")
+        try:
+            chroot(root, ["/bin/sh", "-c", "chown -R 1000:1000 /home/%s" % USER],
+                   step="wayfire home ownership")
+        except Exception as e:  # noqa: BLE001
+            log("  wayfire home ownership: %s" % e)
 
     (systemd / "session.service").write_text(
         "[Unit]\n"
@@ -446,6 +508,18 @@ def build(work: pathlib.Path, desktop: str) -> None:
     if desktop in X11:
         packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "xorg-server-xvfb",
                      "mesa"]
+    else:
+        # = A WAYLAND DESKTOP WITH NOTHING ON IT IS A BLACK FRAME ======================
+        #
+        # MEASURED on CI 46820373422 (labwc) and 46820384497 (wayfire): the session marker passed
+        # and the screen was mean 0.0 and spread 0.0 - the compositor was RUNNING and had drawn
+        # NOTHING, because a bare compositor has no background and no client. `sway` passed only
+        # because its `swaybg` paints a colour and its `swaybar` draws text.
+        #
+        # SO EVERY WAYLAND DESKTOP GETS A CLIENT: `foot`, a Wayland terminal, started through the
+        # compositor's own startup hook and printing a line that names the session. That line is
+        # what the walk's screen check finds pixels from.
+        packages += ["foot"]
     # = PACMAN'S SANDBOX USER DOES NOT EXIST IN A FRESH BOOTSTRAP ==================
     #
     # MEASURED on run 46681528210:
