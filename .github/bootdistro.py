@@ -205,8 +205,12 @@ def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
     # the account the bootstrap makes; this is the config side of it.
     sshd = tree / "etc/ssh/sshd_config.d"
     sshd.mkdir(parents=True, exist_ok=True)
+    # `UsePAM` IS NOT A UNIVERSAL KEY: alpine's sshd is built without PAM and rejects the line
+    # ("Unsupported option UsePAM", MEASURED on run 46857836542). Every systemd row has PAM, so the
+    # line is written there and omitted on alpine.
+    pam = "" if init_family(distro, spec) == "openrc" else "UsePAM yes\n"
     put(sshd / "10-easyvm.conf",
-        "PasswordAuthentication yes\nKbdInteractiveAuthentication no\nPermitRootLogin yes\nUsePAM yes\n")
+        "PasswordAuthentication yes\nKbdInteractiveAuthentication no\nPermitRootLogin yes\n" + pam)
     cfg = tree / "etc/ssh/sshd_config"
     if cfg.exists():
         t = cfg.read_text(errors="replace")
@@ -276,8 +280,14 @@ def bootstrap_script(distro: str, spec: dict) -> str:
     boot_family = init_family(distro, spec)
     if boot_family == "openrc":
         # ALPINE: OpenRC. `rc-update add` is what `systemctl enable` is for systemd.
-        enable = ("rc-update add sshd default 2>/dev/null || true\n"
-                  "rc-update add qemu-guest-agent default 2>/dev/null || true\n")
+        # HOSTNAME AND NETWORKING IN `boot`, or the prompt is `(none)` and the guest has no address.
+        # MEASURED on run 46857836542: sshd started and the shell answered, but the prompt read
+        # `(none):~$` because nothing applied /etc/hostname. The `boot` runlevel runs before `default`.
+        enable = ("rc-update add hostname boot 2>/dev/null || true\n"
+                  "rc-update add networking boot 2>/dev/null || true\n"
+                  "rc-update add sshd default 2>/dev/null || true\n"
+                  "rc-update add qemu-guest-agent default 2>/dev/null || true\n"
+                  "hostname -F /etc/hostname 2>/dev/null || true\n")
         mkuser = ("id %s >/dev/null 2>&1 || adduser -D -s /bin/ash %s\n"
                   "echo '%s:%s' | chpasswd\n"
                   "echo 'root:%s' | chpasswd\n" % (USER, USER, USER, PASSWORD, PASSWORD))

@@ -145,7 +145,12 @@ ARGS = ["-machine", MACHINE] + [
 # ash prompt whatever the hostname, and `Starting local` is the LAST service OpenRC starts. Requiring
 # both means "the system finished booting AND gave a shell", without borrowing a value that lives in
 # another module.
-WAITS = [('vda', 180), ('Starting local', 180), (':~$', 180)]
+# THE BOOT BUILD REACHES A SHELL, AND `Starting local` IS NOT PART OF IT. MEASURED on the boot
+# build (run 46857836542): the guest printed `* easyvm bootstrap ... [ ok ]`, started sshd, and
+# sat at `(none):~$` - but `Starting local` never printed, because this build enables no `local`
+# service. So the waits are the disk device (`vda`, the boot reaching userspace) and the SHELL
+# PROMPT (`:~$`, whatever the hostname) - the two facts a finished console guest has.
+WAITS = [('vda', 180), (':~$', 180)]
 
 SETTLE_SECONDS = 20
 DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr
