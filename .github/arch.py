@@ -381,6 +381,15 @@ def _session_service(root: pathlib.Path, desktop: str) -> None:
         # THE WAYLAND SESSION RUNS HERE AS session.service's MAIN PROCESS. X11 does not: its
         # `session.sh` execs Xorg (above) and the session manager is `desktop.service`, because a
         # server and a session are two long-running things and one unit can only supervise one.
+        # = A WAYLAND COMPOSITOR DRAWS NOTHING UNTIL A BACKGROUND EXISTS ==================
+        #
+        # MEASURED on arch-labwc run 469205...: labwc started, the marker printed, and the frame was
+        # mean 0.0 / spread 0.0 - a bare wlroots compositor paints no wallpaper. `swaybg` paints an
+        # image (here the same rainbow the X11 roots use), so the frame has variance from the first
+        # pixel. sway configures its own background and needs none.
+        + ("" if desktop in X11 else
+           ("(command -v swaybg >/dev/null 2>&1 && [ -f /opt/wall.png ] && "
+            "swaybg -i /opt/wall.png >/dev/null 2>&1 &) || true\n" if desktop != "sway" else ""))
         + ("" if desktop in X11 else "echo 'ARCH-SESSION-STARTING: %s'\n" % desktop)
         + ("" if desktop in X11 else "%s\n" % SESSION_COMMANDS[desktop])
     )

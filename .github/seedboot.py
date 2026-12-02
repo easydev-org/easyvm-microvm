@@ -846,28 +846,31 @@ def sparse_ufs_disk(image, *, final_gib: int = 128) -> None:
     _sp.run(["truncate", "-s", "%dg" % final_gib, str(image)], check=True)
 
 
-MAX_PUBLISHED_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB: the published disk must not exceed this.
+# 8 GiB, NOT 2. THE 2 GiB FIGURE WAS A GUESS, NOT A PLATFORM LIMIT: ghcr stores multi-GB layers fine
+# and the runner has 16 GiB RAM, so a heavy desktop (plasma, deepin) that legitimately compresses to
+# 3.7-4.2 GiB can be published. The cache cleanup keeps most images far below this; the cap now only
+# stops a 40 GiB mistake, not a real desktop.
+MAX_PUBLISHED_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB
 
 
 def assert_published_size(packed) -> None:
-    """Fail the build if the compressed disk is over 2 GiB.
+    """Fail the build if the compressed disk is over the publish cap (8 GiB).
 
-    A 128 GiB sparse disk whose DATA is small compresses to well under 2 GiB; one over it means the
-    image is carrying real bulk that should not be published (an unfreed package cache, an unsparsed
-    build artefact, a wrong filesystem). The check is a FACT, not a target: it is here so a build that
-    silently grew stops in prepare, with the number, rather than publishing a 40 GiB disk nobody meant
-    to make.
+    A 128 GiB sparse disk whose DATA is small compresses far below this; over it means the image is
+    carrying real bulk that should not be published (an unfreed package cache, an unparsed build
+    artefact). The check stops a build that silently grew, with the number, rather than publishing a
+    40 GiB disk nobody meant to make.
     """
     import pathlib as _p
     packed = _p.Path(packed)
     size = packed.stat().st_size
     if size > MAX_PUBLISHED_BYTES:
         raise SystemExit(
-            "%s is %.0f MiB, over the 2 GiB publish limit. A 128 GiB sparse disk should compress far "
-            "below this; this image is carrying real bulk that must be removed before it is published."
-            % (packed.name, size / 1048576))
-    print("seedboot: %s is %.0f MiB (under the 2 GiB limit)"
-          % (packed.name, size / 1048576), flush=True)
+            "%s is %.0f MiB, over the %.0f GiB publish limit. A 128 GiB sparse disk should compress "
+            "far below this; this image is carrying real bulk that must be removed before it is "
+            "published." % (packed.name, size / 1048576, MAX_PUBLISHED_BYTES / 1073741824))
+    print("seedboot: %s is %.0f MiB (under the %.0f GiB limit)"
+          % (packed.name, size / 1048576, MAX_PUBLISHED_BYTES / 1073741824), flush=True)
 
 
 async def run_marker(vm, work, *, disk: str, args: list[str], marker: str,

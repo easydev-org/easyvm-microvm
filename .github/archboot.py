@@ -553,6 +553,12 @@ def _desktop_install_script(desktop: str, packages: list[str], session: dict[str
     parts += [
         "groupadd -f tty; id -nG %s | grep -qw tty || usermod -aG tty %s" % (USER, USER),
         "pacman -S --noconfirm --needed --disable-download-timeout %s" % pkg,
+        # THE PACKAGE CACHE IS THE BULK, NOT THE DESKTOP. MEASURED: deepin compressed to 3700 MiB and
+        # plasma to 4211 MiB and both tripped the 2 GiB publish cap - while labwc (a light session) was
+        # 461 MiB. The difference is `var/cache/pacman/pkg`, which holds every downloaded package a
+        # SECOND time (already installed under /usr). Emptying it is the cache cleaner's job and changes
+        # nothing the guest runs. `-Scc` reads stdin, so the directory is emptied directly.
+        "rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/* /var/log/* /tmp/* 2>/dev/null || true",
         enable,
         "sync",
         "echo EASYVM-DESKTOP-DONE > /dev/console",
@@ -573,7 +579,9 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
         packages += ["xorg-server", "xorg-xinit", "xorg-xsetroot", "mesa", "dbus", "feh",
                      "xterm", "fastfetch", "ttf-dejavu", "ttf-liberation"]
     else:
-        packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation"]
+        # `swaybg` PAINTS THE WAYLAND BACKGROUND (see arch.py session.sh); a bare wlroots compositor
+        # draws nothing, so the frame was mean/spread 0.0 (MEASURED on labwc). sway ignores it.
+        packages += ["foot", "fastfetch", "ttf-dejavu", "ttf-liberation", "swaybg"]
 
     # 1. THE BASE DISK: pull `arch.raw.zst` and unpack it SPARSE to the 128 GiB arch.raw. NO edits.
     raw = work / "arch.raw"
