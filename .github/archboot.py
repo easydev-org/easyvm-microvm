@@ -273,18 +273,25 @@ async def build(work: pathlib.Path, desktop: str) -> None:
         ],
         script=seeder(desktop, packages), family="systemd", boot_marker="Linux version")
 
-    # = THE DISK STAYS RAW AND SPARSE, AND `push_many` MAKES IT `.raw.zst` ==============
+    # = THE DISK IS PUBLISHED AS A ZSTD STREAM, BECAUSE `push` SENDS APPARENT BYTES ======
     #
-    # A qcow2 was the wrong shape for this repository's own consumer: `pull` UNPACKS a `+zstd` layer
-    # into the plain disk it boots, so a qcow2 is one conversion away from what the guest needs and
-    # costs a decompress-and-convert on every leg. `assets.push_many` compresses with zstd and marks
-    # the layer `+zstd`; `oci.pull` sees that and writes the plain file back, sparse.
+    # MEASURED on run 46844171835: `push` hashed and PUT `arch.raw (16.0 GiB)` and the write timed
+    # out. It read `path.stat().st_size` - the APPARENT size - so a file that occupies 1083 MiB of
+    # blocks travelled as 16 GiB of zeros. A sparse file cannot go over this transport as it stands.
     #
-    # THE RAW FILE IS SPARSE ALREADY - `mke2fs -d` writes only the blocks it fills - and zstd reads
-    # the holes as zeros, which is what makes the published size proportional to the DATA rather than
-    # to the 16 GiB virtual size.
-    say("done: %s (%.0f MiB allocated of 16 GiB sparse, DESKTOP=%s)"
-        % (raw.name, raw.stat().st_blocks * 512 / 1048576, desktop))
+    # SO THE BUILD DOES THE COMPRESSION, not the transport. `zstd` reads the holes as zeros in ~11s
+    # and writes ~1 GiB (measured: 16 GiB apparent / 200 MiB of data -> a 201 MiB stream), and
+    # `oci.pull` ALREADY turns a layer titled `*.zst` back into the plain disk with `zstd -d --sparse`,
+    # so the guest boots `arch.raw` at its full 16 GiB with only the data allocated - no qcow2 leg,
+    # no conversion on the way in.
+    allocated = raw.stat().st_blocks * 512 / 1048576
+    say("compressing %s (%.0f MiB allocated of 16 GiB sparse) -> .zst"
+        % (raw.name, allocated))
+    packed = raw.with_name(raw.name + ".zst")
+    run(["zstd", "-T0", "-3", "-q", "-f", "-o", str(packed), str(raw)], step="zstd")
+    raw.unlink()
+    say("done: %s (%.0f MiB allocated, %.0f MiB on the wire, DESKTOP=%s)"
+        % (packed.name, allocated, packed.stat().st_size >> 20, desktop))
 
 
 def main() -> int:

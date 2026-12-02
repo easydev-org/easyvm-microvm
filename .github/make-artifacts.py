@@ -105,7 +105,7 @@ MINIMAL_FILES = {
     "void-musl": ["void-musl.qcow2"],
     # arch still ships its own kernel: `.github/arch.py` installs `linux` and builds an initramfs
     # because arch's kernel has modules. It is the one row left that is not `pkgdistro.py`.
-    "arch": ["arch.raw"],
+    "arch": ["arch.raw.zst"],
     "netbsd": ["netbsd-MICROVM", "netbsd.qcow2"],
 }
 
@@ -361,9 +361,9 @@ def tag_for(artifact: str, filename: str) -> str:
     """
     if filename == "microvm-bzImage":
         return "microvm-bzImage"
-    # A DISK IS `-disk`, WHATEVER CONTAINER IT ARRIVES IN. `.raw` is what this build now publishes
-    # (zstd's `+zstd` layer is the transport, not the file), so the suffix is not the whole test.
-    if filename.endswith(".qcow2") or filename.endswith(".raw"):
+    # A DISK IS `-disk`, WHATEVER CONTAINER IT ARRIVES IN. `.raw.zst` is what the arch build now
+    # publishes - zstd is the transport, not the file - so the suffix is not the whole test.
+    if filename.endswith((".qcow2", ".raw", ".raw.zst")):
         return "rootfs-%s-disk" % artifact
     return "rootfs-%s-%s" % (artifact, filename.split("-", 1)[-1])
 
@@ -469,7 +469,12 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "          KA\n"
         )
 
-    assets = ", ".join('"%s": "%s"' % (f, t) for t, f in all_tags)
+    # A `.zst` LAYER ARRIVES UNDER ITS NAME WITHOUT THE SUFFIX: `oci.pull` decompresses a title
+    # ending `.zst` into the plain file, keeping the sparseness. So the install stage names the file
+    # `arch.raw` even though the producer pushed `arch.raw.zst`, and the walkthrough boots that name.
+    def local_name(f: str) -> str:
+        return f[:-len(".zst")] if f.endswith(".zst") else f
+    assets = ", ".join('"%s": "%s"' % (local_name(f), t) for t, f in all_tags)
     (pathlib.Path(".github/workflows") / (artifact + ".yml")).write_text(WORKFLOW.format(
         artifact=artifact, build_line=("%s %s" % (build_script, build_line.replace("`", ""))).strip(),
         assert_what=walk_shape, build_timeout=60, install_timeout=45,
