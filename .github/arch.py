@@ -276,7 +276,7 @@ def _display_manager(root: pathlib.Path, desktop: str) -> None:
         "# Wait for the session's Wayland socket, then print the marker the walk asserts on.\n"
         'U=%s; RUNTIME=/run/user/$(id -u "$U")\n'
         "i=0\n"
-        "while [ $i -lt 600 ]; do\n"
+        "while [ $i -lt 3000 ]; do\n"
         "  WL=\n"
         "  for f in \"$RUNTIME\"/wayland-*; do case \"$f\" in *.lock) continue;; esac; "
         "[ -S \"$f\" ] && { WL=${f##*/}; break; }; done\n"

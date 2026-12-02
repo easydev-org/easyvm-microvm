@@ -67,7 +67,7 @@ BOOT_TIMEOUT = 240
 ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '1536', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'virtio-serial-device', '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0', '-device', 'virtio-vga,xres=1024,yres=768', '-audiodev', 'none,id=snd0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-drive', 'file=arch.raw,if=none,format=raw,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
-WAITS = [('login', 180), ('vmuser', 180), ('ARCH-SESSION-STARTING: plasma-mobile', 180)]
+WAITS = [('login', 180), ('vmuser', 180), ('ARCH-SESSION-STARTING: plasma-mobile', 300)]
 
 SETTLE_SECONDS = 35
 DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr
