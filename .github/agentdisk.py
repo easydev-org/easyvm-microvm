@@ -79,7 +79,10 @@ def _tar_tree(tree: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
     if dest.exists():
         dest.unlink()
     for d in ("dev", "proc", "sys"):
-        (tree / d).mkdir(parents=True, exist_ok=True)
+        ptr = tree / d
+        if ptr.is_symlink():
+            continue
+        ptr.mkdir(parents=True, exist_ok=True)
     subprocess.run(["tar", "-cf", str(dest), "--numeric-owner", "--owner=0", "--group=0",
                     "--exclude=./dev/*", "--exclude=./proc/*", "--exclude=./sys/*",
                     "-C", str(tree), "."], check=True)
