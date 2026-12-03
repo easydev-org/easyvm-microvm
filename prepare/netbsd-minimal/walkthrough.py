@@ -90,6 +90,11 @@ ARGS = ["-machine", MACHINE] + [
     '-drive', 'file=netbsd.raw,if=none,format=raw,discard=unmap,id=target',
     '-device', 'virtio-blk-device,drive=target',
     '-global', 'virtio-mmio.force-legacy=false',
+    # A NIC, OR THE SSH STRONG-CHECK CANNOT REACH THE GUEST: the install walk dials ssh to
+    # 172.30.0.1:2222 (DNAT -> guest 22). NetBSD's virtio NIC is `vioif0`; force-legacy=false lets it
+    # attach (modern MMIO), exactly as the virtio-net device needs on FreeBSD.
+    '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no',
+    '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01',
     '-kernel', 'netbsd-MICROVM',
     '-append', 'root=ld0a console=com rw',
 ]
