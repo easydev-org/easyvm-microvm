@@ -380,9 +380,13 @@ def configure(root: pathlib.Path, hostname: str, user: str, password: str) -> No
     text = mp.read_text(errors="replace") if mp.exists() else ""
     if ("\n" + user + ":") not in ("\n" + text) and not text.startswith(user + ":"):
         # uid 1000, gid 1000, class empty: name:pass:uid:gid:class:change:expire:gecos:home:shell
-        # `change` is the last-change time (epoch); 0 means "must change at next login", which makes a
-        # non-interactive PAM login FAIL. Set a real past time, and `expire`=0 (never expires).
-        text += "%s:%s:1000:1000::1700000000:0:EasyVM User:%s:/bin/sh\n" % (user, hashed, home)
+        # `change` is the last-password-change epoch and `expire` the account-expiry (0 = never). A
+        # `change` far in the past makes PAM report "Your password has expired. Password change
+        # required but no TTY available" (MEASURED freebsd 39d0b4c) - so it is set to NOW, and `expire`
+        # to empty (0 means "expired at epoch 0" to some readers; empty is "never").
+        import time as _time
+        _now = int(_time.time())
+        text += "%s:%s:1000:1000::%d:0:EasyVM User:%s:/bin/sh\n" % (user, hashed, _now, home)
         mp.write_text(text)
     pw = root / "etc/passwd"
     if pw.exists():
