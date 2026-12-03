@@ -211,9 +211,16 @@ async def _wait_agent(daemon_url: str, *, budget: int = 600,
             last = "%s: %s" % (type(e).__name__, e)
         await asyncio.sleep(3)
     tail = ""
-    if console is not None and console.exists():
-        text = console.read_text(errors="replace")
-        tail = "\n--- console tail ---\n" + text[-4000:]
+    for cp in ([console] if console else []) + [pathlib.Path(os.environ.get("EASYVM_DAEMON_WORK", "/work")) / "console.log"]:
+        try:
+            if cp and cp.exists() and cp.stat().st_size:
+                text = cp.read_text(errors="replace")
+                tail = "\n--- console (%s, %d bytes) tail ---\n%s" % (cp, cp.stat().st_size, text[-4000:])
+                break
+            elif cp:
+                tail += "\n--- console %s: exists=%s size=%s ---" % (cp, cp.exists(), cp.stat().st_size if cp.exists() else "n/a")
+        except Exception as e:  # noqa: BLE001
+            tail += "\n--- console %s: %s ---" % (cp, e)
     raise SystemExit("agentdisk: easyvm-agent never answered within %ds (last status=%r, last=%r)%s"
                      % (budget, last_status, last, tail))
 

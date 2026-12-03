@@ -158,10 +158,12 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
                   "command_background=true\npidfile=\"/run/easyvm-agent.pid\"\n"
                   "export AGENT_PORT=%d\n"
                   "start_pre() {\n"
+                  "  IP=$(command -v ip || echo /sbin/ip)\n"
                   "  for i in $(ls /sys/class/net 2>/dev/null); do\n"
                   "    [ \"$i\" = lo ] && continue\n"
-                  "    ip link set $i up 2>/dev/null; ip addr add 172.30.0.2/24 dev $i 2>/dev/null\n"
-                  "    ip route add default via 172.30.0.1 dev $i 2>/dev/null\n"
+                  "    \"$IP\" link set $i up 2>/dev/null\n"
+                  "    \"$IP\" addr add 172.30.0.2/24 dev $i 2>/dev/null\n"
+                  "    \"$IP\" route add default via 172.30.0.1 dev $i 2>/dev/null\n"
                   "  done\n"
                   "}\n" % (AGENT_INSTALL, port, port))
         if token:
