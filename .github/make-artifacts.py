@@ -155,6 +155,17 @@ BUILDERS = {
     "nixos": (".github/nixos.py", None, None),
 }
 
+# = THE DAEMON IMAGE, NOW A VIRGL-BUILT qemu ==========================================
+#
+# MEASURED: the distro qemu has no `virtio-gpu-gl` / `-display egl-headless`, so a headless guest gets
+# no `/dev/dri/renderD*` and mutter's Wayland backend cannot start - GDM falls back to X11, which GNOME
+# has deprecated. `easydev-org/easyvm` now builds a daemon image whose qemu is compiled with virgl
+# (`.github/qemu-virgl.yml`), and on a GPU-less runner virglrenderer uses MESA llvmpipe (CPU). Every
+# arch desktop builds and boots on that image, so the pin is ONE place. `36e0f5c` is the commit of the
+# easyvm image that bakes the software-GL env (LIBGL_ALWAYS_SOFTWARE / EGL_PLATFORM=surfaceless) and
+# ships libgl1-mesa-dri for llvmpipe. Bump this when easyvm publishes a newer image.
+DAEMON_IMAGE_TAG = "36e0f5c"
+
 # THE ARCH SESSIONS, from `arch-rootfs.sh`'s own list. Each is its own artifact.
 ARCH_SESSIONS = [
     "budgie", "cinnamon", "cinnamon-wayland", "deepin", "enlightenment", "flashback", "gnome",
@@ -344,7 +355,7 @@ jobs:
     uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
     secrets: inherit
     with:
-      daemon_image_tag: v0.0.5-rc
+      daemon_image_tag: {daemon_tag}
       client_image_tag: v0.0.5
       group: {artifact}
       disks_repository: easydev-org/easyvm-microvm
@@ -491,7 +502,7 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
         daemon_services = (
             "    services:\n"
             "      daemon:\n"
-            "        image: ghcr.io/easydev-org/easyvm:${{ vars.EASYVM_DAEMON_TAG || 'v0.0.5-rc' }}\n"
+            "        image: ghcr.io/easydev-org/easyvm:%s\n"
             "        credentials:\n"
             "          username: ${{ github.actor }}\n"
             "          password: ${{ secrets.GITHUB_TOKEN }}\n"
@@ -509,7 +520,7 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "      EASYVM_WORK: ${{ github.workspace }}\n"
             "      EASYVM_DAEMON_WORK: /work\n"
             "      EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}\n"
-        )
+        ) % DAEMON_IMAGE_TAG
         # THROUGH `prepare.py`, NOT archboot DIRECTLY: prepare.py is what calls the builder AND
         # publishes what it produced (`OUTPUTS`). Calling archboot here would build a disk and never
         # push it, leaving the install stage a missing tag.
@@ -557,6 +568,7 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
         disk_gb="12", build_script=pathlib.Path(build_script).name,
         assets="{" + assets + "}", extra_steps=extra,
         daemon_services=daemon_services, build_command=build_command,
+        daemon_tag=DAEMON_IMAGE_TAG,
     ))
     print("WROTE prepare/%-28s %d file(s) -> %d tag(s)" % (artifact, len(files), len(outputs)))
 
