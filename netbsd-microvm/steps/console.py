@@ -239,7 +239,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                         # `ssh_ready` is never set (the probe has no port) - MEASURED: minimal legs sat at
                         # ssh_ready=False forever. With it, the daemon dials the guest's sshd and `wait_ssh`
                         # can succeed, which is the whole point of the strong check below.
-                        ssh=SSH(user='vmuser', password='admin1'))
+                        ssh=SSH(user='vmuser', password='vmpass'))
         step.note("qemu answered")
 
     for wanted, seconds in WAITS:
@@ -258,7 +258,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # its DNAT probe on 172.30.0.1:2222 - a path that lags or differs per guest and MEASURED stayed False
     # on freebsd/opensuse/void while the guest's sshd on 172.30.0.2:22 answered fine (debian passed the
     # same way). The honest test is the real SSH the later stages use, so we retry `vm.ssh` itself.
-    creds = SSH(user='vmuser', password='admin1')
+    creds = SSH(user='vmuser', password='vmpass')
     res = None
     async with budget(360, "sshd answers and a command runs in the guest") as step:
         while True:
