@@ -196,7 +196,8 @@ async def _agent_exec(daemon_url: str, line: str, *, timeout: float = 1800.0) ->
     if code != 0:
         raise SystemExit("agentdisk: step FAILED (code %d): %s\n%s" % (code, line, out[-4000:]))
     if out.strip():
-        say("  step ok: %s" % line.splitlines()[0][:90])
+        for ln in out.strip().splitlines():
+            say("  | %s" % ln[:200])
 
 
 async def _wait_agent(daemon_url: str, *, budget: int = 600,
