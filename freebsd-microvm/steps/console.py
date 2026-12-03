@@ -304,14 +304,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     creds = SSH(user='vmuser', password='admin1')
     res = None
     async with budget(600, "sshd answers and a command runs in the guest") as step:
+        attempt = 0
         while True:
+            attempt += 1
             try:
-                r = await vm.ssh("id -un; uname -srm", ssh=creds, timeout=30)
+                # HARD-CAP EACH ATTEMPT: a `vm.ssh` against a booting FreeBSD can block longer than its
+                # own timeout because the daemon's dial does not honour it, which would eat the whole
+                # budget in ONE call. `wait_for` bounds it so the loop really retries.
+                r = await asyncio.wait_for(
+                    vm.ssh("id -un; uname -srm", ssh=creds, timeout=30), timeout=45)
                 if r.status == 0 and (r.output or "").strip():
                     res = r
                     break
+                log_step("ssh attempt %d" % attempt, "status=%d output=%r"
+                         % (r.status, (r.output or "").strip()[:160]))
             except Exception as e:  # noqa: BLE001 - sshd not up yet is expected during the wait
-                step.note("ssh not ready: %s" % e)
+                log_step("ssh attempt %d" % attempt, str(e)[:200])
             await step.sleep(5)
     log_step("ssh", "status=%d output=%r" % (res.status, (res.output or "").strip()[:200]))
     assert res.status == 0 and (res.output or "").strip(), \
