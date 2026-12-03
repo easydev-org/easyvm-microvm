@@ -272,6 +272,21 @@ def _display_manager(root: pathlib.Path, desktop: str) -> None:
         (users / "50-gnome.conf").write_text(egl_env)
         # /etc/environment IS KEY=VALUE, ONE PER LINE, NO `export` - PAM's pam_env parses it.
         (root / "etc/environment").write_text(egl_env)
+        # = THE GREETER IS A SYSTEM SERVICE, SO IT NEEDS ITS OWN ENVIRONMENT =================
+        #
+        # MEASURED (run 47025370974): the EGL env in /etc/environment reached the USER session but
+        # GDM STILL chose X11 - because the GREETER that decides Wayland-vs-X11 runs under
+        # `gdm.service` (system), not a PAM login, so it never read /etc/environment. mutter's Wayland
+        # greeter therefore could not init EGL and GDM fell back to Xorg (console: socket=x11).
+        # A systemd drop-in puts the SAME software-EGL env on the greeter process itself.
+        (systemd / "gdm.service.d").mkdir(parents=True, exist_ok=True)
+        (systemd / "gdm.service.d" / "50-easyvm-egl.conf").write_text(
+            "[Service]\n"
+            "Environment=MESA_LOADER_DRIVER_OVERRIDE=kms_swrast\n"
+            "Environment=GALLIUM_DRIVER=llvmpipe\n"
+            "Environment=LIBGL_ALWAYS_SOFTWARE=1\n"
+            "Environment=EGL_PLATFORM=gbm\n"
+            "Environment=XDG_SESSION_TYPE=wayland\n")
         marker = "gdm-capture: socket="
     else:
         sddm = root / "etc/sddm.conf.d"
