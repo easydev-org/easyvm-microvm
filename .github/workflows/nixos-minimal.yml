@@ -63,15 +63,18 @@ jobs:
       EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
-      - name: install nix (the client image has no nix)
+      - name: install official nix (as a non-root user - the installer refuses root)
         run: |
           set -eu
-          apt-get update
-          apt-get install -y --no-install-recommends nix-bin xz-utils
+          id nix >/dev/null 2>&1 || useradd -m -s /bin/bash nix
+          curl -L https://nixos.org/nix/install -o /tmp/install-nix.sh
+          chmod +x /tmp/install-nix.sh
+          su nix -c 'sh /tmp/install-nix.sh --no-daemon --yes'
+          chown -R root:root /nix
           mkdir -p /etc/nix
           echo 'build-users-group =' >> /etc/nix/nix.conf
           echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf
-          nix --version
+          /nix/var/nix/profiles/default/bin/nix --version
       - name: the kernel this guest boots (microvm-bzImage)
         run: |
           set -eu

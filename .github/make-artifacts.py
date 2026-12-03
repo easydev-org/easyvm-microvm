@@ -422,22 +422,26 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     # and single-user nix needs no daemon. `NIX_CONFIG` enables flakes for the build script too.
     if distro == "nixos":
         extra = (
-            "      - name: install nix (the client image has no nix)\n"
+            "      - name: install official nix (as a non-root user - the installer refuses root)\n"
             "        run: |\n"
             "          set -eu\n"
-            # = NIX FROM THE DISTRIBUTION'S OWN REPOSITORY, NOT THE UPSTREAM INSTALLER =========
-            # MEASURED on runs 46961773958 and 46962064435: the upstream single-user installer
-            # refuses to run as root (`installing Nix as root is not supported`), then dies
-            # `unable to install Nix into your default profile` even after `sudo` and the `nixbld`
-            # group are supplied. This client image is Debian trixie, which PACKAGES nix itself
-            # (`nix-bin`), so apt installs a working `/usr/bin/nix` with none of that. `build-users-
-            # group =` is blanked so a root build needs no nixbld accounts.
-            "          apt-get update\n"
-            "          apt-get install -y --no-install-recommends nix-bin xz-utils\n"
+            # = THE UPSTREAM INSTALLER REFUSES root, SO A THROWAWAY USER RUNS IT ================
+            # MEASURED on run 46961773958/46962064435: as root the official installer answers
+            # `installing Nix as root is not supported` then `unable to install Nix into your default
+            # profile` (and needs `sudo`). Its single-user path is meant for an ordinary user.
+            # SO: create `nix`, run the installer AS that user (it lands in /home/nix/.nix-profile and
+            # /nix), then chown /nix back to root - because THE BUILD runs as root here, and a builder
+            # must own the store it writes into. The binary under /nix/var/nix/profiles/default/bin is
+            # then world-executable and root's `nix build` uses it.
+            "          id nix >/dev/null 2>&1 || useradd -m -s /bin/bash nix\n"
+            "          curl -L https://nixos.org/nix/install -o /tmp/install-nix.sh\n"
+            "          chmod +x /tmp/install-nix.sh\n"
+            "          su nix -c 'sh /tmp/install-nix.sh --no-daemon --yes'\n"
+            "          chown -R root:root /nix\n"
             "          mkdir -p /etc/nix\n"
             "          echo 'build-users-group =' >> /etc/nix/nix.conf\n"
             "          echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf\n"
-            "          nix --version\n"
+            "          /nix/var/nix/profiles/default/bin/nix --version\n"
         )
     if distro in ("netbsd", "freebsd"):
         extra = (
