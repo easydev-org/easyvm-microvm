@@ -140,12 +140,19 @@ def arm_runit_net(tree: pathlib.Path) -> None:
     if marker not in text:
         text = text.rstrip("\n") + "\n" + (
             "%s\n"
-            "for ifc in eth0 enp0s3 ens3 enp0s2 enp0s1; do\n"
-            "  [ -e /sys/class/net/$ifc ] || continue\n"
+            "# Iterate EVERY non-loopback interface: a virtio-mmio NIC may be named eth0, enp0s*, or\n"
+            "# something else, and guessing the name is what left the guest without an address.\n"
+            "for ifc in $(ls /sys/class/net 2>/dev/null); do\n"
+            "  [ \"$ifc\" = lo ] && continue\n"
             "  IP=$(command -v ip || echo /sbin/ip; true)\n"
-            "  [ -x \"$IP\" ] && { \"$IP\" link set $ifc up; \"$IP\" addr add 172.30.0.2/24 dev $ifc 2>/dev/null; \"$IP\" route add default via 172.30.0.1 dev $ifc 2>/dev/null; }\n"
-            "  command -v ifconfig >/dev/null && { ifconfig $ifc up; ifconfig $ifc 172.30.0.2 netmask 255.255.255.0 2>/dev/null; }\n"
-            "  [ -x \"$IP\" ] && \"$IP\" route add default via 172.30.0.1 dev $ifc 2>/dev/null\n"
+            "  if [ -x \"$IP\" ]; then\n"
+            "    \"$IP\" link set $ifc up 2>/dev/null\n"
+            "    \"$IP\" addr add 172.30.0.2/24 dev $ifc 2>/dev/null\n"
+            "    \"$IP\" route add default via 172.30.0.1 dev $ifc 2>/dev/null\n"
+            "  elif command -v ifconfig >/dev/null 2>&1; then\n"
+            "    ifconfig $ifc up 2>/dev/null\n"
+            "    ifconfig $ifc 172.30.0.2 netmask 255.255.255.0 2>/dev/null\n"
+            "  fi\n"
             "done\n") % marker
         rcl.parent.mkdir(parents=True, exist_ok=True)
         rcl.write_text(text)

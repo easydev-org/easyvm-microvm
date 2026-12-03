@@ -388,6 +388,17 @@ fi
 # THE CONSOLE AND THE DAEMON
 %(enable)s
 %(locale)s
+# = WRITE THE RUN-ONCE MARKER HERE, INSIDE THE SCRIPT, BEFORE THE POWEROFF =================
+#
+# MEASURED on void-minimal 999813c: at the INSTALL boot the bootstrap ran AGAIN (its `eb: + poweroff`
+# was in the install console) and shut the guest down, so sshd never stayed up and every SSH dial was
+# `no route to host`. The marker `/var/lib/easyvm-bootstrapped` is written by the WRAPPER (systemd
+# runner / runit `run`) AFTER this script RETURNS - but this script POWEROFFs at its end, so on a
+# family whose poweroff does not yield back to the wrapper the `touch` never lands on disk. Writing
+# the marker here, before the flush and the shutdown, makes run-once independent of that race for
+# EVERY family. The wrapper's own touch is then a harmless second write.
+mkdir -p /var/lib 2>/dev/null || true
+touch /var/lib/easyvm-bootstrapped 2>/dev/null || true
 # FLUSH BEFORE THE MARKER: the disk is read on another machine, and page cache that never reached the
 # block device is a disk that lost what it installed. `sync`, THEN the marker.
 sync
