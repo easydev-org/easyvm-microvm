@@ -443,11 +443,20 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "          curl -L https://nixos.org/nix/install -o /tmp/install-nix.sh\n"
             "          chmod +x /tmp/install-nix.sh\n"
             "          su nix -c 'sh /tmp/install-nix.sh --no-daemon --yes'\n"
+            # = A SINGLE-USER INSTALL PUTS THE PROFILE IN THE USER'S HOME, NOT /nix/var ======
+            # MEASURED on run 47014528752: nix 2.36.0 installed fine, but
+            # `/nix/var/nix/profiles/default/bin/nix` did not exist - a single-user install lands in
+            # /home/nix/.nix-profile. The store (/nix/store) is shared and is what the build needs;
+            # the PROFILE BINARY is at the user's path. chown /nix/store to root (the build runs as
+            # root), and expose the binary by copying its resolved path onto PATH via a fixed symlink.
             "          chown -R root:root /nix\n"
             "          mkdir -p /etc/nix\n"
             "          echo 'build-users-group =' >> /etc/nix/nix.conf\n"
             "          echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf\n"
-            "          /nix/var/nix/profiles/default/bin/nix --version\n"
+            "          NIXBIN=$(readlink -f /home/nix/.nix-profile/bin/nix)\n"
+            "          echo \"nix binary: $NIXBIN\"\n"
+            "          mkdir -p /usr/local/bin && ln -sf \"$NIXBIN\" /usr/local/bin/nix\n"
+            "          /usr/local/bin/nix --version\n"
         )
     if distro in ("netbsd", "freebsd"):
         extra = (

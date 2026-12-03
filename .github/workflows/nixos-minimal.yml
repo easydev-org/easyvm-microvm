@@ -75,7 +75,10 @@ jobs:
           mkdir -p /etc/nix
           echo 'build-users-group =' >> /etc/nix/nix.conf
           echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf
-          /nix/var/nix/profiles/default/bin/nix --version
+          NIXBIN=$(readlink -f /home/nix/.nix-profile/bin/nix)
+          echo "nix binary: $NIXBIN"
+          mkdir -p /usr/local/bin && ln -sf "$NIXBIN" /usr/local/bin/nix
+          /usr/local/bin/nix --version
       - name: the kernel this guest boots (microvm-bzImage)
         run: |
           set -eu
