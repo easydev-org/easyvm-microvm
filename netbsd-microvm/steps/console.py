@@ -245,7 +245,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     from easyvm import SSH
     creds = SSH(user='vmuser', password='admin1')
     async with budget(300, "sshd answers and runs a command") as step:
-        await vm.wait_ssh(step, ssh=creds)
+        # v0.0.5's wait_ssh takes no `ssh=` kwarg (it polls state()); the creds are used by the
+        # real command below, which is the proof that actually matters.
+        await vm.wait_ssh(step)
         res = await vm.ssh("id -un; uname -srm", ssh=creds, timeout=60)
         log_step("ssh", "status=%d output=%r" % (res.status, (res.output or "").strip()[:200]))
         assert res.status == 0, "sshd ran the command but exited %d: %r" % (res.status, res.output)
