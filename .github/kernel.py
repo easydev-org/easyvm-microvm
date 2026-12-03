@@ -100,6 +100,13 @@ CONFIG_DRM_VIRTIO_GPU=y
 CONFIG_FB=y
 CONFIG_FRAMEBUFFER_CONSOLE=y
 CONFIG_DRM_FBDEV_EMULATION=y
+# q35/UEFI storage is NVMe (the modern block controller). Firecracker's base config leaves
+# BLK_DEV_NVME unset (it never used PCIe storage), so a q35 guest could not see its NVMe disk.
+# PCI/PCI_MSI are already =y in the base; NVMe is the missing driver.
+CONFIG_PCI=y
+CONFIG_PCI_MSI=y
+CONFIG_BLK_DEV_NVME=y
+CONFIG_NVME_CORE=y
 """
 
 REQUIRED = [
@@ -111,6 +118,9 @@ REQUIRED = [
     # `CONFIG_VIRTIO_GPU` at all. MEASURED on the built .config: `CONFIG_DRM_VIRTIO_GPU=y` and
     # `CONFIG_DRM_VIRTIO_GPU_KMS=y` are both set, which is the driver.
     "CONFIG_DRM_VIRTIO_GPU=y",
+    # NVMe block driver for the q35 machine type (modern storage; replaces AHCI/SATA).
+    "CONFIG_BLK_DEV_NVME=y",
+    "CONFIG_PCI_MSI=y",
     "CONFIG_EXT4_FS=y",
     "CONFIG_SERIAL_8250=y",
     "CONFIG_SERIAL_8250_CONSOLE=y",

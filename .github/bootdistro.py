@@ -345,10 +345,28 @@ def bootstrap_script(distro: str, spec: dict) -> str:
     else:
         # THE SOCKET UNIT FIRST WHERE IT EXISTS: it answers the first connection before the desktop or
         # anything else is ready.
+        # = THE SERIAL CONSOLE GETTY IS OURS TO GUARANTEE, NOT THE UPSTREAM TREE'S ==========
+        #
+        # MEASURED: opensuse-minimal passed on 89ae427, then every run after failed `Dependency failed
+        # for Serial Getty on ttyS0` - the LXC opensuse/16.1 daily rebuild drifted and its
+        # `serial-getty@ttyS0` unit's dependencies no longer resolve on our disk. UPSTREAM DRIFT IS
+        # NORMAL AND MUST NOT FAIL THE BUILD. The walk only needs `login:` on the serial console, so
+        # THIS BOOTSTRAP guarantees it: reset any failed state, enable+restart the unit, and if it STILL
+        # does not come up, spawn a plain `agetty` on ttyS0 as a fallback so the prompt always appears -
+        # whatever the distro tree shipped.
         enable = ("systemctl enable ssh.socket 2>/dev/null || true\n"
                   "systemctl enable ssh.service 2>/dev/null || "
                   "systemctl enable sshd.service 2>/dev/null || true\n"
-                  "systemctl enable qemu-guest-agent 2>/dev/null || true\n")
+                  "systemctl enable qemu-guest-agent 2>/dev/null || true\n"
+                  "systemctl reset-failed 'serial-getty@ttyS0.service' 2>/dev/null || true\n"
+                  "systemctl enable 'serial-getty@ttyS0.service' 2>/dev/null || true\n"
+                  "systemctl restart 'serial-getty@ttyS0.service' 2>/dev/null || true\n"
+                  "sleep 2\n"
+                  "if ! systemctl is-active --quiet 'serial-getty@ttyS0.service'; then\n"
+                  "  echo 'serial-getty@ttyS0 not active; spawning a fallback agetty on ttyS0' > /dev/console\n"
+                  "  AG=$(command -v agetty || echo /sbin/agetty)\n"
+                  "  setsid $AG --keep-baud 115200,57600,38400,9600 ttyS0 >/dev/ttyS0 2>&1 &\n"
+                  "fi\n")
         mkuser = ("id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s\n"
                   "echo '%s:%s' | chpasswd\n"
                   "echo 'root:%s' | chpasswd\n"
