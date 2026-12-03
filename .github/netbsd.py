@@ -239,16 +239,19 @@ def build(work: pathlib.Path) -> None:
     # The script is placed in the tree (soon-to-be-disk) at `/opt/easyvm-bootstrap.sh` as well, so a
     # guest that cannot fetch it from the bridge still runs it.
     _base = seedboot.bsd_bootstrap_script(hostname="easyvm-netbsd")
-    # = SET THE PASSWORD WITH NETBSD'S OWN `chpasswd`, IN THE GUEST, BEFORE IT POWERS OFF ====
-    # MEASURED on netbsd-minimal cfee5e8: install ssh rejected the password though master.passwd held a
-    # `$6$` sha512 hash - NetBSD's crypt() does not accept every `$6$` the Linux host's openssl emits.
-    # The bootstrap runs INSIDE the NetBSD guest, so `chpasswd` there makes a hash NetBSD crypt()
-    # accepts. It MUST be inserted BEFORE the script's final `poweroff` (appending after it never runs).
+    # = SET THE PASSWORD WITH NETBSD'S `chpass -p`, WHICH ALSO REBUILDS pwd.db ==============
+    # MEASURED: NetBSD 11.1 base+etc has NO `pwd_mkdb`, `chpasswd`, `pw` or `usermod` (only `passwd`,
+    # `chpass`, `pwhash`) - so `vmuser` never entered `pwd.db` and sshd answered "illegal user"/refused
+    # the password. `chpass -p <crypted>` sets the password field AND rebuilds pwd.db (chpass links the
+    # pwd_mkdb logic), which is exactly what a non-interactive image build needs. `pwhash` generates a
+    # hash NetBSD's own crypt() accepts (the host openssl `$6$` may not).
     _pw = (
-        "\necho '== set vmuser/root password with netbsd chpasswd =='\n"
-        "printf 'vmuser:vmpass\\nroot:vmpass\\n' | chpasswd 2>&1 "
-        "|| printf 'vmuser:vmpass\\nroot:vmpass\\n' | /usr/sbin/chpasswd 2>&1 || true\n"
-        "pwd_mkdb -p /etc/master.passwd 2>&1 || pwd_mkdb /etc/master.passwd 2>&1 || true\n"
+        "\necho '== set vmuser/root password with netbsd chpass -p =='\n"
+        "for u in vmuser root; do\n"
+        "  H=$(pwhash vmpass 2>/dev/null); [ -n \"$H\" ] || H=$(openssl passwd -6 vmpass);\n"
+        "  chpass -p \"$H\" \"$u\" 2>&1 || true;\n"
+        "done\n"
+        "pwd_mkdb -p /etc/master.passwd 2>/dev/null || true\n"
     )
     _anchor = "sync\necho EASYVM-BOOTSTRAP-DONE"
     if _anchor in _base:
