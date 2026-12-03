@@ -246,12 +246,20 @@ def build(work: pathlib.Path) -> None:
     # pwd_mkdb logic), which is exactly what a non-interactive image build needs. `pwhash` generates a
     # hash NetBSD's own crypt() accepts (the host openssl `$6$` may not).
     _pw = (
-        "\necho '== set vmuser/root password with netbsd passwd ==' > /dev/console\n"
+        "\necho '== set vmuser/root password via chpass EDITOR ==' > /dev/console\n"
+        # NetBSD base has NO pwd_mkdb/chpasswd/pw/usermod, and `passwd` opens /dev/tty (hangs on a
+        # piped stdin). The non-interactive path is `chpass`, which runs $EDITOR on a temp file holding
+        # the user's master.passwd line and REBUILDS pwd.db itself. $1 is that temp file; replace
+        # field 2 (password) with a hash NetBSD's crypt() accepts (`pwhash`). awk avoids sed quoting.
+        "cat > /tmp/ch.ed <<'ED'\n"
+        "#!/bin/sh\n"
+        "H=$(pwhash vmpass)\n"
+        "awk -F: -v h=\"$H\" 'BEGIN{OFS=\":\"} {$2=h; print}' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n"
+        "ED\n"
+        "chmod +x /tmp/ch.ed\n"
         "for u in vmuser root; do\n"
-        # NetBSD's `chpass` has NO -p, and base has no pwd_mkdb/chpasswd/pw/usermod. `passwd` reads
-        # the new password twice from stdin and rebuilds pwd.db itself. Pipe it twice.
-        "  printf 'vmpass\\nvmpass\\n' | passwd \"$u\" >/dev/console 2>&1; rc=$?;\n"
-        "  echo \"passwd[$u] rc=$rc\" >/dev/console;\n"
+        "  EDITOR=/tmp/ch.ed chpass \"$u\" >/dev/console 2>&1; rc=$?;\n"
+        "  echo \"chpass[$u] rc=$rc mp=$(grep \"^$u:\" /etc/master.passwd | cut -d: -f2 | cut -c1-4)\" > /dev/console;\n"
         "done\n"
     )
     _anchor = "sync\necho EASYVM-BOOTSTRAP-DONE"
