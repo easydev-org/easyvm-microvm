@@ -353,14 +353,16 @@ def _enable_sshd(root: pathlib.Path, family: str) -> None:
         else:
             text = "rc_configured=YES\n"
 
-        # = A STATIC ADDRESS, NOT ONLY DHCP: the SSH probe needs 172.30.0.2 to exist at boot ====
+        # = A STATIC ADDRESS, NOT ONLY DHCP: the daemon DIALS 172.30.0.2 ====================
         #
-        # MEASURED: freebsd/netbsd came up with NO route to 172.30.0.1 (dhcpcd had not leased yet, or
-        # the daemon's DHCP was not serving that instant), so the SSH strong-check dial said `no route
-        # to host`. The address is FIXED and KNOWN (bridge .1, guest .2, /24), so it is set STATICALLY
-        # in rc.conf for the virtio NIC - `ifconfig_vtnet0`, and `em0` as the alternate name - with the
-        # default route. dhcpcd stays enabled for anything else but the static address is authoritative.
-        for line in ("sshd=YES", "dhcpcd=YES", "hostname=easyvm-netbsd",
+        # MEASURED: netbsd came up with NO route to 172.30.0.1 (dhcpcd had not leased yet, or the
+        # daemon's DHCP handed out a DIFFERENT address than the fixed .2 it dials), so the SSH
+        # strong-check said `no route to host`. The address is FIXED and KNOWN (bridge .1, guest .2,
+        # /24), so it is set STATICALLY in rc.conf. The virtio NIC is `vioif0` on NetBSD (`vioif`
+        # driver); `vtnet0`/`em0` are harmless alternates for other hardware. dhcpcd is DENIED on
+        # those interfaces in /etc/dhcpcd.conf below, or it would overwrite the static address.
+        for line in ("sshd=YES", "hostname=easyvm-netbsd",
+                     'ifconfig_vioif0="inet 172.30.0.2/24"',
                      'ifconfig_vtnet0="inet 172.30.0.2/24"',
                      'ifconfig_em0="inet 172.30.0.2/24"',
                      'defaultrouter="172.30.0.1"'):
@@ -368,7 +370,16 @@ def _enable_sshd(root: pathlib.Path, family: str) -> None:
             if ("\n" + key + "=") not in ("\n" + text) and not text.startswith(key + "="):
                 text += line + "\n"
         rc.write_text(text)
-        log("  sshd, dhcpcd, static 172.30.0.2 enabled in /etc/rc.conf")
+
+        # dhcpcd MUST NOT FIGHT THE STATIC ADDRESS. `/etc/dhcpcd.conf` is read by dhcpcd on NetBSD;
+        # `denyinterfaces` stops it managing the NIC, so the rc.conf address is what survives.
+        dh = root / "etc/dhcpcd.conf"
+        dtext = dh.read_text(errors="replace") if dh.exists() else ""
+        if "denyinterfaces" not in dtext:
+            dtext = ("denyinterfaces vioif0 vtnet0 em0\n" + dtext)
+            dh.parent.mkdir(parents=True, exist_ok=True)
+            dh.write_text(dtext)
+        log("  sshd, static 172.30.0.2 (vioif0), dhcpcd denied on the NIC - in /etc/rc.conf")
 
         # = `/etc/ttys` SHIPS `console ... off`, SO `init` STARTS NO GETTY THERE ==========
         #

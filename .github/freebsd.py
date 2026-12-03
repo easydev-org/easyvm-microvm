@@ -266,8 +266,16 @@ def configure(root: pathlib.Path, hostname: str, user: str, password: str) -> No
         "hostname=\"%s\"" % hostname,
         "sshd_enable=\"YES\"",
         "sshd_program=\"/usr/sbin/sshd\"",
-        "ifconfig_DEFAULT=\"DHCP\"",
-        "defaultrouter=\"NO\"",
+        # = STATIC 172.30.0.2, NOT DHCP: THE DAEMON DIALS THE FIXED .2 =================
+        #
+        # MEASURED: with `ifconfig_DEFAULT="DHCP"` the guest either had no lease at the moment the
+        # SSH strong-check dialled or a lease the daemon does not dial (it dials 172.30.0.2:22), so
+        # the dial was `no route to host`. The address is FIXED and KNOWN (bridge .1, guest .2, /24),
+        # so it is set STATICALLY for the virtio NIC (`vtnet0`) with the default route. dhcpcd is
+        # denied the NIC below so it cannot overwrite it.
+        "ifconfig_vtnet0=\"inet 172.30.0.2/24\"",
+        "ifconfig_em0=\"inet 172.30.0.2/24\"",
+        "defaultrouter=\"172.30.0.1\"",
         "dumpdev=\"NO\"",
         # = NO `kld_list`, BECAUSE THESE KERNELS ARE ZERO-MODULE ======================
         #
