@@ -242,6 +242,33 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 log_step("Xorg.0.log", (doc.get("output") or "(none)")[-2000:])
             except Exception as e:  # noqa: BLE001
                 log_step("Xorg.0.log unavailable", str(e))
+
+        # = WHY GDM PICKED X11: THE GUEST'S OWN gdm/gnome-shell/mutter JOURNAL ==============
+        #
+        # MEASURED: with virtio-gpu-gl + egl-headless the guest BOOTS and GDM runs, but the marker is
+        # still `gdm-capture: socket=x11` - so mutter's Wayland backend did not come up INSIDE the
+        # guest. The reason is only in the guest's journal (EGL/GBM/render-node errors from
+        # gnome-shell), which the serial console never prints. Query it over QGA on any failure.
+        # Each command is independent and best-effort: a guest without a working qga just says so.
+        for label, cmd in (
+            ("guest /dev/dri + card/render nodes",
+             "ls -l /dev/dri 2>&1; echo ---; ls -l /dev/dri/by-path 2>/dev/null"),
+            ("gdm custom.conf",
+             "cat /etc/gdm/custom.conf 2>&1; echo ---GDM3---; cat /etc/gdm3/custom.conf 2>&1"),
+            ("gnome-shell/mutter EGL errors (journal)",
+             "journalctl -b --no-pager 2>/dev/null | grep -iE 'gnome-shell|mutter|egl|gbm|kmsro|render|wayland|X11|xwayland' | tail -60"),
+            ("GDM session type decision",
+             "journalctl -b -u gdm --no-pager 2>/dev/null | tail -40; echo ---; "
+             "loginctl show-session $(loginctl list-sessions --no-legend 2>/dev/null | awk 'NR==1{print $1}') -p Type 2>&1"),
+            ("guest mesa drivers + libEGL",
+             "ls /usr/lib/dri/ 2>/dev/null; echo ---; ls -l /usr/lib/libEGL* 2>&1; "
+             "echo ---; env | grep -iE 'EGL|GL|MESA' || echo no-gl-env"),
+        ):
+            try:
+                doc = await vm._post({"command": "qga", "text": "exec " + cmd, "timeout_sec": 30})
+                log_step("guest: " + label, (doc.get("output") or "(none)")[-3000:])
+            except Exception as e:  # noqa: BLE001
+                log_step("guest qga unavailable: " + label, str(e))
         # = DUMP qemu's OWN STDERR. THE DAEMON WRITES IT TO <work>/qemu.log (shared with this job).
         #
         # MEASURED: when qemu rejects an argument (`-display egl-headless` / `virtio-gpu-gl` on a host
