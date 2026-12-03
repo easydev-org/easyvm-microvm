@@ -120,8 +120,18 @@ def unpack_source(work: pathlib.Path, distro: str, spec: dict) -> pathlib.Path:
     image = work / "rootfs.tar"
     lxc = spec["lxc"]
     url = lxc_rootfs_url(lxc["distro"], lxc["release"], variant=lxc.get("variant", "default"))
-    if not image.exists():
-        fetch_tarball(url, image)
+    # = ALWAYS FETCH THE NEWEST UPSTREAM TREE, NEVER A STALE CACHED ONE =====================
+    #
+    # MEASURED: opensuse-minimal passed on 89ae427 and then failed `Dependency failed for Serial Getty
+    # on ttyS0` on every run after, with NO code change - the LXC `opensuse/16.1` daily rebuild drifted
+    # under us. A `rootfs.tar` left in the work dir (or a stale build) would keep testing the OLD tree
+    # forever, so this DELETES any cached tarball and the unpacked tree and fetches `lxc_rootfs_url`'s
+    # newest build fresh. `lxc_rootfs_url` lists the dated dirs and takes the latest, so this is always
+    # the current upstream.
+    if image.exists():
+        say("discarding cached %s to fetch the newest upstream build" % image.name)
+        image.unlink()
+    fetch_tarball(url, image)
     unpack_image(image, tree)
     say("unpacked %s/%s into %s" % (lxc["distro"], lxc["release"], tree))
     return tree
