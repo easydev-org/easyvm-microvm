@@ -869,7 +869,7 @@ def build(work: pathlib.Path, desktop: str) -> None:
     #
     # `guestcfg._guest_agent` still runs for arch - it is what ENABLES the unit - and its own
     # install is now a no-op because the package is already present.
-    packages = ["openssh", "e2fsprogs", "qemu-guest-agent"] + DESKTOP_PACKAGES[desktop]
+    packages = ["openssh", "e2fsprogs"] + DESKTOP_PACKAGES[desktop]
     # AN X11 SESSION NEEDS THE X SERVER AND THE TOOLS THAT SEED ITS ROOT WINDOW.
     #
     # `xorg-xsetroot` is not optional: MEASURED by the shell builder, a window manager alone

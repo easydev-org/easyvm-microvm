@@ -152,12 +152,6 @@ FLAKE = r'''{
             security.sudo.wheelNeedsPassword = false;
 
             # = SSH: password auth, no root login. Keys are generated at build time.
-            # = THE GUEST AGENT, SO A HOST CAN DRIVE THIS IMAGE (easyeditfs, off-line edits) ======
-            # `services.qemuGuest.enable` installs `qemu-guest-agent` and enables its unit. Without
-            # it the microvm connects the qga chardev but the guest has nothing on the virtserial
-            # port, so every `guest-exec`/`guest-file-*` fails - MEASURED: nixos was the one minimal
-            # image that carried the device and not the daemon.
-            services.qemuGuest.enable = true;
 
             services.openssh = {
               enable = true;

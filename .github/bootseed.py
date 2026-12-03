@@ -95,21 +95,21 @@ def bootstrap_script(*, packages: list[str], manager: str, extra: str = "") -> s
     if manager == "pacman":
         install = ("pacman -Sy --noconfirm\npacman -S --noconfirm --needed %s"
                    % " ".join(packages))
-        enable = "systemctl enable sshd qemu-guest-agent"
+        enable = "systemctl enable sshd"
     elif manager == "apt":
         install = ("apt-get update -qq\n"
                    "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends %s"
                    % " ".join(packages))
-        enable = "systemctl enable ssh sshd qemu-guest-agent 2>/dev/null || true"
+        enable = "systemctl enable ssh sshd 2>/dev/null || true"
     elif manager == "dnf":
         install = "dnf install -y %s" % " ".join(packages)
-        enable = "systemctl enable sshd qemu-guest-agent"
+        enable = "systemctl enable sshd"
     elif manager == "zypper":
         install = "zypper -n install %s" % " ".join(packages)
-        enable = "systemctl enable sshd qemu-guest-agent"
+        enable = "systemctl enable sshd"
     elif manager == "xbps":
         install = "xbps-install -S -y %s" % " ".join(packages)
-        enable = "systemctl enable sshd qemu-guest-agent 2>/dev/null || true"
+        enable = "systemctl enable sshd 2>/dev/null || true"
     else:
         raise SystemExit("no seeder for package manager %r" % manager)
     return """#!/bin/sh

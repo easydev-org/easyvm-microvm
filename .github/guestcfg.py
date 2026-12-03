@@ -437,45 +437,6 @@ def _enable_sshd(root: pathlib.Path, family: str) -> None:
         log("  sshd enabled")
 
 
-def _guest_agent(root: pathlib.Path, family: str) -> None:
-    """The qemu guest agent, enabled. It is the channel that needs no network and no account.
-
-    A FAMILY THAT HAS NO PACKAGE IS NOT A FAILURE: netbsd has no qemu-guest-agent in base, and the
-    daemon reports `qga_ready: false` for it instead of the build failing on a package that does not
-    exist. The log says which happened.
-    """
-    if family == "bsd":
-        log("  guest agent: netbsd base has none; skipped")
-        return
-    try:
-        if family == "alpine":
-            _chroot(root, ["apk", "add", "--no-cache", "qemu-guest-agent"],
-                    step="apk add qemu-guest-agent")
-        elif family in ("arch",):
-            # `--disable-sandbox` FOR THE SAME REASON `arch.py` USES IT: pacman 7 drops privileges to
-            # an `alpm` user that a chroot has no account for, so every download fails with
-            # "switching to sandbox user 'alpm' failed". MEASURED on the arch build: without this the
-            # guest agent was the one package that did not install.
-            _chroot(root, ["pacman", "-S", "--noconfirm", "--needed", "--disable-sandbox",
-                           "qemu-guest-agent"],
-                    step="pacman qemu-guest-agent")
-        else:
-            pm = "apt-get" if family in ("debian",) else ("dnf" if family == "fedora" else "zypper")
-            _chroot(root, [pm, "install", "-y", "qemu-guest-agent"], step=pm + " qemu-guest-agent")
-    except Exception as e:  # noqa: BLE001 - see the docstring: a missing package is a report
-        log("  guest agent: could not install (%s); the daemon will report qga_ready: false" % e)
-        return
-
-    if family == "alpine":
-        link = root / "etc/runlevels/default/qemu-guest-agent"
-        if not link.exists():
-            link.parent.mkdir(parents=True, exist_ok=True)
-            link.symlink_to("/etc/init.d/qemu-guest-agent")
-    else:
-        _sh(root, "systemctl enable qemu-guest-agent 2>/dev/null || true", step="enable qga")
-    log("  guest agent enabled")
-
-
 def _name(root: pathlib.Path, hostname: str) -> None:
     """`hostname easyvm-<distro>`, in the file the init system reads."""
     _write(root, "etc/hostname", hostname + "\n")
@@ -997,7 +958,6 @@ def configure_guest(root: pathlib.Path, *, family: str, distro: str, session: st
     _sudo(root, family)
     _sshd(root, family)
     _enable_sshd(root, family)
-    _guest_agent(root, family)
     _name(root, hostname)
     _locale_and_zone(root, family)
     _systemd_network(root)

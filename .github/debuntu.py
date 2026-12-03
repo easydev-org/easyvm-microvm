@@ -265,7 +265,7 @@ def build(work: pathlib.Path, image_ref: str, prefix: str, *, desktop: bool) -> 
     # too for every family; doing it here means ONE transaction and a failure that fails the build
     # rather than a `qga_ready: false` discovered at run time.
     packages = [kernel_pkg, "initramfs-tools", "udev", "systemd-sysv",
-                "e2fsprogs", "openssh-server", "qemu-guest-agent"]
+                "e2fsprogs", "openssh-server"]
     if desktop:
         # THE SESSION'S OWN PACKAGES ARE THE CALLER'S, and for debian that is one list: xfce.
         packages += ["xfce4", "xfce4-terminal", "lightdm"]

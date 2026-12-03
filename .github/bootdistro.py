@@ -25,7 +25,7 @@ root, installing its own packages and creating its own account with its own `use
     ---------------------------------    ------------------------------------------
     unpack the vendor tree               install packages              (its package manager)
     write the boot hook (a file)          create vmuser + password      (`useradd`)
-    hostname, locale, DNS, sshd config    enable sshd + qemu-guest-agent
+    hostname, locale, DNS, sshd config    enable sshd
     mke2fs -d the tree into a disk        flush + power off
     boot the disk
 
@@ -311,8 +311,7 @@ def bootstrap_script(distro: str, spec: dict) -> str:
         enable = ("rc-update add hostname boot 2>/dev/null || true\n"
                   "rc-update add networking boot 2>/dev/null || true\n"
                   "rc-update add sshd default 2>/dev/null || true\n"
-                  "rc-update add qemu-guest-agent default 2>/dev/null || true\n"
-                  "hostname -F /etc/hostname 2>/dev/null || true\n")
+                                    "hostname -F /etc/hostname 2>/dev/null || true\n")
         mkuser = ("id %s >/dev/null 2>&1 || adduser -D -s /bin/ash %s\n"
                   "echo '%s:%s' | chpasswd\n"
                   "echo 'root:%s' | chpasswd\n" % (USER, USER, USER, PASSWORD, PASSWORD))
@@ -320,9 +319,8 @@ def bootstrap_script(distro: str, spec: dict) -> str:
                   "> /etc/profile.d/locale.sh\n")
     elif boot_family == "runit":
         # VOID: runit. Enable by symlinking the service into /var/service. sshd is `sshd`, qga is
-        # `qemu-guest-agent`; a missing service is not fatal for the build.
         enable = ("mkdir -p /var/service\n"
-                  "for svc in sshd qemu-guest-agent; do "
+                  "for svc in sshd; do "
                   "[ -d /etc/sv/$svc ] && ln -sf /etc/sv/$svc /var/service/$svc; done\n"
                   "sv up sshd 2>/dev/null || true\n")
         mkuser = ("id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s\n"
@@ -338,7 +336,7 @@ def bootstrap_script(distro: str, spec: dict) -> str:
         enable = ("systemctl enable ssh.socket 2>/dev/null || true\n"
                   "systemctl enable ssh.service 2>/dev/null || "
                   "systemctl enable sshd.service 2>/dev/null || true\n"
-                  "systemctl enable qemu-guest-agent 2>/dev/null || true\n")
+                  )
         mkuser = ("id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s\n"
                   "echo '%s:%s' | chpasswd\n"
                   "echo 'root:%s' | chpasswd\n"
@@ -356,7 +354,7 @@ set -ux
 #
 # MEASURED on void-minimal run 46865122443: `xbps-install` exited non-zero because
 #   - `kmod`, `e2fsprogs`, `openssh` were ALREADY installed (the LXC tree ships them), and
-#   - `qemu-guest-agent` WAS NOT IN THE REPOSITORY POOL.
+#   - (example) an optional package WAS NOT IN THE REPOSITORY POOL.
 # Neither is a reason to lose the build: sshd is already there, and a guest agent is optional (the
 # daemon reports qga_ready:false without it). So the install runs with retries for a TRANSIENT failure,
 # and the VERDICT is a fact afterward: does `sshd` exist? If yes the disk is usable, whatever the
