@@ -109,16 +109,17 @@ def _make_disk(work: pathlib.Path, tree_tar: pathlib.Path, out: pathlib.Path, fs
     script = here / "fsmod_make.py"
     host = os.environ.get("HOSTNAME", "")
     cmd = ["docker", "run", "--rm", "--device", "/dev/kvm"]
-    if host:
-        cmd += ["--volumes-from", host]
-    # = ALSO BIND THE WORK DIR EXPLICITLY ===============================================
+    # = `--volumes-from` IS THE MOUNT, NOT AN EXTRA `-v` ================================
     #
-    # `--volumes-from` inherits this container's volumes AND bind mounts (that is how the sd-linux
-    # proof-of-concept passes the disk), but if this job runs on a plain runner where the workspace is
-    # NOT a named volume it can come up empty. Binding the work dir to the SAME absolute path makes the
-    # paths below correct whether `--volumes-from` caught it or not; a duplicate mount at the same
-    # target is a harmless override.
-    cmd += ["-v", "%s:%s" % (work, work)]
+    # MEASURED on debian-minimal 86803ff: `fsmod_make.py` was "[Errno 2] No such file" INSIDE the
+    # container. The cause was an explicit `-v <work>:<work>`: `<work>` is `/__w/...` inside THIS job
+    # container, but the docker daemon runs on the HOST, where `/__w/...` does not exist - so the bind
+    # was an EMPTY host path shadowing the real one. `--volumes-from $HOSTNAME` reuses this container's
+    # ACTUAL mounts (where `/__w/...` IS `/home/runner/work` on the host), which is exactly how the
+    # sd-linux proof-of-concept passes the workspace. So the volumes-from IS the mount; no `-v`.
+    if not host:
+        raise SystemExit("agentdisk: no HOSTNAME to --volumes-from; cannot mount the work dir")
+    cmd += ["--volumes-from", host]
     # THE IMAGE'S ENTRYPOINT IS `easyfsmod` (its CLI); override it so we run OUR script with python3.
     cmd += ["--entrypoint", "python3", image, str(script),
             "--work", str(work), "--tree", str(tree_tar),
