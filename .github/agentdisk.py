@@ -62,16 +62,27 @@ def say(msg: str) -> None:
 
 
 def _tar_tree(tree: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
-    """Pack the guest tree into ONE tar (files only - no device nodes, the guest makes its own).
+    """Pack the guest tree into ONE tar (keep the mount dirs, drop device NODES).
 
     `tar -cf` from INSIDE the tree so paths are `./etc/...` and extract to `/mnt` lands them at
-    `/mnt/etc/...`. `--numeric-owner` keeps root:root from the build host. A stray device node from a
-    previous tree would make the tar unextractable in the appliance; the build never adds one.
+    `/mnt/etc/...`. `--numeric-owner` keeps root:root from the build host.
+
+    = KEEP `dev`/`proc`/`sys` AS EMPTY DIRS; DROP ONLY THEIR CONTENTS ===================
+    #
+    # MEASURED on alpine-minimal d059a96: the console showed `can't open /dev/tty1` /
+    # `/dev/ttyS0` over and over. `--exclude=./dev` removed the DIRECTORY too, so the kernel's
+    # `CONFIG_DEVTMPFS_MOUNT` had nowhere to mount devtmpfs and the guest had NO /dev - getty (and
+    # the agent) could not open anything. systemd distros hide this (systemd makes the mountpoint),
+    # OpenRC/runit do not. So `dev`/`proc`/`sys` stay as EMPTY directories; only their stale device
+    # NODES (which carry the build host's major/minor and are wrong in the guest) are excluded.
     """
     if dest.exists():
         dest.unlink()
+    for d in ("dev", "proc", "sys"):
+        (tree / d).mkdir(parents=True, exist_ok=True)
     subprocess.run(["tar", "-cf", str(dest), "--numeric-owner", "--owner=0", "--group=0",
-                    "--exclude=./dev", "-C", str(tree), "."], check=True)
+                    "--exclude=./dev/*", "--exclude=./proc/*", "--exclude=./sys/*",
+                    "-C", str(tree), "."], check=True)
     say("tar: %s (%.0f MiB)" % (dest.name, dest.stat().st_size / 1048576))
     return dest
 
