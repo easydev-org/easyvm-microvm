@@ -86,7 +86,7 @@ FLAKE = r'''{
     # A branch ref (`nixos-unstable`) is resolved through api.github.com, which is rate-limited in CI.
     # A plain release TAG tarball needs no API call - it is one download from codeload - so the flake
     # lock resolves deterministically. `nixos-24.11` is a stable release branch tag.
-    nixpkgs.url = "https://github.com/NixOS/nixpkgs/archive/refs/tags/nixos-24.11.tar.gz";
+    nixpkgs.url = "https://github.com/NixOS/nixpkgs/archive/refs/heads/nixos-24.11.tar.gz";
   };
 
   outputs = { self, nixpkgs }:
