@@ -380,7 +380,9 @@ def configure(root: pathlib.Path, hostname: str, user: str, password: str) -> No
     text = mp.read_text(errors="replace") if mp.exists() else ""
     if ("\n" + user + ":") not in ("\n" + text) and not text.startswith(user + ":"):
         # uid 1000, gid 1000, class empty: name:pass:uid:gid:class:change:expire:gecos:home:shell
-        text += "%s:%s:1000:1000::0:0:EasyVM User:%s:/bin/sh\n" % (user, hashed, home)
+        # `change` is the last-change time (epoch); 0 means "must change at next login", which makes a
+        # non-interactive PAM login FAIL. Set a real past time, and `expire`=0 (never expires).
+        text += "%s:%s:1000:1000::1700000000:0:EasyVM User:%s:/bin/sh\n" % (user, hashed, home)
         mp.write_text(text)
     pw = root / "etc/passwd"
     if pw.exists():
@@ -519,7 +521,7 @@ def main() -> int:
     # --- 2. the configuration ---------------------------------------------------------
     configure(root, hostname=os.environ.get("EASYVM_HOSTNAME", "easyvm-freebsd"),
               user=os.environ.get("EASYVM_USER", "vmuser"),
-              password=os.environ.get("EASYVM_PASSWORD", "vmpass"))
+              password=os.environ.get("EASYVM_PASSWORD", "admin1"))
 
     # --- 3. the disk: BUILT BY A FREEBSD APPLIANCE, CONFIGURED OVER easyvm-agent ----
     # = NO HOST makefs ANY MORE =========================================================
