@@ -1,53 +1,43 @@
 #!/usr/bin/env python3
-"""easyvm — build a distribution's root filesystem by BOOTING it, not by chroot.
+"""easyvm — build a distribution's disk with an APPLIANCE, then configure it over easyvm-agent.
 
     DISTRO=debian python3 .github/bootdistro.py --work /work
 
 = WHAT THIS IS, AND WHAT IT REPLACES ================================================
 
-`pkgdistro.py` builds the seven package-manager distributions (alpine, void, void-musl, debian,
-fedora, ubuntu, opensuse) by unpacking the vendor tree and running its package manager under
-`chroot` ON THE HOST. Every special case in that file is a symptom of the pretence:
+`pkgdistro.py` built these distributions by unpacking the vendor tree and running its package manager
+under `chroot` ON THE HOST, then `mke2fs -d` the tree and BOOT so a fetched `easyvm-bootstrap.sh` could
+install packages and power off. The boot-and-poweroff half left filesystems dirty and made a failure an
+opaque "the bootstrap failed".
 
-    /etc/mtab written by hand     pacman/libmount parses it, and an empty one refuses every transaction
-    pacman --disable-sandbox      pacman 7 drops to an `alpm` user the chroot has no account for
-    pacman-key --init             gpg needs /dev/null the tree does not have
-    device_nodes()                gpg wants /dev/null before it can verify anything
-    build_resolver()              the chroot cannot see the host's resolver
+This builder splits the two kinds of work by WHO CAN DO IT:
 
-None of those exist on a REAL machine. So — exactly as `archboot.py` now does for arch — the guest
-is BOOTED and does its own work: it fetches `easyvm-bootstrap.sh` from the bridge and runs it as
-root, installing its own packages and creating its own account with its own `useradd`.
+    FILES     the appliance writes them. `.github/fsmod_make.py` runs INSIDE `easyfsmod:debian` (a
+              debian appliance microvm with its own kernel + mkfs), mkfs the target and extracts a tar
+              of the tree into it. NO guest command runs - a filesystem write, done by the matching
+              OS's own tools. This replaces host `mke2fs -d`.
+    COMMANDS  the guest runs them, ONCE, on its first boot, driven step by step over easyvm-agent HTTP
+              (`.github/agentdisk.py`). The agent binary + unit are already in the tree (files), so the
+              guest starts it at boot with no account, no sshd and no fetch.
 
-= THE SPLIT: FILE WRITES HERE, COMMANDS IN THE GUEST ================================
+= THE SPLIT ========================================================================
 
-    HERE (host, no chroot, no mount)     THE GUEST (its own root, its own /proc)
-    ---------------------------------    ------------------------------------------
-    unpack the vendor tree               install packages              (its package manager)
-    write the boot hook (a file)          create vmuser + password      (`useradd`)
-    hostname, locale, DNS, sshd config    enable sshd + qemu-guest-agent
-    mke2fs -d the tree into a disk        flush + power off
-    boot the disk
+    HERE (host, no chroot, no mount)          THE APPLIANCE          THE GUEST (its own root)
+    ---------------------------------------   --------------------   -----------------------------
+    unpack the vendor tree                    mkfs ext4/btrfs/xfs    install packages (own manager)
+    write EVERY guest fact as a FILE          tar -xf the tree       create vmuser (own useradd)
+      (hostname, locale, DNS, sshd, network)                         ssh-keygen -A, enable sshd
+    inject easyvm-agent binary + unit                                remove easyvm-agent, marker
 
-`guestcfg.configure_guest` CANNOT be called here: it runs `useradd`, `chpasswd` and `ssh-keygen`
-inside a `chroot`, which is the very thing this builder removes. So the account and the package
-install move into the bootstrap script, and only the PURE FILE facts stay host-side.
+`guestcfg.configure_guest` CANNOT be called here: it runs `useradd`, `chpasswd` and `ssh-keygen` inside
+a `chroot`, which is the very thing this builder removes. So the account + package install move into
+the boot-phase agent steps, and only the PURE FILE facts stay host-side.
 
 = THE NAME =========================================================================
 
-Every layer is `easyvm-bootstrap.sh`:
-
-    <work>/shared/easyvm-bootstrap.sh     written here, before the boot
-    /tmp/easyvm-bootstrap.sh             fetched by the guest's oneshot
-    easyvm-bootstrap.service             the oneshot (or /etc/rc.local on a BSD)
-    /var/lib/easyvm-bootstrapped         the marker that skips a second run
-    EASYVM-BOOTSTRAP-DONE / -SKIPPED     the console line the caller waits for
-
-= THE CIRCUIT BREAKER ==============================================================
-
-A guest that finds NO script (HTTP 404) prints `EASYVM-BOOTSTRAP-SKIPPED` and does nothing. This
-builder always writes the script, so a SKIP means the share is not being served — `seedboot.run`
-refuses it with `allow_skip=False` (the default), because a disk that installed nothing is unusable.
+`/var/lib/easyvm-bootstrapped` is the marker that records "these commands already ran", so the install
+boot does not repeat them. The agent is how the host runs them, one `/exec` at a time, reading each
+command's own output and stopping at the first non-zero.
 """
 from __future__ import annotations
 
@@ -62,6 +52,8 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import seedboot
+import agentboot
+import agentdisk
 from guestcfg import BRIDGE, USER, fetch_tarball, lxc_rootfs_url
 from easyvm.asyncvm import AsyncEasyVM
 from easyvm.rootfs import unpack_image
@@ -168,18 +160,23 @@ def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
     prefix = spec["prefix"]
     boot_family = init_family(distro, spec)
 
-    # THE BOOT HOOK FIRST. It must exist before `mke2fs -d` snapshots the tree into the disk.
+    # = ARM THE easyvm-agent, NOT A FETCH-AND-RUN BOOTSTRAP =============================
+    #
+    # The guest is no longer booted with a share to fetch `easyvm-bootstrap.sh` from, and it no longer
+    # powers itself off after a scripted install. Instead the agent binary + its unit are written into
+    # the tree (a FILE), the guest is booted ONCE, and the prepare host drives the bootstrap step by
+    # step over `vm.agent("/exec", ...)`. So the boot hook is the AGENT, and the per-family network
+    # facts it needs (a static address the daemon can dial on the tap, DNS=172.30.0.1) are written
+    # below exactly as before.
     if boot_family == "systemd":
         seedboot.ensure_network(tree)
     elif boot_family == "openrc" and distro == "alpine":
         # ALPINE ASKS FOR ITS LEASE ITSELF (already written below); nothing systemd to add.
         pass
-    seedboot.arm(tree, url="http://%s:%s/shared/easyvm-bootstrap.sh"
-                 % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), family=boot_family)
     # A RUNIT GUEST NEEDS A PERSISTENT NETWORK STEP (no networkd to re-apply a .network file each boot).
     if boot_family == "runit":
         seedboot.arm_runit_net(tree)
-    say("boot hook written (family=%s)" % boot_family)
+    say("network facts written (family=%s)" % boot_family)
 
     # = A REAL /etc/machine-id, OR FEDORA RUNS `systemctl preset-all` AND DISABLES OUR UNIT ====
     #
@@ -290,6 +287,88 @@ def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
 
 # ----------------------------------------------------------------------------- the script
 
+def _agent_teardown_snippet(boot_family: str) -> str:
+    """Disable AND remove easyvm-agent from the disk, per init system.
+
+    The agent is how the PREPARE boot is driven; the published image must not carry it (root, port
+    47590, Restart=always). `disable` stops it at boot, and the binary/unit are removed so a stale
+    enable symlink or unit cannot start it. That removal of files is a plain file operation in the
+    guest, which is where it must happen - the unit is per-init and only the guest's own tool knows.
+    """
+    if boot_family == "openrc":
+        return ("rc-update del easyvm-agent default 2>/dev/null || true; "
+                "rm -f /etc/init.d/easyvm-agent /etc/runlevels/*/easyvm-agent "
+                "/usr/local/bin/easyvm-agent")
+    if boot_family == "runit":
+        return ("rm -f /etc/runit/runsvdir/default/easyvm-agent /var/service/easyvm-agent "
+                "/etc/sv/easyvm-agent/run /usr/local/bin/easyvm-agent; "
+                "rm -rf /etc/sv/easyvm-agent")
+    # systemd: DISABLE (not `--now` - the running agent must survive to receive /shutdown) + remove
+    # unit, drop-ins and binary. `rm` unlinks the running binary's inode; the process keeps running.
+    return ("systemctl disable easyvm-agent 2>/dev/null || true; "
+            "rm -f /usr/local/lib/systemd/system/easyvm-agent.service "
+            "/usr/local/lib/systemd/system/multi-user.target.wants/easyvm-agent.service "
+            "/etc/systemd/system/multi-user.target.wants/easyvm-agent.service "
+            "/usr/local/bin/easyvm-agent; true")
+
+
+def _account_enable_locale(distro: str, spec: dict) -> tuple[str, str, str]:
+    """The per-INIT-SYSTEM (mkuser, enable, locale) shell snippets, shared by the script and the agent.
+
+    The unit/service name and the enable command are the INIT's, not the package manager's, and getting
+    them wrong starts nothing. Kept in ONE function so `bootstrap_script` (the BSD/reference path) and
+    `agentdisk` (the Linux step path) can never drift apart.
+    """
+    boot_family = init_family(distro, spec)
+    if boot_family == "openrc":
+        # ALPINE: OpenRC. `rc-update add` is what `systemctl enable` is for systemd.
+        enable = ("rc-update add hostname boot 2>/dev/null || true\n"
+                  "rc-update add networking boot 2>/dev/null || true\n"
+                  "rc-update add sshd default 2>/dev/null || true\n"
+                  "rc-update add qemu-guest-agent default 2>/dev/null || true\n"
+                  "hostname -F /etc/hostname 2>/dev/null || true\n")
+        mkuser = ("id %s >/dev/null 2>&1 || adduser -D -s /bin/ash %s\n"
+                  "echo '%s:%s' | chpasswd\n"
+                  "echo 'root:%s' | chpasswd\n" % (USER, USER, USER, PASSWORD, PASSWORD))
+        locale = ("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
+                  "> /etc/profile.d/locale.sh\n")
+    elif boot_family == "runit":
+        # VOID: runit. Enable by symlinking the service into /var/service.
+        enable = ("mkdir -p /var/service\n"
+                  "for svc in sshd qemu-guest-agent; do "
+                  "[ -d /etc/sv/$svc ] && ln -sf /etc/sv/$svc /var/service/$svc; done\n"
+                  "sv up sshd 2>/dev/null || true\n")
+        # THE ACCOUNT MUST EXIST AND HAVE A PASSWORD, PROVEN ON THE GUEST. `useradd -m -s /bin/bash`
+        # can fail on Void (no matching group, or a musl/useradd quirk) and an unchecked failure leaves
+        # `chpasswd` with no user to set.
+        mkuser = ("getent group %s >/dev/null 2>&1 || groupadd -g 1000 %s 2>/dev/null || true\n"
+                  "if ! id %s >/dev/null 2>&1; then "
+                  "useradd -m -g %s -s /bin/bash %s 2>&1 || "
+                  "useradd -m -s /bin/bash %s 2>&1 || adduser -D -s /bin/bash %s 2>&1 || true; fi\n"
+                  "echo '%s:%s' | chpasswd 2>&1 || true\n"
+                  "echo 'root:%s' | chpasswd 2>&1 || true\n"
+                  "usermod -aG wheel %s 2>/dev/null || true\n"
+                  "echo \"eb-user-check: id=$(id %s 2>&1) shadow=$(getent shadow %s 2>/dev/null | cut -d: -f2 | cut -c1-3)\"\n"
+                  % (USER, USER, USER, USER, USER, USER, USER,
+                     USER, PASSWORD, PASSWORD, USER, USER, USER))
+        locale = ("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
+                  "> /etc/profile.d/locale.sh\n")
+    else:
+        # THE SOCKET UNIT FIRST WHERE IT EXISTS: it answers the first connection before ssh.service.
+        enable = ("systemctl enable ssh.socket 2>/dev/null || true\n"
+                  "systemctl enable ssh.service 2>/dev/null || "
+                  "systemctl enable sshd.service 2>/dev/null || true\n"
+                  "systemctl enable qemu-guest-agent 2>/dev/null || true\n")
+        mkuser = ("id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s\n"
+                  "echo '%s:%s' | chpasswd\n"
+                  "echo 'root:%s' | chpasswd\n"
+                  "usermod -aG sudo %s 2>/dev/null || usermod -aG wheel %s 2>/dev/null || true\n"
+                  % (USER, USER, USER, PASSWORD, PASSWORD, USER, USER))
+        locale = ("command -v locale-gen >/dev/null && locale-gen 2>/dev/null || true\n"
+                  "update-locale LANG=en_US.UTF-8 2>/dev/null || true\n")
+    return mkuser, enable, locale
+
+
 def bootstrap_script(distro: str, spec: dict) -> str:
     """The `easyvm-bootstrap.sh` the guest runs as root on its first boot.
 
@@ -315,64 +394,7 @@ def bootstrap_script(distro: str, spec: dict) -> str:
 
     # ENABLE + ACCOUNT, per INIT SYSTEM (not package-manager family): the unit/service name and the
     # enable command are the init's, and getting them wrong starts nothing.
-    boot_family = init_family(distro, spec)
-    if boot_family == "openrc":
-        # ALPINE: OpenRC. `rc-update add` is what `systemctl enable` is for systemd.
-        # HOSTNAME AND NETWORKING IN `boot`, or the prompt is `(none)` and the guest has no address.
-        # MEASURED on run 46857836542: sshd started and the shell answered, but the prompt read
-        # `(none):~$` because nothing applied /etc/hostname. The `boot` runlevel runs before `default`.
-        enable = ("rc-update add hostname boot 2>/dev/null || true\n"
-                  "rc-update add networking boot 2>/dev/null || true\n"
-                  "rc-update add sshd default 2>/dev/null || true\n"
-                  "rc-update add qemu-guest-agent default 2>/dev/null || true\n"
-                  "hostname -F /etc/hostname 2>/dev/null || true\n")
-        mkuser = ("id %s >/dev/null 2>&1 || adduser -D -s /bin/ash %s\n"
-                  "echo '%s:%s' | chpasswd\n"
-                  "echo 'root:%s' | chpasswd\n" % (USER, USER, USER, PASSWORD, PASSWORD))
-        locale = ("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
-                  "> /etc/profile.d/locale.sh\n")
-    elif boot_family == "runit":
-        # VOID: runit. Enable by symlinking the service into /var/service. sshd is `sshd`, qga is
-        # `qemu-guest-agent`; a missing service is not fatal for the build.
-        enable = ("mkdir -p /var/service\n"
-                  "for svc in sshd qemu-guest-agent; do "
-                  "[ -d /etc/sv/$svc ] && ln -sf /etc/sv/$svc /var/service/$svc; done\n"
-                  "sv up sshd 2>/dev/null || true\n")
-        # = THE ACCOUNT MUST EXIST AND HAVE A PASSWORD, PROVEN ON THE GUEST ============
-        #
-        # MEASURED on void-musl-minimal 4b030b0: sshd stayed up and offered password auth, but every
-        # login was `unable to authenticate ... no supported methods remain` - the password was
-        # rejected, which means `vmuser` did not exist or had no password. `useradd -m -s /bin/bash`
-        # can fail on Void (no matching group, or a musl/useradd quirk) and the old line did not check:
-        # a failed `useradd` left `chpasswd` with no user to set, silently. So the account is created
-        # with a group, its existence is VERIFIED, the password is set AND verified, and the result is
-        # printed to the serial console so a failure names itself next run.
-        mkuser = ("getent group %s >/dev/null 2>&1 || groupadd -g 1000 %s 2>/dev/null || true\n"
-                  "if ! id %s >/dev/null 2>&1; then "
-                  "useradd -m -g %s -s /bin/bash %s 2>&1 || "
-                  "useradd -m -s /bin/bash %s 2>&1 || adduser -D -s /bin/bash %s 2>&1 || true; fi\n"
-                  "echo '%s:%s' | chpasswd 2>&1 || true\n"
-                  "echo 'root:%s' | chpasswd 2>&1 || true\n"
-                  "usermod -aG wheel %s 2>/dev/null || true\n"
-                  "echo \"eb-user-check: id=$(id %s 2>&1) shadow=$(getent shadow %s 2>/dev/null | cut -d: -f2 | cut -c1-3)\" >/dev/console\n"
-                  % (USER, USER, USER, USER, USER, USER, USER,
-                     USER, PASSWORD, PASSWORD, USER, USER, USER))
-        locale = ("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
-                  "> /etc/profile.d/locale.sh\n")
-    else:
-        # THE SOCKET UNIT FIRST WHERE IT EXISTS: it answers the first connection before the desktop or
-        # anything else is ready.
-        enable = ("systemctl enable ssh.socket 2>/dev/null || true\n"
-                  "systemctl enable ssh.service 2>/dev/null || "
-                  "systemctl enable sshd.service 2>/dev/null || true\n"
-                  "systemctl enable qemu-guest-agent 2>/dev/null || true\n")
-        mkuser = ("id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s\n"
-                  "echo '%s:%s' | chpasswd\n"
-                  "echo 'root:%s' | chpasswd\n"
-                  "usermod -aG sudo %s 2>/dev/null || usermod -aG wheel %s 2>/dev/null || true\n"
-                  % (USER, USER, USER, PASSWORD, PASSWORD, USER, USER))
-        locale = ("command -v locale-gen >/dev/null && locale-gen 2>/dev/null || true\n"
-                  "update-locale LANG=en_US.UTF-8 2>/dev/null || true\n")
+    mkuser, enable, locale = _account_enable_locale(distro, spec)
 
     return """#!/bin/sh
 # easyvm-bootstrap.sh — written by bootdistro.py, run INSIDE the guest as root on its first boot.
@@ -437,65 +459,43 @@ async def build(work: pathlib.Path, distro: str) -> None:
     tree = unpack_source(work, distro, spec)
     write_files(tree, distro, spec)
 
-    # DIAGNOSTIC: confirm the systemd hook is in the tree and enabled, so a guest that ignores it can be
-    # told apart from one whose fetch failed.
-    if init_family(distro, spec) == "systemd":
-        unit = tree / "etc/systemd/system/easyvm-bootstrap.service"
-        want = tree / "etc/systemd/system/multi-user.target.wants/easyvm-bootstrap.service"
-        say("systemd unit present=%s enabled=%s (wants is %s)"
-            % (unit.exists(), want.exists() or want.is_symlink(),
-               "symlink" if (tree/"etc/systemd/system/multi-user.target.wants").is_symlink() else "dir"))
-
-    # = THE BOOTSTRAP IS ALSO ON THE DISK, FOR A GUEST THAT CANNOT FETCH =================
+    # = INJECT easyvm-agent: THE BOOT HOOK IS NOW THE AGENT, A FILE IN THE TREE =========
     #
-    # MEASURED on void-minimal run 46864577505: `/opt/easyvm-bootstrap.sh` was NOT in the disk, so
-    # the hook's local fallback could not fire and the guest retried fetch 30 times to code=000. The
-    # copy must be written BEFORE `mke2fs -d` snapshots the tree - `seedboot.run` writes it only to the
-    # live `tree` directory, which is too late. So it is written here, from the same script text.
-    script = bootstrap_script(distro, spec)
-    local = tree / "opt/easyvm-bootstrap.sh"
-    local.parent.mkdir(parents=True, exist_ok=True)
-    local.write_text(script)
-    local.chmod(0o755)
+    # The guest starts easyvm-agent at boot from this unit; the prepare host then drives the package
+    # install / account / ssh-keygen step by step over `vm.agent("/exec")`. The binary is fetched once
+    # (pure static), and the unit is per-family. No fetch, no share, no poweroff script.
+    family = spec.get("family") or distro
+    binary = agentboot.agent_binary(work, os_name=("freebsd" if family == "bsd" else "linux"))
+    agentboot.inject(tree, family=init_family(distro, spec), binary=binary)
 
-    # THE DISK, FROM THE DIRECTORY. `-d` is ext4's own "populate from a tree" - no mount anywhere.
     raw = work / (prefix + ".raw")
-    run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
-         str(raw), "131072M"], step="mke2fs")
-
-    # BOOT IT, LET THE GUEST RUN easyvm-bootstrap.sh, AND WAIT FOR THE MARKER.
     vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
                      work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
-    await seedboot.run(
-        vm, work, tree=tree, disk=raw.name,
+    # POPULATE THE DISK WITH THE APPLIANCE, BOOT ONCE, RUN THE BOOTSTRAP OVER THE AGENT.
+    # `args` names the machine and kernel (NOT the drive - agentdisk adds it): the same microvm the
+    # old flow used, so booting is unchanged; what changed is that the disk was written by an appliance
+    # (the target's own filesystem tools) and the guest's commands run over easyvm-agent HTTP.
+    await agentdisk.build_and_boot(
+        vm, work, tree=tree, disk=raw.name, distro=distro, spec=spec,
         args=[
             "-machine", MACHINE, "-cpu", "Skylake-Client-v4", "-smp", "4", "-m", "2048",
             "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
             "-device", "virtio-serial-device",
             "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
             "-serial", "file:console.log",
-            "-drive", "file=%s,if=none,format=raw,discard=unmap,id=target" % raw.name,
-            "-device", "virtio-blk-device,drive=target",
             "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
             "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
             "-kernel", kernel.name,
             "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
         ],
-        script=script, family=init_family(distro, spec),
-        boot_marker="Linux version",
-        allow_skip=False,
-        # FEDORA'S SYSTEMD DOES NOT RUN THE UNIT; the fallback_login trigger is kept but DISABLED while
-        # the real cause is found - enabling it autologins root and skips the `login:` prompt the
-        # walkthrough waits for. See `.github/seedboot.py arm_systemd`.
-        fallback_login=False)
+        fs="ext4", size_gib=128, boot_marker="Linux version")
 
-    # PUBLISH THE SPARSE RAW AS A ZSTD STREAM, for the same reason `archboot` does: `push` sends the
-    # APPARENT size, and a 16 GiB sparse disk is 16 GiB of zeros on the wire. `oci.pull` turns a
-    # `*.zst` layer back into the plain sparse disk with `zstd -d --sparse`.
+    # PUBLISH THE SPARSE RAW AS A ZSTD STREAM: `push` sends the APPARENT size, so a 128 GiB sparse disk
+    # must be compressed; `oci.pull` unfolds a `.zst` back into the sparse disk.
     allocated = raw.stat().st_blocks * 512 / 1048576
-    say("compressing %s (%.0f MiB allocated of 16 GiB sparse) -> .zst" % (raw.name, allocated))
+    say("compressing %s (%.0f MiB allocated of 128 GiB sparse) -> .zst" % (raw.name, allocated))
     packed = raw.with_name(raw.name + ".zst")
-    run(["zstd", "-T0", "-12", "-q", "-f", "-o", str(packed), str(raw)], step="zstd")
+    agentdisk.pack_sparse(raw, packed)
     seedboot.assert_published_size(packed)
     raw.unlink()
     say("done: %s (%.0f MiB allocated, %.0f MiB on the wire)"

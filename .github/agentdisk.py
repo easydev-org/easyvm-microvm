@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""easyvm — build a guest disk with an APPLIANCE + run its first boot through easyvm-agent.
+
+= WHAT THIS REPLACES, AND WHY =========================================================
+
+The old flow wrote the tree with host `mke2fs -d` and then booted the guest so a fetched
+`easyvm-bootstrap.sh` could `apt-get`/`useradd`/`ssh-keygen` and power off. The BOOT-and-poweroff half
+is what left UFS dirty on FreeBSD and what made a per-distribution failure into an opaque "the
+bootstrap failed".
+
+This flow splits the two kinds of work by WHO CAN DO IT:
+
+    FILES        the appliance writes them. `.github/fsmod_make.py` (inside `easyfsmod:<os>`) mkfs the
+                 target with the appliance's own mkfs/newfs and extracts a tar of the tree into it.
+                 NO guest command runs - it is a filesystem write, exactly as `mke2fs -d` was, but done
+                 by the matching OS's own tools (Linux appliance for ext4/btrfs/xfs, FreeBSD for UFS2).
+    COMMANDS     the guest runs them, ONCE, on its first boot, driven step by step over easyvm-agent
+                 HTTP. The agent binary and its unit are already in the tree (a FILE), so the guest
+                 starts it at boot with no account, no sshd and no fetch.
+
+= THE MECHANISM ========================================================================
+
+`build_and_boot`:
+    1. tar the tree, `docker run ... easyfsmod:<os> fsmod_make.py` -> a populated 128 GiB sparse disk.
+    2. boot it via the daemon; the tree's easyvm-agent unit starts the agent at 172.30.0.2:47590.
+    3. drive `vm.agent("/exec", ...)` one bootstrap step at a time - package install, useradd,
+       ssh-keygen -A, enable sshd - each checked before the next.
+    4. `vm.agent("/shutdown")`, then convert/copy the disk to a sparse `.raw.zst` and publish it.
+
+The prepare CONTAINER needs `--device /dev/kvm --volume /var/run/docker.sock` so the `docker run`
+above gets KVM and can see the shared volume (`--volumes-from`).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+
+import agentboot
+import seedboot
+
+# THE APPLIANCE IMAGE PER TARGET FILESYSTEM. A Linux target is edited by the Debian appliance (its own
+# e2fsprogs/btrfs/xfs), a UFS2 target by the FreeBSD appliance (its own newfs/fsck). Asking the wrong
+# one is a clear error, not a silent wrong filesystem.
+APPLIANCE_IMAGE = {
+    "ext4": "ghcr.io/easydev-org/easyfsmod:debian",
+    "btrfs": "ghcr.io/easydev-org/easyfsmod:debian",
+    "xfs": "ghcr.io/easydev-org/easyfsmod:debian",
+    "ufs": "ghcr.io/easydev-org/easyfsmod:freebsd",
+    "ufs2": "ghcr.io/easydev-org/easyfsmod:freebsd",
+}
+
+
+def say(msg: str) -> None:
+    print("agentdisk: %s" % msg, flush=True)
+
+
+def _tar_tree(tree: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
+    """Pack the guest tree into ONE tar (files only - no device nodes, the guest makes its own).
+
+    `tar -cf` from INSIDE the tree so paths are `./etc/...` and extract to `/mnt` lands them at
+    `/mnt/etc/...`. `--numeric-owner` keeps root:root from the build host. A stray device node from a
+    previous tree would make the tar unextractable in the appliance; the build never adds one.
+    """
+    if dest.exists():
+        dest.unlink()
+    subprocess.run(["tar", "-cf", str(dest), "--numeric-owner", "--owner=0", "--group=0",
+                    "--exclude=./dev", "-C", str(tree), "."], check=True)
+    say("tar: %s (%.0f MiB)" % (dest.name, dest.stat().st_size / 1048576))
+    return dest
+
+
+def _make_disk(work: pathlib.Path, tree_tar: pathlib.Path, out: pathlib.Path, fs: str,
+               size_gib: int) -> None:
+    """Create + populate the target disk by RUNNING the easyfsmod runtime image.
+
+    `docker run --rm --device /dev/kvm --volumes-from "$HOSTNAME"` so the appliance's nested qemu has
+    KVM and the container sees this job's volume (the work dir) at the SAME path - which is why every
+    path below is absolute. The runtime image carries qemu + the appliance disk/kernel, so neither is
+    in the step image.
+    """
+    image = APPLIANCE_IMAGE[fs]
+    here = pathlib.Path(__file__).resolve().parent
+    script = here / "fsmod_make.py"
+    host = os.environ.get("HOSTNAME", "")
+    cmd = ["docker", "run", "--rm", "--device", "/dev/kvm"]
+    if host:
+        cmd += ["--volumes-from", host]
+    # = ALSO BIND THE WORK DIR EXPLICITLY ===============================================
+    #
+    # `--volumes-from` inherits this container's volumes AND bind mounts (that is how the sd-linux
+    # proof-of-concept passes the disk), but if this job runs on a plain runner where the workspace is
+    # NOT a named volume it can come up empty. Binding the work dir to the SAME absolute path makes the
+    # paths below correct whether `--volumes-from` caught it or not; a duplicate mount at the same
+    # target is a harmless override.
+    cmd += ["-v", "%s:%s" % (work, work)]
+    # THE IMAGE'S ENTRYPOINT IS `easyfsmod` (its CLI); override it so we run OUR script with python3.
+    cmd += ["--entrypoint", "python3", image, str(script),
+            "--work", str(work), "--tree", str(tree_tar),
+            "--out", str(out), "--fs", fs, "--size-gib", str(size_gib)]
+    say("docker run appliance: %s" % image)
+    r = subprocess.run(cmd, text=True, capture_output=True)
+    if r.returncode != 0:
+        tail = ("\n".join((r.stdout or "").splitlines()[-40:]) + "\n" +
+                "\n".join((r.stderr or "").splitlines()[-40:]))
+        raise SystemExit("agentdisk: appliance disk build failed (%d):\n%s" % (r.returncode, tail))
+    if r.stdout:
+        say(r.stdout.strip().splitlines()[-1])
+
+
+# ----------------------------------------------------------------------------- the agent, over HTTP
+
+async def _agent_exec(vm, line: str, *, timeout: float = 1800.0) -> None:
+    """Run ONE shell line in the guest via easyvm-agent and FAIL if it exits non-zero.
+
+    `vm.agent` proxies to 172.30.0.2:47590 on the tap (the daemon dials its own guest) and returns the
+    agent's own `{code,stdout,stderr}` as `output`. The line is run by the GUEST's own `/bin/sh` in its
+    own root - the target's `apt-get`/`useradd`/`ssh-keygen`, not the appliance's. That is the whole
+    reason the guest is booted once: only its own kernel and libc can run these.
+    """
+    res = await vm.agent("/exec", body={"sh": line, "timeout": int(timeout)}, timeout=timeout + 60)
+    if res.status != 200:
+        raise SystemExit("agentdisk: agent /exec HTTP %d: %s" % (res.status, res.output[:2000]))
+    doc = json.loads(res.output or "{}")
+    code = int(doc.get("code", 0))
+    out = (doc.get("stdout") or "") + (doc.get("stderr") or "")
+    if code != 0:
+        raise SystemExit("agentdisk: step FAILED (code %d): %s\n%s" % (code, line, out[-4000:]))
+    if out.strip():
+        say("  step ok: %s" % line.splitlines()[0][:90])
+
+
+async def _wait_agent(vm, *, budget: int = 600) -> None:
+    """Poll `/healthz` until the guest's easyvm-agent answers (it starts from the tree's unit)."""
+    loops = budget // 3
+    for i in range(loops):
+        try:
+            res = await vm.agent("/healthz", timeout=30)
+            if res.status == 200:
+                say("  easyvm-agent is up")
+                return
+        except Exception:  # noqa: BLE001 - not up yet is expected while the guest boots
+            pass
+        await asyncio.sleep(3)
+    raise SystemExit("agentdisk: easyvm-agent never answered within %ds" % budget)
+
+
+def bootstrap_steps(distro: str, spec: dict) -> list[str]:
+    """The guest commands to run after boot, split from `bootdistro.bootstrap_script`.
+
+    Each entry is ONE `/exec`. They are the two things only the machine can do - install packages with
+    its own manager, create the account with its own useradd - plus `ssh-keygen -A` and enabling sshd.
+    `qemu-guest-agent` is intentionally NOT installed: the daemon reaches the guest through
+    easyvm-agent now, and the package is optional (the daemon reports qga_ready:false without it).
+    """
+    import bootdistro as _bd                      # the per-distro argv, in one place
+    steps: list[str] = []
+    for cmd in spec.get("pre_install") or []:
+        steps.append(" ".join(__import__("shlex").quote(a) for a in cmd))
+    # INSTALL IS TOLERANT, THEN VERIFIED - the same rule the old script had (a package manager's
+    # non-zero for an already-installed package is not a build failure).
+    install = " ".join(spec["install"] + spec["packages"])
+    steps.append("i=0; while [ $i -lt 3 ]; do %s && break; i=$((i+1)); sleep 5; done; "
+                 "command -v sshd >/dev/null 2>&1 || { echo FATAL: no sshd; exit 1; }" % install)
+    # THE ACCOUNT + ENABLE + LOCALE, from the same per-init logic the script used. It returns a shell
+    # snippet; running it as one /exec keeps the per-distro branching in ONE place.
+    mkuser, enable, locale = _bd._account_enable_locale(distro, spec)
+    steps.append(mkuser + enable + locale)
+    # = REMOVE easyvm-agent FROM THE PUBLISHED DISK =====================================
+    #
+    # The agent exists so THIS prepare boot can be driven over HTTP - but it runs as ROOT and listens
+    # on 47590 with `Restart=always`. Leaving it enabled in the published image is an always-on root
+    # HTTP listener with no token, which is exactly the hole the old one-shot bootstrap did not open.
+    # It is disabled AND its binary + unit removed here, at the very end, once nothing else needs it.
+    steps.append(_bd._agent_teardown_snippet(_bd.init_family(distro, spec)))
+    # THE RUN-ONCE MARKER: the guest is configured; the install boot must not re-run any of this.
+    steps.append("mkdir -p /var/lib; touch /var/lib/easyvm-bootstrapped; sync")
+    return steps
+
+
+async def build_and_boot(vm, work: pathlib.Path, *, tree: pathlib.Path, disk: str, distro: str,
+                         spec: dict, args: list[str], fs: str = "ext4",
+                         size_gib: int = 128, boot_marker: str = "Linux version") -> None:
+    """Populate the disk with the appliance, boot once, run the bootstrap over the agent.
+
+    `args` is the qemu argv WITHOUT the disk drive (this adds it) - the caller keeps the machine type
+    and devices it built (`-machine microvm`, `-kernel`, devices). `disk` is the raw filename under
+    `work`.
+    """
+    work = pathlib.Path(work)
+    out = work / disk
+    tree_tar = work / "tree.tar"
+    _tar_tree(tree, tree_tar)
+    _make_disk(work, tree_tar, out, fs, size_gib)
+
+    # = BOOT ONCE, AND LET THE AGENT (already a FILE in the tree) CONFIGURE THE GUEST ==========
+    #
+    # The disk is attached here (the caller's argv names the kernel and devices, not the drive).
+    full = list(args) + ["-drive", "file=%s,if=none,format=raw,discard=unmap,id=target" % disk,
+                         "-device", "virtio-blk-device,drive=target"]
+    say("boot the guest (easyvm-agent starts from the tree's unit)")
+    await vm.launch(disk=disk, args=full, overlay=False, timeout_sec=seedboot.BOOT_BUDGET)
+    await _wait_agent(vm)
+
+    for i, line in enumerate(bootstrap_steps(distro, spec), 1):
+        say("bootstrap %d/%d" % (i, len(bootstrap_steps(distro, spec))))
+        await _agent_exec(vm, line)
+
+    # A CLEAN POWEROFF THROUGH THE AGENT (it replies first, then halts), so the fs is not left dirty.
+    try:
+        await vm.agent("/shutdown", body={}, timeout=20)
+    except Exception:  # noqa: BLE001 - the guest may already be gone
+        pass
+    await asyncio.sleep(5)
+    try:
+        await vm.stop()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def pack_sparse(raw: pathlib.Path, packed: pathlib.Path) -> None:
+    """Compress the sparse raw to a `.zst` stream (the publish layer sends apparent size)."""
+    if packed.exists():
+        packed.unlink()
+    subprocess.run(["zstd", "-T0", "-12", "-q", "-f", "--sparse", "-o", str(packed), str(raw)],
+                   check=True)

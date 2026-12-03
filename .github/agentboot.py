@@ -160,20 +160,35 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
         link.symlink_to("/etc/init.d/easyvm-agent")
         say("injected OpenRC service easyvm-agent (default runlevel, root)")
     elif family == "runit":
-        # VOID: a runit service directory symlinked into /var/service.
+        # VOID: a runit service directory. ENABLED WHERE runsvdir ACTUALLY SCANS, NOT IN THE
+        # `/var/service` SYMLINK: Void ships `/var/service` as a symlink to a directory that does not
+        # exist at build time, so a link written there is followed to a place runsvdir never reads.
+        # `etc/runit/runsvdir/default` is the real directory runsvdir is pointed at.
         svc = tree / "etc/sv/easyvm-agent"
         run = ("#!/bin/sh\n"
                "export AGENT_PORT=%d\n%s"
                "exec %s -port %d 2>&1\n"
                % (port, ("export AGENT_TOKEN=%s\n" % token) if token else "", AGENT_INSTALL, port))
         _write(svc / "run", run, mode=0o755)
-        # `finish` is optional; runit runs `run` under supervise as root.
-        link = tree / "var/service/easyvm-agent"
-        link.parent.mkdir(parents=True, exist_ok=True)
+        real = tree / "etc/runit/runsvdir/default"
+        real.mkdir(parents=True, exist_ok=True)
+        link = real / "easyvm-agent"
         if link.is_symlink() or link.exists():
             link.unlink()
         link.symlink_to("/etc/sv/easyvm-agent")
-        say("injected runit service easyvm-agent (/var/service, root)")
+        # Repoint a dangling `/var/service` at the real dir so `/var/service/<svc>` finds it too.
+        var = tree / "var/service"
+        if var.is_symlink():
+            tgt = os.readlink(var)
+            if not (tree / tgt.lstrip("/")).exists():
+                var.unlink()
+                var.symlink_to("/etc/runit/runsvdir/default")
+        elif var.is_dir():
+            l2 = var / "easyvm-agent"
+            if l2.is_symlink() or l2.exists():
+                l2.unlink()
+            l2.symlink_to("/etc/sv/easyvm-agent")
+        say("injected runit service easyvm-agent (etc/runit/runsvdir/default, root)")
     else:
         raise SystemExit("agentboot: unknown family %r" % family)
 
