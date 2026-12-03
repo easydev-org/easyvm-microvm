@@ -84,7 +84,8 @@ jobs:
           import pathlib, subprocess
           from guestfs import Editor
 
-          work = pathlib.Path("/work")
+          import os
+          work = pathlib.Path(os.environ.get("EASYVM_WORK", "/work"))
 
           # = A SMALL EMPTY TARGET, made host-side because it is a FILE and not a machine =====
           target = work / "target.qcow2"
@@ -104,13 +105,14 @@ jobs:
               for line in ops:
                   status, out = ed.run(line)
                   assert status == 0, "op failed (%d): %s\n%s" % (status, line, out[-2000:])
-              ed.close("/work/edited.raw", format="raw", size_gib=128)
+              edited = work / "edited.raw"
+              ed.close(edited, format="raw", size_gib=128)
 
           # = SECOND BOOT: mount the RAW and read the file back ===============================
           # A fresh Editor over the SAME raw proves the change is ON THE DISK, not in memory: the
           # filesystem must mount and `hello.txt` must say what the first boot wrote.
           with Editor(work, appliance="linux") as ed:
-              ed.open("/work/edited.raw", format="raw")
+              ed.open(edited, format="raw")
               status, out = ed.run("mkdir -p /mnt && mount /dev/vdb /mnt && cat /mnt/hello.txt")
               print("read back:", out.strip())
               assert status == 0, "second mount failed: %s" % out[-2000:]
