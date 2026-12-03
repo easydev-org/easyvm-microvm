@@ -238,6 +238,22 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(seconds, "the console says %r" % wanted) as step:
             await wait_console(step, console, wanted)
 
+    # = THE STRONG CHECK: THE GUEST'S OWN sshd ANSWERS AND RUNS A COMMAND ==================
+    #
+    # A console that prints `login:` proves the kernel came up; it does NOT prove the machine is
+    # reachable and usable. So after the console waits we WAIT FOR SSH and then RUN A REAL COMMAND in
+    # the guest over it - the daemon dials the guest's sshd, logs in as vmuser with the password the
+    # guest configured, and executes `id -un; uname -srm`. A non-zero status or empty answer FAILS the
+    # leg. This is "the agent is communicable", measured by the same path every later stage uses.
+    from easyvm import SSH
+    creds = SSH(user='vmuser', password='admin1')
+    async with budget(300, "sshd answers and runs a command") as step:
+        await vm.wait_ssh(step, ssh=creds)
+        res = await vm.ssh("id -un; uname -srm", ssh=creds, timeout=60)
+        log_step("ssh", "status=%d output=%r" % (res.status, (res.output or "").strip()[:200]))
+        assert res.status == 0, "sshd ran the command but exited %d: %r" % (res.status, res.output)
+        assert (res.output or "").strip(), "sshd answered but returned no output"
+
     # A GUEST AT A PROMPT FOR A WHILE, so the recording is a machine that stayed up rather than a
     # boot log that scrolled past.
     async with budget(SETTLE_SECONDS + 5, "sit at the console") as step:
