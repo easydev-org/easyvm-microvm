@@ -310,20 +310,32 @@ def _display_manager(root: pathlib.Path, desktop: str) -> None:
         "#!/bin/sh\n"
         "# Wait for the session's Wayland socket, then print the marker the walk asserts on.\n"
         'U=%s; RUNTIME=/run/user/$(id -u "$U")\n'
+        # = WAYLAND FIRST, X11 ONLY AFTER A FULL WAYLAND WAIT - NOT X11-WINS-THE-RACE =====
+        #
+        # MEASURED: GNOME ran mutter AS A WAYLAND SERVER (`Using Wayland display name 'wayland-0'`,
+        # `GDM session Type=wayland`), yet this marker printed `socket=x11`. The reason: GDM's GREETER
+        # opens an Xwayland X socket (X0/X1) BEFORE the user's Wayland session creates `wayland-0`, and
+        # the loop below used to accept the FIRST socket it saw - so it grabbed the greeter's X11 and
+        # broke before wayland-0 appeared. GNOME has deprecated X11; a marker that says x11 for a real
+        # Wayland session is a false negative that fails a working desktop.
+        #
+        # SO THE WAIT IS SPLIT: for most of the budget, ONLY a wayland-* socket satisfies the loop. Only
+        # after that (a genuinely X11 session like `startplasma-x11`, which NEVER makes a wayland
+        # socket) does an X11 socket count, and only then is the value `x11`. This keeps plasma passing
+        # AND stops GNOME being mislabelled.
         "i=0\n"
         "while [ $i -lt 3000 ]; do\n"
         "  WL=\n"
         "  for f in \"$RUNTIME\"/wayland-*; do case \"$f\" in *.lock) continue;; esac; "
         "[ -S \"$f\" ] && { WL=${f##*/}; break; }; done\n"
         "  [ -n \"$WL\" ] && break\n"
-        # = PLASMA IS X11 HERE (`startplasma-x11`): no Wayland socket will EVER appear =====
-        # MEASURED on plasma run: dm-capture waited 300 s for a wayland-* socket that a startplasma-x11
-        # session never creates. So an X11 socket on the DM's seat is accepted too, and `WL` becomes
-        # `x11` (the marker is just the session name for plasma, so the value does not matter).
-        "  for x in /tmp/.X11-unix/X*; do [ -S \"$x\" ] && { WL=x11; break; }; done\n"
-        "  [ -n \"$WL\" ] && break\n"
         "  i=$((i+1)); sleep 0.1\n"
         "done\n"
+        "if [ -z \"$WL\" ]; then\n"
+        "  # NO WAYLAND AFTER THE FULL WAIT: accept an X11 socket (plasma startplasma-x11, or a real\n"
+        "  # Xorg fallback), and report `x11`.\n"
+        "  for x in /tmp/.X11-unix/X*; do [ -S \"$x\" ] && { WL=x11; break; }; done\n"
+        "fi\n"
         "if [ -z \"$WL\" ]; then\n"
         "  echo 'dm-capture: no wayland socket; diagnostics:' >&2\n"
         "  echo \"  /run/user: $(ls -d /run/user/* 2>/dev/null | tr '\\n' ' ')\" >&2\n"
