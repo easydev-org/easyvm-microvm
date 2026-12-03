@@ -239,8 +239,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 # GNOME/mutter does NOT expose wlr-screencopy, so grim answers `compositor doesn't
                 # support the screen capture protocol` (MEASURED). The GNOME capture is gnome-screenshot
                 # (or the org.gnome.Shell.Screenshot D-Bus), run as the session owner.
-                "runuser -u vmuser -- env XDG_RUNTIME_DIR=$D WAYLAND_DISPLAY=wayland-0 "
-                "gnome-screenshot -f /tmp/g.png 2>/tmp/gerr; echo \"shot-rc=$?\"; cat /tmp/gerr; "
+                # GNOME'S OWN SCREENSHOT D-BUS, CALLED WITH THE SESSION'S BUS. MEASURED: gnome-screenshot
+                # via runuser answers `Screenshot is not allowed` (AccessDenied) - the QGA-spawned
+                # process has no session bus / polkit, so the shell refuses. The right call is the
+                # org.gnome.Shell.Screenshot method ON the session's own bus: we take the running
+                # session's DBUS_SESSION_BUS_ADDRESS from loginctl/the user's environment and gdbus it.
+                "env XDG_RUNTIME_DIR=$D WAYLAND_DISPLAY=wayland-0 "
+                "DBUS_SESSION_BUS_ADDRESS=unix:path=$D/bus "
+                "runuser -u vmuser -- env XDG_RUNTIME_DIR=$D DBUS_SESSION_BUS_ADDRESS=unix:path=$D/bus "
+                "gdbus call --session --dest org.gnome.Shell.Screenshot --object-path /org/gnome/Shell/Screenshot "
+                "--method org.gnome.Shell.Screenshot.Screenshot false false /tmp/g.png 2>/tmp/gerr; "
+                "echo \"shot-rc=$?\"; cat /tmp/gerr; "
                 "ls -l /tmp/g.png 2>&1; echo ---B64---; base64 -w0 /tmp/g.png 2>/dev/null'")
             doc = await vm._post({"command": "qga", "text": "exec " + grim_cmd, "timeout_sec": 60})
             import base64 as _b64, io as _io
