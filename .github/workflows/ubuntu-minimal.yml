@@ -43,7 +43,7 @@ jobs:
       options: --cap-add NET_RAW
     services:
       daemon:
-        image: ghcr.io/easydev-org/easyvm:36e0f5c
+        image: ghcr.io/easydev-org/easyvm:v0.0.5-rc
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -110,7 +110,7 @@ jobs:
     uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
     secrets: inherit
     with:
-      daemon_image_tag: 36e0f5c
+      daemon_image_tag: v0.0.5-rc
       client_image_tag: v0.0.5
       group: ubuntu-minimal
       disks_repository: easydev-org/easyvm-microvm

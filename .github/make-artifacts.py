@@ -155,16 +155,16 @@ BUILDERS = {
     "nixos": (".github/nixos.py", None, None),
 }
 
-# = THE DAEMON IMAGE, NOW A VIRGL-BUILT qemu ==========================================
+# = THE DAEMON IMAGE ==================================================================
 #
-# MEASURED: the distro qemu has no `virtio-gpu-gl` / `-display egl-headless`, so a headless guest gets
-# no `/dev/dri/renderD*` and mutter's Wayland backend cannot start - GDM falls back to X11, which GNOME
-# has deprecated. `easydev-org/easyvm` now builds a daemon image whose qemu is compiled with virgl
-# (`.github/qemu-virgl.yml`), and on a GPU-less runner virglrenderer uses MESA llvmpipe (CPU). Every
-# arch desktop builds and boots on that image, so the pin is ONE place. `36e0f5c` is the commit of the
-# easyvm image that bakes the software-GL env (LIBGL_ALWAYS_SOFTWARE / EGL_PLATFORM=surfaceless) and
-# ships libgl1-mesa-dri for llvmpipe. Bump this when easyvm publishes a newer image.
-DAEMON_IMAGE_TAG = "36e0f5c"
+# THE STANDARD ENGINE, not the virgl build. GL was tried and REJECTED for these desktops: a
+# `virtio-gpu-gl` guest renders into a GL texture that has NO 2D surface, so QEMU's screendump answers
+# `no surface` and noVNC is black - the desktop is invisible even though it works. The desktops run
+# GNOME/Wayland (and every other DE) on an ORDINARY `virtio-vga` with the distro's own software mesa
+# (llvmpipe), which composites into the 2D framebuffer that screendump AND noVNC both read - exactly
+# what easyvm-linux's ubuntu desktop does. So the plain `v0.0.5-rc` engine is correct and the virgl
+# qemu (`.github/qemu-virgl.yml`, image `36e0f5c`) is no longer needed by any desktop.
+DAEMON_IMAGE_TAG = "v0.0.5-rc"
 
 # THE ARCH SESSIONS, from `arch-rootfs.sh`'s own list. Each is its own artifact.
 ARCH_SESSIONS = [
