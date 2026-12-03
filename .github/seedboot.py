@@ -797,6 +797,27 @@ if command -v ssh-keygen >/dev/null 2>&1; then
 fi
 # 3. START SSHD (rc.conf says it is enabled; this proves the keys are enough to start it now).
 service sshd onestart 2>&1 || /etc/rc.d/sshd onestart 2>&1 || true
+# 3b. THE GUEST AGENT, SO A HOST CAN DRIVE THIS IMAGE (easyeditfs, off-line edits) ======
+#    qemu-guest-agent is NOT in the BSD base sets - it is a package. The guest has DHCP up (rc.conf
+#    names it), so the FIRST BOOT installs it the BSD way, exactly as the Linux guests install their
+#    agent in their bootstrap. If the network or repo is down this is a warning, not a failure: sshd
+#    still proves the disk, and a caller that needs qga can rebuild with the repo reachable.
+#      FreeBSD: pkg bootstrap -y ; pkg install -y qemu-guest-agent ; sysrc qemu_guest_agent_enable=YES
+#      NetBSD:  pkg_add -P <PKG_PATH> qemu-guest-agent  (pkgin/pkgsrc)
+if command -v pkg >/dev/null 2>&1; then
+    # FreeBSD
+    env ASSUME_ALWAYS_YES=yes pkg bootstrap -y 2>&1 || true
+    env ASSUME_ALWAYS_YES=yes pkg install -y qemu-guest-agent 2>&1 || true
+    if command -v sysrc >/dev/null 2>&1; then sysrc qemu_guest_agent_enable=YES 2>&1 || true; fi
+    service qemu_guest_agent onestart 2>&1 || /usr/local/etc/rc.d/qemu_guest_agent onestart 2>&1 || true
+elif command -v pkg_add >/dev/null 2>&1; then
+    # NetBSD: the sets carry no PKG_PATH; name the official one for this release.
+    ver=$(uname -r | sed 's/_[0-9]*$//')
+    export PKG_PATH="${PKG_PATH:-https://cdn.NetBSD.org/pub/pkgsrc/packages/NetBSD/amd64/${ver}/All/}"
+    pkg_add qemu-guest-agent 2>&1 || true
+    echo 'qemu_guest_agent=YES' >> /etc/rc.conf 2>/dev/null || true
+    service qemu_guest_agent onestart 2>&1 || /usr/pkg/share/examples/rc.d/qemu_guest_agent onestart 2>&1 || true
+fi
 # 4. GROW THE FILESYSTEM TO FILL THE 128 GiB DISK. The published image is a SMALL FFS (makefs writes
 #    its zeros in full, so a 128 GiB makefs would fill the runner's disk) padded to 128 GiB with a
 #    SPARSE tail. growfs/resize_ffs is the OS's own tool for exactly this: it extends the FFS to the
