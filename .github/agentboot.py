@@ -106,6 +106,10 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
             "After=network.target\n\n"
             "[Service]\n# ROOT, ALWAYS: mount/mkfs/newfs/zpool/chroot on the target disk\n"
             "User=root\nEnvironment=%s\n"
+            # BRING UP THE FIXED ADDRESS BEFORE STARTING: the host dials 172.30.0.2:47590, and
+            # networkd does not always apply the static file on these minimal roots (MEASURED on
+            # opensuse). Setting it here (root, idempotent) removes the dependence on networkd/DHCP.
+            "ExecStartPre=/bin/sh -c 'IP=$(command -v ip || echo /sbin/ip); for i in /sys/class/net/*; do n=$(basename $i); [ $n = lo ] && continue; $IP link set $n up 2>/dev/null; $IP addr add 172.30.0.2/24 dev $n 2>/dev/null; $IP route add default via 172.30.0.1 dev $n 2>/dev/null; done'\n"
             "ExecStart=%s -port %d\nRestart=always\nRestartSec=1\n\n"
             "[Install]\nWantedBy=multi-user.target\n" % (env, AGENT_INSTALL, port))
         # THE UNIT GOES UNDER /etc/systemd/system - THE CANONICAL, ALWAYS-HONORED LOCATION =====
@@ -142,12 +146,24 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
         say("injected easyvm-agent start into /etc/rc.local (rc, root)")
     elif family == "openrc":
         # ALPINE: an OpenRC service in /etc/init.d, added to the `default` runlevel.
+        #
+        # MEASURED on alpine-minimal 348b8a7: the guest booted with OpenRC but had NO address
+        # (`dial 172.30.0.2:47590: no route to host`) - `/etc/network/interfaces` asks DHCP and the
+        # lease was not there when the agent was needed. The agent runs as root at boot, so it brings
+        # up the FIXED address itself (bridge .1, guest .2) before starting: no DHCP dependence.
         initd = tree / "etc/init.d/easyvm-agent"
         script = ("#!/sbin/openrc-run\n"
                   "description=\"easyvm-agent - HTTP agent for host-side disk editing\"\n"
                   "command=%s\ncommand_args=\"-port %d\"\n"
                   "command_background=true\npidfile=\"/run/easyvm-agent.pid\"\n"
-                  "export AGENT_PORT=%d\n" % (AGENT_INSTALL, port, port))
+                  "export AGENT_PORT=%d\n"
+                  "start_pre() {\n"
+                  "  for i in $(ls /sys/class/net 2>/dev/null); do\n"
+                  "    [ \"$i\" = lo ] && continue\n"
+                  "    ip link set $i up 2>/dev/null; ip addr add 172.30.0.2/24 dev $i 2>/dev/null\n"
+                  "    ip route add default via 172.30.0.1 dev $i 2>/dev/null\n"
+                  "  done\n"
+                  "}\n" % (AGENT_INSTALL, port, port))
         if token:
             script += "export AGENT_TOKEN=%s\n" % token
         _write(initd, script, mode=0o755)
@@ -163,7 +179,16 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
         # exist at build time, so a link written there is followed to a place runsvdir never reads.
         # `etc/runit/runsvdir/default` is the real directory runsvdir is pointed at.
         svc = tree / "etc/sv/easyvm-agent"
+        # BRING UP THE FIXED ADDRESS HERE TOO: a runit guest may boot before dhcpcd holds a lease, and
+        # the host dials 172.30.0.2:47590. Setting it in the service (root) removes the DHCP dependence.
+        bringup = ("IP=$(command -v ip || echo /sbin/ip)\n"
+                   "for i in $(ls /sys/class/net 2>/dev/null); do\n"
+                   "  [ \"$i\" = lo ] && continue\n"
+                   "  \"$IP\" link set $i up 2>/dev/null; \"$IP\" addr add 172.30.0.2/24 dev $i 2>/dev/null\n"
+                   "  \"$IP\" route add default via 172.30.0.1 dev $i 2>/dev/null\n"
+                   "done\n")
         run = ("#!/bin/sh\n"
+               + bringup +
                "export AGENT_PORT=%d\n%s"
                "exec %s -port %d 2>&1\n"
                % (port, ("export AGENT_TOKEN=%s\n" % token) if token else "", AGENT_INSTALL, port))
