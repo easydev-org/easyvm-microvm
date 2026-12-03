@@ -323,10 +323,18 @@ def _display_manager(root: pathlib.Path, desktop: str) -> None:
         # after that (a genuinely X11 session like `startplasma-x11`, which NEVER makes a wayland
         # socket) does an X11 socket count, and only then is the value `x11`. This keeps plasma passing
         # AND stops GNOME being mislabelled.
+        # = SCAN EVERY /run/user/*/wayland-*, NOT ONLY vmuser's uid =====================
+        #
+        # MEASURED (host-run CI, guest journal): logind made `session ... type=wayland` and gnome-shell
+        # said `Using Wayland display name 'wayland-0'`, yet this script found NO wayland socket under
+        # `/run/user/$(id -u vmuser)` for 300s and fell back to x11. The socket is created by the GDM
+        # session under its OWN runtime dir (and the uid can differ from vmuser's), so binding the search
+        # to one uid missed it. THE FIX: scan `/run/user/*/wayland-*` across ALL users, which is what
+        # "is there a live Wayland compositor on this machine" actually means.
         "i=0\n"
         "while [ $i -lt 3000 ]; do\n"
         "  WL=\n"
-        "  for f in \"$RUNTIME\"/wayland-*; do case \"$f\" in *.lock) continue;; esac; "
+        "  for f in /run/user/*/wayland-*; do case \"$f\" in *.lock) continue;; esac; "
         "[ -S \"$f\" ] && { WL=${f##*/}; break; }; done\n"
         "  [ -n \"$WL\" ] && break\n"
         "  i=$((i+1)); sleep 0.1\n"
