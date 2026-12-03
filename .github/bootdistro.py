@@ -62,7 +62,6 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import seedboot
-import agentboot
 from guestcfg import BRIDGE, USER, fetch_tarball, lxc_rootfs_url
 from easyvm.asyncvm import AsyncEasyVM
 from easyvm.rootfs import unpack_image
@@ -165,10 +164,9 @@ def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
     elif boot_family == "openrc" and distro == "alpine":
         # ALPINE ASKS FOR ITS LEASE ITSELF (already written below); nothing systemd to add.
         pass
-    # NO FETCH-AND-RUN HOOK: the agent is INJECTED as a binary + a boot unit (see agentboot.inject),
-    # not fetched from a share. `ensure_network` stays because the published guest still runs sshd at
-    # runtime; the agent boot itself uses qemu's user-net (10.0.2.0/24) and needs no guest DHCP.
-    say("network/config files written (family=%s)" % boot_family)
+    seedboot.arm(tree, url="http://%s:%s/shared/easyvm-bootstrap.sh"
+                 % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), family=boot_family)
+    say("boot hook written (family=%s)" % boot_family)
 
     # = A REAL /etc/machine-id, OR FEDORA RUNS `systemctl preset-all` AND DISABLES OUR UNIT ====
     #
@@ -198,9 +196,7 @@ def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
     # tree's symlink to a systemd stub that does not exist in an unpacked root, and `ensure_network`
     # has already masked systemd-resolved so nothing rewrites it to 127.0.0.53 on boot. This is the
     # line that lets a guest's package manager resolve `cdn.opensuse.org` and every other mirror name.
-    # TWO NAMESERVERS: qemu's user-net DNS (10.0.2.3) for the AGENT boot's package installs, then the
-    # daemon bridge (172.30.0.1) for the published guest at runtime. Whichever network is up answers.
-    put(tree / "etc/resolv.conf", "nameserver 10.0.2.3\nnameserver %s\n" % BRIDGE)
+    put(tree / "etc/resolv.conf", "nameserver %s\n" % BRIDGE)
 
     # HOSTNAME
     put(tree / "etc/hostname", "easyvm-%s\n" % prefix)
@@ -388,80 +384,6 @@ else sync; reboot -p 2>/dev/null || true; fi
 """ % {"pre": pre, "install": install_argv, "mkuser": mkuser, "enable": enable, "locale": locale}
 
 
-def bootstrap_steps(distro: str, spec: dict) -> list[str]:
-    """The first-boot work as an ORDERED LIST OF SHELL LINES, for the agent to run one at a time.
-
-    The same facts the old `bootstrap_script` ran as one blob - install packages, create the account,
-    enable sshd, set the locale - but each is its own step. Agentboot runs them over HTTP and checks
-    each step's exit code before the next, so a failure names the exact command, not "the bootstrap".
-
-    A STEP THAT IS ALLOWED TO FAIL ends in `|| true` on purpose (e.g. enabling a unit that this init
-    does not have); everything else must be code 0 or the build stops.
-    """
-    family = spec.get("family") or distro
-    boot_family = init_family(distro, spec)
-    install_argv = " ".join(spec["install"] + spec["packages"])
-    steps: list[str] = []
-
-    # PRE-INSTALL (opensuse removes a pattern that pins an older crypto policy), each line a step.
-    for cmd in spec.get("pre_install") or []:
-        steps.append(" ".join(shlex.quote(a) if (" " in a or "|" in a or ";") else a for a in cmd))
-
-    # INSTALL: retried in the shell (a transient mirror blip is not a failure), then verified.
-    steps.append("i=0; while [ $i -lt 3 ]; do %s && break; i=$((i+1)); "
-                 "echo \"package install exit $? (attempt $i of 3)\"; sleep 5; done; "
-                 "command -v sshd || { echo 'FATAL: sshd missing'; exit 1; }" % install_argv)
-
-    # ACCOUNT.
-    if boot_family == "openrc":
-        steps += [
-            "id %s >/dev/null 2>&1 || adduser -D -s /bin/ash %s" % (USER, USER),
-            "echo '%s:%s' | chpasswd; echo 'root:%s' | chpasswd" % (USER, PASSWORD, PASSWORD),
-        ]
-    elif boot_family == "runit":
-        steps += [
-            "id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s" % (USER, USER),
-            "echo '%s:%s' | chpasswd; echo 'root:%s' | chpasswd; "
-            "usermod -aG wheel %s 2>/dev/null || true" % (USER, PASSWORD, PASSWORD, USER),
-        ]
-    else:
-        steps += [
-            "id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s" % (USER, USER),
-            "echo '%s:%s' | chpasswd; echo 'root:%s' | chpasswd; "
-            "usermod -aG sudo %s 2>/dev/null || usermod -aG wheel %s 2>/dev/null || true"
-            % (USER, PASSWORD, PASSWORD, USER, USER),
-        ]
-
-    # ENABLE THE CONSOLE + NETWORKING, per init. Allowed to fail only where a unit may not exist.
-    if boot_family == "openrc":
-        steps += [
-            "rc-update add hostname boot 2>/dev/null || true",
-            "rc-update add networking boot 2>/dev/null || true",
-            "rc-update add sshd default 2>/dev/null || true",
-            "hostname -F /etc/hostname 2>/dev/null || true",
-        ]
-        steps.append("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
-                     "> /etc/profile.d/locale.sh")
-    elif boot_family == "runit":
-        steps += [
-            "mkdir -p /var/service; [ -d /etc/sv/sshd ] && ln -sf /etc/sv/sshd /var/service/sshd || true",
-            "sv up sshd 2>/dev/null || true",
-        ]
-        steps.append("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
-                     "> /etc/profile.d/locale.sh")
-    else:
-        steps += [
-            "systemctl enable ssh.socket 2>/dev/null || true",
-            "systemctl enable ssh.service 2>/dev/null || systemctl enable sshd.service 2>/dev/null || true",
-            "command -v locale-gen >/dev/null && locale-gen 2>/dev/null || true",
-            "update-locale LANG=en_US.UTF-8 2>/dev/null || true",
-        ]
-
-    # FLUSH - the disk is read on another machine after this.
-    steps.append("sync")
-    return steps
-
-
 # ----------------------------------------------------------------------------- the build
 
 async def build(work: pathlib.Path, distro: str) -> None:
@@ -484,37 +406,48 @@ async def build(work: pathlib.Path, distro: str) -> None:
             % (unit.exists(), want.exists() or want.is_symlink(),
                "symlink" if (tree/"etc/systemd/system/multi-user.target.wants").is_symlink() else "dir"))
 
-    # = INJECT easyvm-agent, BOOT, AND DRIVE IT OVER HTTP =================================
+    # = THE BOOTSTRAP IS ALSO ON THE DISK, FOR A GUEST THAT CANNOT FETCH =================
     #
-    # The old flow wrote easyvm-bootstrap.sh into the share and let the guest FETCH and run it as one
-    # blob. The new flow puts easyvm-agent (a static HTTP agent) and its boot unit INTO THE DISK now,
-    # boots, and drives each step over HTTP - so the guest needs no fetcher, no share and no network
-    # config, and a failure names the exact step (see agentboot.py).
-    token = os.environ.get("EASYVM_AGENT_TOKEN", "")
-    binary = agentboot.agent_binary(work, os_name="linux", arch="amd64")
-    agentboot.inject(tree, family=init_family(distro, spec), binary=binary, token=token)
-    steps = bootstrap_steps(distro, spec)
+    # MEASURED on void-minimal run 46864577505: `/opt/easyvm-bootstrap.sh` was NOT in the disk, so
+    # the hook's local fallback could not fire and the guest retried fetch 30 times to code=000. The
+    # copy must be written BEFORE `mke2fs -d` snapshots the tree - `seedboot.run` writes it only to the
+    # live `tree` directory, which is too late. So it is written here, from the same script text.
+    script = bootstrap_script(distro, spec)
+    local = tree / "opt/easyvm-bootstrap.sh"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text(script)
+    local.chmod(0o755)
 
     # THE DISK, FROM THE DIRECTORY. `-d` is ext4's own "populate from a tree" - no mount anywhere.
     raw = work / (prefix + ".raw")
     run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
          str(raw), "131072M"], step="mke2fs")
 
-    # BOOT IT AND RUN THE STEPS. The argv carries the machine, the disk and the kernel; agentboot adds
-    # the user-net hostfwd the agent listens behind. NO qga chardev, NO tap.
+    # BOOT IT, LET THE GUEST RUN easyvm-bootstrap.sh, AND WAIT FOR THE MARKER.
     vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
                      work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
-    await agentboot.run(
-        vm, work, disk=raw.name,
+    await seedboot.run(
+        vm, work, tree=tree, disk=raw.name,
         args=[
             "-machine", MACHINE, "-cpu", "Skylake-Client-v4", "-smp", "4", "-m", "2048",
+            "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+            "-device", "virtio-serial-device",
+            "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
             "-serial", "file:console.log",
             "-drive", "file=%s,if=none,format=raw,discard=unmap,id=target" % raw.name,
             "-device", "virtio-blk-device,drive=target",
+            "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+            "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
             "-kernel", kernel.name,
             "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
         ],
-        family=init_family(distro, spec), steps=steps, token=token)
+        script=script, family=init_family(distro, spec),
+        boot_marker="Linux version",
+        allow_skip=False,
+        # FEDORA'S SYSTEMD DOES NOT RUN THE UNIT; the fallback_login trigger is kept but DISABLED while
+        # the real cause is found - enabling it autologins root and skips the `login:` prompt the
+        # walkthrough waits for. See `.github/seedboot.py arm_systemd`.
+        fallback_login=False)
 
     # PUBLISH THE SPARSE RAW AS A ZSTD STREAM, for the same reason `archboot` does: `push` sends the
     # APPARENT size, and a 16 GiB sparse disk is 16 GiB of zeros on the wire. `oci.pull` turns a
