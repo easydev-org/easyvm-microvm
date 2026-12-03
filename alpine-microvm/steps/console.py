@@ -33,6 +33,7 @@ import os
 import pathlib
 
 from easyvm.asyncvm import AsyncEasyVM, budget
+from easyvm import SSH
 from easyvm.progress import step as log_step
 
 # THE THREE FILES THIS GUEST NEEDS, from its own walk's `needs:`. The install stage pulls them from
@@ -263,12 +264,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                         # directory. `launch` translates every path it is given, so the vector is
                         # built with the DAEMON's spelling here - the one place the two names meet.
                         args=_daemon_paths(ARGS, daemon_work),
-                        overlay=False, timeout_sec=BOOT_TIMEOUT)
+                        overlay=False, timeout_sec=BOOT_TIMEOUT,
+                        # PASS SSH CREDS SO THE DAEMON SETS UP AND PROBES THE SSH TARGET. Without this
+                        # `ssh_ready` is never set (the probe has no port) - MEASURED: minimal legs sat at
+                        # ssh_ready=False forever. With it, the daemon dials the guest's sshd and `wait_ssh`
+                        # can succeed, which is the whole point of the strong check below.
+                        ssh=SSH(user='vmuser', password='admin1'))
         step.note("qemu answered")
 
     for wanted, seconds in WAITS:
         async with budget(seconds, "the console says %r" % wanted) as step:
             await wait_console(step, console, wanted)
+
+
+    # = THE STRONG CHECK: WAIT FOR SSH, THEN RUN A REAL COMMAND IN THE GUEST ==============
+    #
+    # A console `login:` proves the kernel booted; it does NOT prove the machine is reachable and
+    # usable. The launch above carried SSH creds, so the daemon probes the guest's sshd and
+    # `wait_ssh` succeeds only once it truly answers. Then we RUN `id -un; uname -srm` over ssh as
+    # vmuser - a non-zero status or empty output FAILS the leg. This is "the agent is communicable",
+    # measured by the same path every later stage uses.
+    async with budget(300, "sshd answers and runs a command") as step:
+        await vm.wait_ssh(step)
+        res = await vm.ssh("id -un; uname -srm", ssh=SSH(user='vmuser', password='admin1'), timeout=60)
+        log_step("ssh", "status=%d output=%r" % (res.status, (res.output or "").strip()[:200]))
+        assert res.status == 0, "sshd ran the command but exited %d: %r" % (res.status, res.output)
+        assert (res.output or "").strip(), "sshd answered but returned no output"
 
     # A GUEST AT A PROMPT FOR A WHILE, so the recording is a machine that stayed up rather than a
     # boot log that scrolled past.
