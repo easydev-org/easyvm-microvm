@@ -202,7 +202,7 @@ def _free_port() -> int:
     return p
 
 
-def run(vm, work: pathlib.Path, *, disk: str, args: list[str], family: str,
+async def run(vm, work: pathlib.Path, *, disk: str, args: list[str], family: str,
         steps: list[str], token: str = "", boot_marker: str = "Linux version",
         boot_budget: int = 600, agent_timeout: int = 240) -> str:
     """Boot `disk` (argv in `args`, WITHOUT the agent net - added here), wait for easyvm-agent, run
@@ -223,10 +223,9 @@ def run(vm, work: pathlib.Path, *, disk: str, args: list[str], family: str,
            "-device", "virtio-net-device,netdev=agentnet"]
     full_args = list(args) + net
 
-    say("boot the guest with easyvm-agent on 127.0.0.1:%d -> guest:%d" % (host_port, AGENT_GUEST_PORT))
     import asyncio
-    asyncio.get_event_loop().run_until_complete(
-        vm.launch(disk=disk, args=full_args, overlay=False, timeout_sec=boot_budget))
+    say("boot the guest with easyvm-agent on 127.0.0.1:%d -> guest:%d" % (host_port, AGENT_GUEST_PORT))
+    await vm.launch(disk=disk, args=full_args, overlay=False, timeout_sec=boot_budget)
 
     client = AgentClient("127.0.0.1", host_port, token)
     deadline = time.time() + agent_timeout
@@ -234,7 +233,7 @@ def run(vm, work: pathlib.Path, *, disk: str, args: list[str], family: str,
         if client.healthz():
             say("easyvm-agent is up")
             break
-        time.sleep(2)
+        await asyncio.sleep(2)
     else:
         tail = console.read_text(errors="replace")[-2000:] if console.exists() else "(none)"
         raise SystemExit("agentboot: easyvm-agent never answered on :%d\nconsole:\n%s"
@@ -249,9 +248,9 @@ def run(vm, work: pathlib.Path, *, disk: str, args: list[str], family: str,
                              % (i, code, line, out[-4000:]))
 
     client.shutdown()
-    time.sleep(3)
+    await asyncio.sleep(3)
     try:
-        asyncio.get_event_loop().run_until_complete(vm.stop())
+        await vm.stop()
     except Exception:  # noqa: BLE001
         pass
     return console.read_text(errors="replace") if console.exists() else ""
