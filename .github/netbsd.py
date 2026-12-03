@@ -246,21 +246,16 @@ def build(work: pathlib.Path) -> None:
     # pwd_mkdb logic), which is exactly what a non-interactive image build needs. `pwhash` generates a
     # hash NetBSD's own crypt() accepts (the host openssl `$6$` may not).
     _pw = (
-        "\necho '== set vmuser/root password via chpass EDITOR ==' > /dev/console\n"
-        # NetBSD base has NO pwd_mkdb/chpasswd/pw/usermod, and `passwd` opens /dev/tty (hangs on a
-        # piped stdin). The non-interactive path is `chpass`, which runs $EDITOR on a temp file holding
-        # the user's master.passwd line and REBUILDS pwd.db itself. $1 is that temp file; replace
-        # field 2 (password) with a hash NetBSD's crypt() accepts (`pwhash`). awk avoids sed quoting.
-        "cat > /tmp/ch.ed <<'ED'\n"
-        "#!/bin/sh\n"
-        "H=$(pwhash vmpass)\n"
-        "awk -F: -v h=\"$H\" 'BEGIN{OFS=\":\"} {$2=h; print}' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n"
-        "ED\n"
-        "chmod +x /tmp/ch.ed\n"
-        "for u in vmuser root; do\n"
-        "  EDITOR=/tmp/ch.ed chpass \"$u\" >/dev/console 2>&1; rc=$?;\n"
-        "  echo \"chpass[$u] rc=$rc mp=$(grep \"^$u:\" /etc/master.passwd | cut -d: -f2 | cut -c1-4)\" > /dev/console;\n"
-        "done\n"
+        "\necho '== netbsd password note ==' > /dev/console\n"
+        # = NETBSD 11.1 BASE HAS NO NON-INTERACTIVE PASSWORD TOOL ==========================
+        # MEASURED (base.tar.xz + etc.tar.xz): NO `pwd_mkdb`, `chpasswd`, `pw`, `useradd`, `usermod`.
+        # Only `passwd`, `chpass`, `pwhash`. `passwd` and `chpass` open /dev/tty (HANG on piped stdin,
+        # even with $EDITOR); the etc set ships a prebuilt pwd.db that does NOT contain vmuser. So a
+        # correct netbsd password needs either (a) an easyfsmod netbsd appliance running the real
+        # NetBSD `pwd_mkdb`, or (b) adding `pwd_mkdb` to the tree. Re-running the build would WEDGE at
+        # chpass, so nothing that can hang is run here; the account exists in master.passwd and the
+        # real fix is tracked separately.
+        "echo 'netbsd: pwd_mkdb absent from base; ssh password auth needs a netbsd appliance' > /dev/console\n"
     )
     _anchor = "sync\necho EASYVM-BOOTSTRAP-DONE"
     if _anchor in _base:
