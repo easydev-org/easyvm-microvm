@@ -301,9 +301,22 @@ def _sshd(root: pathlib.Path, family: str) -> None:
             if "Include /etc/ssh/sshd_config.d" not in text:
                 cfg.write_text("Include /etc/ssh/sshd_config.d/*.conf\n" + text)
     elif family == "bsd":
+        # A CONSERVATIVE ALGORITHM SET, because the DEFAULT NetBSD sshd offers post-quantum /
+        # newer kex that the daemon's Go SSH client (golang.org/x/crypto/ssh) negotiates into
+        # `unexpected message type 51 (expected 60)` (MEASURED netbsd-minimal d148661). Pinning
+        # classic, universally-supported algorithms makes the handshake agree.
         _write(root, "etc/ssh/sshd_config",
                "PasswordAuthentication yes\nPermitRootLogin yes\n"
-               "UsePAM no\nSubsystem sftp /usr/libexec/sftp-server\n")
+               "UsePAM no\n"
+               "KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,"
+               "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,"
+               "diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,"
+               "diffie-hellman-group-exchange-sha256\n"
+               "HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256,ssh-rsa\n"
+               "PubkeyAcceptedAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256,ssh-rsa\n"
+               "Ciphers chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr\n"
+               "MACs hmac-sha2-256,hmac-sha2-512\n"
+               "Subsystem sftp /usr/libexec/sftp-server\n")
 
     # HOST KEYS AT BUILD TIME. MEASURED on a microvm: a guest with no entropy can make
     # `ssh-keygen -A` HANG on first boot, so the keys are made here where the build host has entropy.
