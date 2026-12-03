@@ -80,7 +80,13 @@ FLAKE = r'''{
   description = "NixOS guest for qemu's microvm machine type on the shared 7.3.7 kernel";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # = PIN NIXPKGS TO A FIXED TARBALL, NOT `github:.../nixos-unstable` ==================
+    # MEASURED on nixos-minimal 32d4a20: `nix build` died resolving the flake input:
+    #   unable to download 'https://api.github.com/repos/NixOS/nixpkgs/commits/nixos-unstable': HTTP 403
+    # A branch ref (`nixos-unstable`) is resolved through api.github.com, which is rate-limited in CI.
+    # A plain release TAG tarball needs no API call - it is one download from codeload - so the flake
+    # lock resolves deterministically. `nixos-24.11` is a stable release branch tag.
+    nixpkgs.url = "https://github.com/NixOS/nixpkgs/archive/refs/tags/nixos-24.11.tar.gz";
   };
 
   outputs = { self, nixpkgs }:
