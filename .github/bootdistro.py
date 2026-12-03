@@ -344,12 +344,22 @@ def _account_enable_locale(distro: str, spec: dict) -> tuple[str, str, str]:
                   "if ! id %s >/dev/null 2>&1; then "
                   "useradd -m -g %s -s /bin/bash %s 2>&1 || "
                   "useradd -m -s /bin/bash %s 2>&1 || adduser -D -s /bin/bash %s 2>&1 || true; fi\n"
+                  # `chpasswd` CAN LEAVE THE HASH `!` (locked) ON VOID - MEASURED fd1b6ab:
+                  # `eb-user-check ... shadow=!`, so sshd refused password auth. So set it, VERIFY it
+                  # is not `!`/empty, and if it still is, write a SHA-512 hash straight into /etc/shadow
+                  # with `usermod -p` (openssl is in the tree). Same for root.
                   "echo '%s:%s' | chpasswd 2>&1 || true\n"
                   "echo 'root:%s' | chpasswd 2>&1 || true\n"
+                  "for u in %s root; do\n"
+                  "  case \"$(getent shadow $u | cut -d: -f2)\" in\n"
+                  "    '!'*|'') H=$(openssl passwd -6 %s); usermod -p \"$H\" $u 2>/dev/null || "
+                  "sed -i \"s|^$u:[^:]*:|$u:$H:|\" /etc/shadow;;\n"
+                  "  esac\n"
+                  "done\n"
                   "usermod -aG wheel %s 2>/dev/null || true\n"
                   "echo \"eb-user-check: id=$(id %s 2>&1) shadow=$(getent shadow %s 2>/dev/null | cut -d: -f2 | cut -c1-3)\"\n"
                   % (USER, USER, USER, USER, USER, USER, USER,
-                     USER, PASSWORD, PASSWORD, USER, USER, USER))
+                     USER, PASSWORD, PASSWORD, USER, PASSWORD, USER, USER, USER))
         locale = ("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
                   "> /etc/profile.d/locale.sh\n")
     else:
