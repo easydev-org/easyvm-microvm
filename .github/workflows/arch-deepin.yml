@@ -40,10 +40,10 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      options: --cap-add NET_RAW
+      options: --cap-add NET_RAW --device /dev/kvm --volume /var/run/docker.sock:/var/run/docker.sock
     services:
       daemon:
-        image: ghcr.io/easydev-org/easyvm:v0.0.5-rc
+        image: ghcr.io/easydev-org/easyvm:3ebb285
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -63,6 +63,13 @@ jobs:
       EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
+      - name: docker CLI + pull the easyfsmod debian appliance
+        run: |
+          set -eu
+          command -v docker >/dev/null 2>&1 || { curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-27.3.1.tgz | tar -xz --strip-components=1 -C /usr/local/bin docker/docker; }
+          docker version >/dev/null 2>&1 || { echo "::error::no docker daemon (socket not mounted)"; exit 1; }
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null 2>&1 || true
+          docker pull ghcr.io/easydev-org/easyfsmod:debian
       - name: the kernel this guest boots (microvm-bzImage)
         run: |
           set -eu

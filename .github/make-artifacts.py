@@ -165,6 +165,10 @@ BUILDERS = {
 # what easyvm-linux's ubuntu desktop does. So the plain `v0.0.5-rc` engine is correct and the virgl
 # qemu (`.github/qemu-virgl.yml`, image `36e0f5c`) is no longer needed by any desktop.
 DAEMON_IMAGE_TAG = "v0.0.5-rc"
+# THE PREPARE DAEMON needs the `agent` command (proxy HTTP to the guest's easyvm-agent), which
+# v0.0.5-rc predates. `3ebb285` is a published easyvm image built from a commit that has `agent`.
+# The INSTALL stage does not use `agent` (it only boots + ssh), so it keeps v0.0.5-rc.
+PREPARE_DAEMON_IMAGE_TAG = "3ebb285"
 
 # THE ARCH SESSIONS, from `arch-rootfs.sh`'s own list. Each is its own artifact.
 ARCH_SESSIONS = [
@@ -319,7 +323,7 @@ jobs:
       credentials:
         username: ${{{{ github.actor }}}}
         password: ${{{{ secrets.GITHUB_TOKEN }}}}
-      options: --cap-add NET_RAW
+      options: {prepare_options}
 {daemon_services}    steps:
       - uses: actions/checkout@v4
 {extra_steps}      - name: build and publish
@@ -496,6 +500,12 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     boots = build_script.endswith(("archboot.py", "bootdistro.py", "freebsd.py", "netbsd.py",
                                    "nixos.py"))
     daemon_services = ""
+    # THE PREPARE STEP CONTAINER NEEDS KVM + THE DOCKER SOCKET when the builder runs easyfsmod (a
+    # `docker run --device /dev/kvm easyfsmod:<os>` appliance). Non-booting legs keep plain NET_RAW.
+    prepare_options = "--cap-add NET_RAW"
+    if boots:
+        prepare_options = ("--cap-add NET_RAW --device /dev/kvm "
+                           "--volume /var/run/docker.sock:/var/run/docker.sock")
     build_command = ('            PYTHONUNBUFFERED=1 python3 prepare/%s/prepare.py '
                      '--work "$GITHUB_WORKSPACE"' % artifact)
     if boots:
@@ -520,13 +530,26 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "      EASYVM_WORK: ${{ github.workspace }}\n"
             "      EASYVM_DAEMON_WORK: /work\n"
             "      EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}\n"
-        ) % DAEMON_IMAGE_TAG
+        ) % PREPARE_DAEMON_IMAGE_TAG
         # THROUGH `prepare.py`, NOT archboot DIRECTLY: prepare.py is what calls the builder AND
         # publishes what it produced (`OUTPUTS`). Calling archboot here would build a disk and never
         # push it, leaving the install stage a missing tag.
         build_command = ('            PYTHONPATH="$GITHUB_WORKSPACE/.github:$GITHUB_WORKSPACE" \\\n'
                          '              PYTHONUNBUFFERED=1 python3 prepare/%s/prepare.py '
                          '--work "$GITHUB_WORKSPACE"' % artifact)
+        # DOCKER CLI + THE APPLIANCE IMAGE, pulled before the build. The step image may predate the
+        # docker-CLI layer; the HOST daemon is used via the mounted socket, so the static client is
+        # enough. The appliance OS matches the target fs (freebsd for a UFS2 disk, else debian).
+        _appl = ("freebsd" if distro == "freebsd" else "debian")
+        extra = (
+            "      - name: docker CLI + pull the easyfsmod %s appliance\n" % _appl
+            + "        run: |\n"
+            "          set -eu\n"
+            "          command -v docker >/dev/null 2>&1 || { curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-27.3.1.tgz | tar -xz --strip-components=1 -C /usr/local/bin docker/docker; }\n"
+            "          docker version >/dev/null 2>&1 || { echo \"::error::no docker daemon (socket not mounted)\"; exit 1; }\n"
+            "          echo \"${{ github.token }}\" | docker login ghcr.io -u \"${{ github.actor }}\" --password-stdin >/dev/null 2>&1 || true\n"
+            "          docker pull ghcr.io/easydev-org/easyfsmod:%s\n" % _appl
+        ) + extra
         # THE KERNEL IS PULLED BEFORE THE BUILD: archboot boots a guest with `microvm-bzImage` and
         # fails by name without it. The install stage's `assets` map pulls it too, but this is the
         # half that BOOTS, so it must be on disk here.
@@ -568,6 +591,7 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
         disk_gb="12", build_script=pathlib.Path(build_script).name,
         assets="{" + assets + "}", extra_steps=extra,
         daemon_services=daemon_services, build_command=build_command,
+        prepare_options=prepare_options,
         daemon_tag=DAEMON_IMAGE_TAG,
     ))
     print("WROTE prepare/%-28s %d file(s) -> %d tag(s)" % (artifact, len(files), len(outputs)))
