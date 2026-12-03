@@ -429,6 +429,27 @@ def configure(root: pathlib.Path, hostname: str, user: str, password: str) -> No
             grp.write_text("\n".join(gl) + "\n")
     say("  %s added to wheel" % user)
 
+    # = SSHD: PASSWORD AUTH, NO keyboard-interactive, for the SSH strong-check ==========
+    #
+    # MEASURED on freebsd-minimal fdd54cb: the install walk's ssh failed with only
+    # `[none keyboard-interactive]` offered - FreeBSD's base sshd forces keyboard-interactive/PAM and
+    # does not offer plain `password`, so a non-interactive client cannot authenticate. A drop-in turns
+    # password auth ON and keyboard-interactive OFF, and UsePAM=no lets sshd check /etc/master.passwd
+    # (the sha512 hash we wrote) directly. The base config includes sshd_config.d on FreeBSD 13+.
+    sshdir = root / "etc/ssh/sshd_config.d"
+    sshdir.mkdir(parents=True, exist_ok=True)
+    (sshdir / "10-easyvm.conf").write_text(
+        "PasswordAuthentication yes\n"
+        "KbdInteractiveAuthentication no\n"
+        "PermitRootLogin yes\n"
+        "UsePAM no\n")
+    cfg = root / "etc/ssh/sshd_config"
+    if cfg.exists():
+        t = cfg.read_text(errors="replace")
+        if "Include /etc/ssh/sshd_config.d" not in t:
+            cfg.write_text("Include /etc/ssh/sshd_config.d/*.conf\n" + t)
+    say("  sshd: PasswordAuthentication yes, KbdInteractive no, UsePAM no")
+
     # --- time zone, locale, DNS -----------------------------------------------------
     lt = root / "etc/localtime"
     if lt.is_symlink() or lt.exists():
