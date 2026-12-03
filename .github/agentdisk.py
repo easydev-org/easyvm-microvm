@@ -159,20 +159,25 @@ async def _agent_exec(vm, line: str, *, timeout: float = 1800.0) -> None:
 async def _wait_agent(vm, *, budget: int = 600, console: pathlib.Path | None = None) -> None:
     """Poll `/healthz` until the guest's easyvm-agent answers (it starts from the tree's unit)."""
     loops = budget // 3
+    last = ""
+    last_status = None
     for i in range(loops):
         try:
             res = await vm.agent("/healthz", timeout=30)
+            last_status = res.status
+            last = (res.output or "")[:500]
             if res.status == 200:
                 say("  easyvm-agent is up")
                 return
-        except Exception:  # noqa: BLE001 - not up yet is expected while the guest boots
-            pass
+        except Exception as e:  # noqa: BLE001 - not up yet is expected while the guest boots
+            last = "%s: %s" % (type(e).__name__, e)
         await asyncio.sleep(3)
     tail = ""
     if console is not None and console.exists():
         text = console.read_text(errors="replace")
         tail = "\n--- console tail ---\n" + text[-4000:]
-    raise SystemExit("agentdisk: easyvm-agent never answered within %ds%s" % (budget, tail))
+    raise SystemExit("agentdisk: easyvm-agent never answered within %ds (last status=%r, last=%r)%s"
+                     % (budget, last_status, last, tail))
 
 
 def bootstrap_steps(distro: str, spec: dict) -> list[str]:
