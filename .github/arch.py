@@ -50,7 +50,7 @@ X11 = {"mate", "i3", "flashback", "xfce", "lxqt", "qtile", "cinnamon", "cinnamon
 DESKTOP_PACKAGES = {
     "0": [],
     # `gdm` IS THE DISPLAY MANAGER; `gnome` alone installs gnome-shell but no manager to start it.
-    "gnome": ["gnome", "gnome-session", "gdm", "gnome-tweaks", "grim"],
+    "gnome": ["gnome", "gnome-session", "gdm", "gnome-tweaks", "gnome-screenshot"],
     # `sddm` IS THE DISPLAY MANAGER for the plasma sessions.
     "plasma": ["plasma-meta", "kde-applications-meta", "sddm"],
     "plasma-mobile": ["plasma-mobile", "sddm"],

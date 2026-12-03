@@ -233,8 +233,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             grim_cmd = (
                 "sh -c 'U=$(id -u vmuser); D=/run/user/$U; "
                 "ls -l $D/wayland-* 2>&1 >/dev/null; "
+                # GNOME/mutter does NOT expose wlr-screencopy, so grim answers `compositor doesn't
+                # support the screen capture protocol` (MEASURED). The GNOME capture is gnome-screenshot
+                # (or the org.gnome.Shell.Screenshot D-Bus), run as the session owner.
                 "runuser -u vmuser -- env XDG_RUNTIME_DIR=$D WAYLAND_DISPLAY=wayland-0 "
-                "grim /tmp/g.png 2>/tmp/gerr; echo \"grim-rc=$?\"; cat /tmp/gerr; "
+                "gnome-screenshot -f /tmp/g.png 2>/tmp/gerr; echo \"shot-rc=$?\"; cat /tmp/gerr; "
                 "ls -l /tmp/g.png 2>&1; echo ---B64---; base64 -w0 /tmp/g.png 2>/dev/null'")
             doc = await vm._post({"command": "qga", "text": "exec " + grim_cmd, "timeout_sec": 60})
             import base64 as _b64, io as _io
