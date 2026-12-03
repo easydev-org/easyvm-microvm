@@ -306,7 +306,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # same way). The honest test is the real SSH the later stages use, so we retry `vm.ssh` itself.
     creds = SSH(user='vmuser', password='admin1')
     res = None
-    async with budget(360, "sshd answers and a command runs in the guest") as step:
+    async with budget(600, "sshd answers and a command runs in the guest") as step:
         while True:
             try:
                 r = await vm.ssh("id -un; uname -srm", ssh=creds, timeout=30)
