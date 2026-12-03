@@ -1,0 +1,121 @@
+name: guestfs
+
+# guestfs: prove the libguestfs-style editor end to end, on a real QEMU guest.
+#
+# WHAT IT DOES, IN ONE JOB:
+#   1. pull the Linux appliance disk (rootfs-alpine-minimal-disk) and the shared microvm-bzImage
+#   2. make a small EMPTY target qcow2
+#   3. boot the appliance with the target attached as /dev/vdb, and INSIDE the guest:
+#        mkfs.ext4 /dev/vdb ; mount /dev/vdb /mnt ; write a file ; umount
+#   4. convert the edited target to a SPARSE RAW
+#   5. boot the appliance AGAIN with that raw as /dev/vdb and prove the filesystem AND the file are
+#      there - the bytes survived a power cycle, which is what "edit the image" has to mean
+#
+# THE POINT: no host-side mkfs/mount/tools touch the target's filesystem. The guest's own kernel and
+# its own mkfs do, exactly as libguestfs' appliance does. This is the smallest end-to-end evidence
+# that the mechanism works; an action wraps it.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: guestfs
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+  checks: write
+
+jobs:
+  guestfs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --cap-add NET_RAW
+    services:
+      daemon:
+        image: ghcr.io/easydev-org/easyvm:${{ vars.EASYVM_DAEMON_TAG || 'v0.0.5-rc' }}
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        options: >-
+          --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN --cap-add NET_RAW
+        env:
+          HOME: /work
+        volumes:
+          - ${{ github.workspace }}:/work
+        ports:
+          - 8080:8080
+    env:
+      EASYVM_HTTP: http://daemon:8080
+      EASYVM_DAEMON: http://daemon:8080
+      EASYVM_WORK: ${{ github.workspace }}
+      EASYVM_DAEMON_WORK: /work
+      EASYVM_PUBLISH_REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: pull the appliance disk and the shared kernel
+        run: |
+          set -eu
+          python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
+          export GITHUB_TOKEN="${{ github.token }}"
+          PYTHONUNBUFFERED=1 python3 - <<'KA'
+          import os, pathlib
+          from easyvm.oci import Registry
+          reg = Registry('ghcr.io', os.environ.get('EASYVM_PUBLISH_REPOSITORY', os.environ['GITHUB_REPOSITORY']), token=os.environ['GITHUB_TOKEN'])
+          work = pathlib.Path(os.environ['EASYVM_WORK'])
+          reg.pull('microvm-bzImage', work / 'microvm-bzImage')
+          reg.pull('rootfs-alpine-minimal-disk', work / 'rootfs-alpine-minimal-disk.raw.zst')
+          print('kernel:', (work/'microvm-bzImage').stat().st_size)
+          print('appliance:', (work/'rootfs-alpine-minimal-disk.raw.zst').stat().st_size)
+          KA
+      - name: edit an image in a guest, then prove it survived
+        run: |
+          set -eu
+          export GITHUB_TOKEN="${{ github.token }}"
+          cd "$GITHUB_WORKSPACE"
+          PYTHONPATH="$GITHUB_WORKSPACE/.github:$GITHUB_WORKSPACE" \
+            PYTHONUNBUFFERED=1 python3 - <<'PY'
+          import pathlib, subprocess
+          from guestfs import Editor
+
+          work = pathlib.Path("/work")
+
+          # = A SMALL EMPTY TARGET, made host-side because it is a FILE and not a machine =====
+          target = work / "target.qcow2"
+          subprocess.run(["qemu-img", "create", "-f", "qcow2", str(target), "256M"], check=True)
+
+          # = FIRST BOOT: mkfs + a file, all INSIDE the guest =================================
+          with Editor(work, appliance="linux") as ed:
+              ed.open(target, format="qcow2")
+              ops = [
+                  "mkfs.ext4 -q -F /dev/vdb",
+                  "mkdir -p /mnt",
+                  "mount /dev/vdb /mnt",
+                  "echo 'HELLO-FROM-GUESTFS' > /mnt/hello.txt",
+                  "sync",
+                  "umount /mnt",
+              ]
+              for line in ops:
+                  status, out = ed.run(line)
+                  assert status == 0, "op failed (%d): %s\n%s" % (status, line, out[-2000:])
+              ed.close("/work/edited.raw", format="raw", size_gib=128)
+
+          # = SECOND BOOT: mount the RAW and read the file back ===============================
+          # A fresh Editor over the SAME raw proves the change is ON THE DISK, not in memory: the
+          # filesystem must mount and `hello.txt` must say what the first boot wrote.
+          with Editor(work, appliance="linux") as ed:
+              ed.open("/work/edited.raw", format="raw")
+              status, out = ed.run("mkdir -p /mnt && mount /dev/vdb /mnt && cat /mnt/hello.txt")
+              print("read back:", out.strip())
+              assert status == 0, "second mount failed: %s" % out[-2000:]
+              assert "HELLO-FROM-GUESTFS" in out, "the file did not survive the round trip: %r" % out
+              ed.run("umount /mnt")
+
+          print("GUESTFS-OK: edited an image in a guest, converted to sparse raw, and read it back")
+          PY
