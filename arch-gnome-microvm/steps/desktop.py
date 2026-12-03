@@ -242,6 +242,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 log_step("Xorg.0.log", (doc.get("output") or "(none)")[-2000:])
             except Exception as e:  # noqa: BLE001
                 log_step("Xorg.0.log unavailable", str(e))
+        # = DUMP qemu's OWN STDERR. THE DAEMON WRITES IT TO <work>/qemu.log (shared with this job).
+        #
+        # MEASURED: when qemu rejects an argument (`-display egl-headless` / `virtio-gpu-gl` on a host
+        # with no working EGL) it EXITS before QMP and the daemon's message says only "qemu's own output
+        # is above" - which is the daemon container's log, gone when the runner ends. The process is
+        # made to also write qemu.log beside the disk, so a failed boot can NAME the qemu error here.
+        try:
+            ql = work / "qemu.log"
+            if ql.exists():
+                log_step("qemu.log", ql.read_text(errors="replace")[-2500:])
+            else:
+                log_step("qemu.log", "(no qemu.log; the boot never reached qemu or it wrote no stderr)")
+        except Exception as e:  # noqa: BLE001
+            log_step("qemu.log unavailable", str(e))
         # STOP THE RECORDING FIRST (so the shutdown is in the video), THEN THE MACHINE.
         if recording:
             try:
