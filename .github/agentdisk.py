@@ -156,7 +156,7 @@ async def _agent_exec(vm, line: str, *, timeout: float = 1800.0) -> None:
         say("  step ok: %s" % line.splitlines()[0][:90])
 
 
-async def _wait_agent(vm, *, budget: int = 600) -> None:
+async def _wait_agent(vm, *, budget: int = 600, console: pathlib.Path | None = None) -> None:
     """Poll `/healthz` until the guest's easyvm-agent answers (it starts from the tree's unit)."""
     loops = budget // 3
     for i in range(loops):
@@ -168,7 +168,11 @@ async def _wait_agent(vm, *, budget: int = 600) -> None:
         except Exception:  # noqa: BLE001 - not up yet is expected while the guest boots
             pass
         await asyncio.sleep(3)
-    raise SystemExit("agentdisk: easyvm-agent never answered within %ds" % budget)
+    tail = ""
+    if console is not None and console.exists():
+        text = console.read_text(errors="replace")
+        tail = "\n--- console tail ---\n" + text[-4000:]
+    raise SystemExit("agentdisk: easyvm-agent never answered within %ds%s" % (budget, tail))
 
 
 def bootstrap_steps(distro: str, spec: dict) -> list[str]:
@@ -226,7 +230,7 @@ async def build_and_boot(vm, work: pathlib.Path, *, tree: pathlib.Path, disk: st
                          "-device", "virtio-blk-device,drive=target"]
     say("boot the guest (easyvm-agent starts from the tree's unit)")
     await vm.launch(disk=disk, args=full, overlay=False, timeout_sec=seedboot.BOOT_BUDGET)
-    await _wait_agent(vm)
+    await _wait_agent(vm, console=work / "console.log")
 
     for i, line in enumerate(bootstrap_steps(distro, spec), 1):
         say("bootstrap %d/%d" % (i, len(bootstrap_steps(distro, spec))))

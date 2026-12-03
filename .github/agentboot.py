@@ -108,18 +108,16 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
             "User=root\nEnvironment=%s\n"
             "ExecStart=%s -port %d\nRestart=always\nRestartSec=1\n\n"
             "[Install]\nWantedBy=multi-user.target\n" % (env, AGENT_INSTALL, port))
-        # THE UNIT GOES UNDER /usr/local/lib/systemd/system - ON EVERY systemd DISTRIBUTION.
+        # THE UNIT GOES UNDER /etc/systemd/system - THE CANONICAL, ALWAYS-HONORED LOCATION =====
         #
-        # `/usr/local/lib/systemd/system` is in systemd's compiled-in search path (VERIFIED with
-        # `systemd-analyze unit-paths`, which lists it between /etc and /usr/lib), and `.wants/`
-        # dependency dirs are merged from EVERY search path - the same mechanism a distro uses when it
-        # enables a vendor unit under /usr/lib/systemd/system/<target>.wants. So this one location works
-        # on Debian/Ubuntu/Fedora/openSUSE/Arch AND on NixOS, whose /etc/systemd/system is a read-only
-        # store symlink (a unit written there is lost on the next activation) while /usr is real and
-        # writable with the binary already on the image. Putting it here means NO /etc probing and no
-        # package-manager conflict: the unit is part of the image, read at boot from a searched path.
-        unitdir = tree / "usr/local/lib/systemd/system"
-        unit_rel = "/usr/local/lib/systemd/system/easyvm-agent.service"
+        # MEASURED on debian-minimal 68013e3: the unit placed under
+        # `/usr/local/lib/systemd/system/multi-user.target.wants` was NOT started - the guest booted
+        # (network up, 172.30.0.2 answered) but nothing listened on the agent port. The `.wants`
+        # directory under a /usr path is searched for UNIT FILES, but an enable symlink there is not
+        # reliably honoured, and `/etc` is where every systemd distribution reads enables from. These
+        # are plain systemd LXC roots (debian/ubuntu/fedora/opensuse/arch - not nixos), so /etc works.
+        unitdir = tree / "etc/systemd/system"
+        unit_rel = "/etc/systemd/system/easyvm-agent.service"
         _write(unitdir / "easyvm-agent.service", unit)
         wants = unitdir / "multi-user.target.wants"
         wants.mkdir(parents=True, exist_ok=True)
@@ -127,7 +125,7 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
         if link.is_symlink() or link.exists():
             link.unlink()
         link.symlink_to(unit_rel)
-        say("injected easyvm-agent.service under /usr/local/lib/systemd/system (searched on every systemd)")
+        say("injected easyvm-agent.service under /etc/systemd/system (canonical)")
     elif family == "rc":
         # FreeBSD/NetBSD: rc.local runs as root after the network; start the agent in the background.
         rc = tree / "etc/rc.local"

@@ -306,8 +306,7 @@ def _agent_teardown_snippet(boot_family: str) -> str:
     # systemd: DISABLE (not `--now` - the running agent must survive to receive /shutdown) + remove
     # unit, drop-ins and binary. `rm` unlinks the running binary's inode; the process keeps running.
     return ("systemctl disable easyvm-agent 2>/dev/null || true; "
-            "rm -f /usr/local/lib/systemd/system/easyvm-agent.service "
-            "/usr/local/lib/systemd/system/multi-user.target.wants/easyvm-agent.service "
+            "rm -f /etc/systemd/system/easyvm-agent.service "
             "/etc/systemd/system/multi-user.target.wants/easyvm-agent.service "
             "/usr/local/bin/easyvm-agent; true")
 
