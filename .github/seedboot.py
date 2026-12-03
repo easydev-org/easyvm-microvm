@@ -861,6 +861,14 @@ done
 # `poweroff`/ACPI is what 89ae427 shipped and it booted again every time; `shutdown -p now` here left
 # the UFS dirty on the NEXT boot - `Mounting root filesystem rw failed, fsck: Operation not permitted`
 # - so it is reverted to the poweroff that worked.)
+# = WRITE THE RUN-ONCE MARKER HERE, BEFORE THE POWEROFF =================================
+#
+# MEASURED on void-minimal 999813c (same shape): the bootstrap POWEROFFs, so the wrapper's
+# `touch /var/lib/easyvm-bootstrapped` (written only AFTER this script RETURNS) never lands on disk,
+# and the install boot re-runs the whole bootstrap and powers off again. The marker is written HERE,
+# before the flush and the shutdown, so run-once survives the shutdown for every BSD.
+mkdir -p /var/lib 2>/dev/null || true
+touch /var/lib/easyvm-bootstrapped 2>/dev/null || true
 sync
 echo EASYVM-BOOTSTRAP-DONE > /dev/console
 (sleep 1; poweroff) >/dev/null 2>&1 || halt -p >/dev/null 2>&1 || shutdown -p now >/dev/null 2>&1 || true
