@@ -114,59 +114,43 @@ def _write(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
 
 
 def arm_runit_net(tree: pathlib.Path) -> None:
-    """runit (void/void-musl): a PERSISTENT service that sets the static address EVERY boot.
+    """runit (void/void-musl): set the static address EVERY boot via `/etc/rc.local`.
 
     MEASURED: the bootstrap's `ip addr add 172.30.0.2` runs only on the FIRST boot (during prepare);
     at install-boot the marker skips it and a runit guest (no networkd, no `.network` file) comes up
     with NO address -> the daemon's SSH dial is `no route to host`. systemd guests survive because
-    their static `10-easyvm.network` re-applies each boot; runit has nothing. So add the equivalent as
-    a runit service. It is a supervised `run` that sets the address and then `exec sleep infinity`, so
-    it stays up without being restarted forever.
+    their static `10-easyvm.network` re-applies each boot; runit has nothing.
 
-    = ENABLED WHERE runsvdir ACTUALLY SCANS, NOT IN THE `/var/service` SYMLINK ==========
+    = `/etc/rc.local` IS THE HOOK THAT ALWAYS RUNS, A SERVICE IS NOT ===================
     #
-    # Void's tree ships `/var/service` as a SYMLINK (`-> ../run/runit/runsvdir/current`), and that
-    # target does not exist at build time. `mkdir(/var/service)` on that symlink is `FileExistsError`,
-    # and a link written into the dangling symlink is followed at boot to a directory we did not
-    # populate. The service is therefore enabled in the REAL directory `etc/runit/runsvdir/default`
-    # (which `arm_runit` also uses) and `/var/service` is repointed at it if it is dangling.
+    # A first attempt enabled a runit service by symlinking it into `/etc/runit/runsvdir/default`.
+    # MEASURED on 73b550b: void/void-musl STILL had no address, so the service was not started (void's
+    # tree ships `/var/service` as a DANGLING symlink and the boot's `runsvchdir`/`runsvdir` ordering
+    # is not guaranteed to reach it). Void's own `/etc/runit/2` runs `[ -x /etc/rc.local ] && /etc/rc.local`
+    # UNCONDITIONALLY in stage 2, before runsvdir - that is the one hook a boot cannot skip. The static
+    # commands are APPENDED there. `ip` may not be on a minimal PATH, so absolute paths are tried too,
+    # and `ifconfig` (busybox) is the fallback for a musl tree without iproute2.
     """
-    sv = tree / "etc/sv/easyvm-net"
-    sv.mkdir(parents=True, exist_ok=True)
-    run = sv / "run"
-    run.write_text(
-        "#!/bin/sh\n"
-        "# easyvm: bring the fixed microvm address up on every boot (runit).\n"
-        "exec 2>&1\n"
-        "for ifc in eth0 enp0s3 ens3 enp0s2 enp0s1; do\n"
-        "  [ -e /sys/class/net/$ifc ] || continue\n"
-        "  ip link set $ifc up 2>/dev/null || ifconfig $ifc up 2>/dev/null || true\n"
-        "  ip addr add 172.30.0.2/24 dev $ifc 2>/dev/null || true\n"
-        "  ip route add default via 172.30.0.1 dev $ifc 2>/dev/null || true\n"
-        "done\n"
-        "exec sleep infinity\n")
-    run.chmod(0o755)
-
-    real = tree / "etc/runit/runsvdir/default"
-    real.mkdir(parents=True, exist_ok=True)
-    link = real / "easyvm-net"
-    if link.exists() or link.is_symlink():
-        link.unlink()
-    link.symlink_to("/etc/sv/easyvm-net")
-
-    var = tree / "var/service"
-    if var.is_symlink():
-        target = os.readlink(var)
-        resolved = tree / target.lstrip("/")
-        if not resolved.exists():
-            var.unlink()
-            var.symlink_to("/etc/runit/runsvdir/default")
-    elif var.is_dir():
-        l2 = var / "easyvm-net"
-        if l2.exists() or l2.is_symlink():
-            l2.unlink()
-        l2.symlink_to("/etc/sv/easyvm-net")
-
+    rcl = tree / "etc/rc.local"
+    try:
+        text = rcl.read_text(errors="replace") if rcl.exists() else "#!/bin/sh\n"
+    except OSError:
+        text = "#!/bin/sh\n"
+    marker = "# easyvm: fixed microvm address"
+    if marker not in text:
+        text = text.rstrip("\n") + "\n" + (
+            "%s\n"
+            "for ifc in eth0 enp0s3 ens3 enp0s2 enp0s1; do\n"
+            "  [ -e /sys/class/net/$ifc ] || continue\n"
+            "  IP=$(command -v ip || echo /sbin/ip; true)\n"
+            "  [ -x \"$IP\" ] && { \"$IP\" link set $ifc up; \"$IP\" addr add 172.30.0.2/24 dev $ifc 2>/dev/null; \"$IP\" route add default via 172.30.0.1 dev $ifc 2>/dev/null; }\n"
+            "  command -v ifconfig >/dev/null && { ifconfig $ifc up; ifconfig $ifc 172.30.0.2 netmask 255.255.255.0 2>/dev/null; }\n"
+            "  [ -x \"$IP\" ] && \"$IP\" route add default via 172.30.0.1 dev $ifc 2>/dev/null\n"
+            "done\n") % marker
+        rcl.parent.mkdir(parents=True, exist_ok=True)
+        rcl.write_text(text)
+        rcl.chmod(0o755)
+    # If the tree shipped no rc.local, one with this shebang now exists; ensure it is executable.
 
 def arm_systemd(tree: pathlib.Path, *, url: str, name: str = "easyvm-bootstrap",
                 fallback_login: bool = False) -> None:
