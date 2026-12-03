@@ -67,6 +67,7 @@ jobs:
         run: |
           set -eu
           id nix >/dev/null 2>&1 || useradd -m -s /bin/bash nix
+          mkdir -p /nix && chown nix:nix /nix
           curl -L https://nixos.org/nix/install -o /tmp/install-nix.sh
           chmod +x /tmp/install-nix.sh
           su nix -c 'sh /tmp/install-nix.sh --no-daemon --yes'

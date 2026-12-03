@@ -434,6 +434,12 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             # must own the store it writes into. The binary under /nix/var/nix/profiles/default/bin is
             # then world-executable and root's `nix build` uses it.
             "          id nix >/dev/null 2>&1 || useradd -m -s /bin/bash nix\n"
+            # = PRE-CREATE /nix, OR THE NON-ROOT INSTALLER REACHES FOR `sudo` ==================
+            # MEASURED on run 47014337741: as user `nix` the installer said
+            # `directory /nix does not exist; creating it ... using sudo` then `sudo: not found`,
+            # exit 1. A root step creating /nix (owned by `nix`) BEFORE the install means the
+            # installer finds it and never calls sudo.
+            "          mkdir -p /nix && chown nix:nix /nix\n"
             "          curl -L https://nixos.org/nix/install -o /tmp/install-nix.sh\n"
             "          chmod +x /tmp/install-nix.sh\n"
             "          su nix -c 'sh /tmp/install-nix.sh --no-daemon --yes'\n"
