@@ -229,14 +229,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # and measured exactly as before.
         frame = None
         try:
+            # GRIM RUNS AS THE SESSION OWNER (vmuser), NOT root: QGA `exec` is root, and a root process
+            # cannot open vmuser's Wayland socket (wrong XDG_RUNTIME_DIR/uid). The socket lives under
+            # /run/user/<vmuser-uid>; find it, then `runuser -u vmuser` grim into a file, base64 it,
+            # and print grim's stderr if it produced nothing so the next run NAMES the reason.
             grim_cmd = (
-                "sh -c 'mkdir -p /run/user/1000 2>/dev/null; "
-                "for d in /run/user/*; do [ -S \"$d/wayland-0\" ] && { CAND=$d; break; }; done; "
-                "XDG_RUNTIME_DIR=${CAND:-/run/user/1000} WAYLAND_DISPLAY=wayland-0 "
-                "grim - 2>/dev/null | base64 -w0'")
+                "sh -c 'U=$(id -u vmuser); D=/run/user/$U; "
+                "ls -l $D/wayland-* 2>&1 >/dev/null; "
+                "runuser -u vmuser -- env XDG_RUNTIME_DIR=$D WAYLAND_DISPLAY=wayland-0 "
+                "grim /tmp/g.png 2>/tmp/gerr; echo \"grim-rc=$?\"; cat /tmp/gerr; "
+                "ls -l /tmp/g.png 2>&1; echo ---B64---; base64 -w0 /tmp/g.png 2>/dev/null'")
             doc = await vm._post({"command": "qga", "text": "exec " + grim_cmd, "timeout_sec": 60})
             import base64 as _b64, io as _io
-            raw = (doc.get("output") or "").strip()
+            out = doc.get("output") or ""
+            raw = out.split("---B64---", 1)[1].strip() if "---B64---" in out else ""
             if raw:
                 png = _b64.b64decode(raw, validate=False)
                 from easyvm import Frame
@@ -245,7 +251,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 frame = Frame(png=png, width=_im.width, height=_im.height)
                 log_step("screen source", "guest grim png (%d bytes)" % len(png))
             else:
-                log_step("screen source", "grim produced no output; see guest qga")
+                log_step("screen source", "grim produced no output; guest said: %s" % out[-600:].replace("\n", " | "))
         except Exception as e:  # noqa: BLE001
             log_step("grim capture failed", str(e))
 
