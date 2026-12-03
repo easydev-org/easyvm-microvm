@@ -215,7 +215,41 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # "not black" has two failure shapes. A machine with no GPU records a uniformly BLACK frame; a
         # shell that started but never painted records a uniformly COLOURED one, whose mean is fine and
         # whose spread is zero. MEASURED on a real desktop: mean 59, spread 21 - against 0.0 and 0.03.
-        frame = await vm.screenshot()
+        # = THE FRAME COMES FROM THE GUEST'S OWN GRIM, NOT QEMU'S SCANOUT =================
+        #
+        # MEASURED (host-run CI): a 3D-accelerated guest (virtio-gpu-gl OR virtio-vga-gl under
+        # `-display egl-headless`) makes QEMU's `screendump format=png` answer `no surface` while
+        # mutter holds the GL scanout - so `vm.screenshot()` cannot read a frame even though the
+        # desktop is up and Wayland is live (`gdm-capture: socket=wayland-0`). This is the same reason
+        # mangowm uses grim: the compositor's OWN capture reads the framebuffer that host scanout does
+        # not. So the frame is a `grim` capture taken INSIDE the guest over QGA, base64'd out, decoded,
+        # and measured exactly as before.
+        frame = None
+        try:
+            grim_cmd = (
+                "sh -c 'mkdir -p /run/user/1000 2>/dev/null; "
+                "for d in /run/user/*; do [ -S \"$d/wayland-0\" ] && { CAND=$d; break; }; done; "
+                "XDG_RUNTIME_DIR=${CAND:-/run/user/1000} WAYLAND_DISPLAY=wayland-0 "
+                "grim - 2>/dev/null | base64 -w0'")
+            doc = await vm._post({"command": "qga", "text": "exec " + grim_cmd, "timeout_sec": 60})
+            import base64 as _b64, io as _io
+            raw = (doc.get("output") or "").strip()
+            if raw:
+                png = _b64.b64decode(raw, validate=False)
+                from easyvm import Frame
+                from PIL import Image as _Img
+                _im = _Img.open(_io.BytesIO(png))
+                frame = Frame(png=png, width=_im.width, height=_im.height)
+                log_step("screen source", "guest grim png (%d bytes)" % len(png))
+            else:
+                log_step("screen source", "grim produced no output; see guest qga")
+        except Exception as e:  # noqa: BLE001
+            log_step("grim capture failed", str(e))
+
+        if frame is None:
+            # LAST RESORT: the host scanout, which may still work on a guest whose GL is idle.
+            frame = await vm.screenshot()
+            log_step("screen source", "qemu framebuffer (grim unavailable)")
         rect = [0, 0, 1024, 768]
         mean = await asyncio.to_thread(frame.mean_brightness, rect)
         spread = await asyncio.to_thread(frame.brightness_spread, rect)
