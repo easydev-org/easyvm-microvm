@@ -251,6 +251,12 @@ def bsd_bootstrap_steps(*, hostname: str = "easyvm-bsd") -> list[str]:
     return [
         # libc/PAM read pwd.db/spwd.db, not master.passwd; only BSD builds them.
         "pwd_mkdb -p /etc/master.passwd 2>&1 || pwd_mkdb /etc/master.passwd 2>&1 || true",
+        # VERIFY the account is visible to libc/PAM after pwd_mkdb; a missing entry is the difference
+        # between "sshd refuses the password" and "illegal user" (MEASURED: `PAM: Authentication
+        # error for illegal user vmuser`). If getent cannot see vmuser, rebuild from master.passwd and
+        # show what master.passwd holds so the failure names itself.
+        "echo \"bsd-user: $(getent passwd vmuser) | mp=$(grep '^vmuser:' /etc/master.passwd | cut -d: -f1-3)\"; "
+        "getent passwd vmuser >/dev/null 2>&1 || { pwd_mkdb -p /etc/master.passwd; pwd_mkdb /etc/master.passwd; }",
         # every missing host key type.
         "ssh-keygen -A 2>&1 || true",
         # rc.conf already enables sshd; onestart proves the keys are enough to start it now.
