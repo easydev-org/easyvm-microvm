@@ -231,13 +231,6 @@ def bootstrap_steps(distro: str, spec: dict) -> list[str]:
     # snippet; running it as one /exec keeps the per-distro branching in ONE place.
     mkuser, enable, locale = _bd._account_enable_locale(distro, spec)
     steps.append(mkuser + enable + locale)
-    # = REMOVE easyvm-agent FROM THE PUBLISHED DISK =====================================
-    #
-    # The agent exists so THIS prepare boot can be driven over HTTP - but it runs as ROOT and listens
-    # on 47590 with `Restart=always`. Leaving it enabled in the published image is an always-on root
-    # HTTP listener with no token, which is exactly the hole the old one-shot bootstrap did not open.
-    # It is disabled AND its binary + unit removed here, at the very end, once nothing else needs it.
-    steps.append(_bd._agent_teardown_snippet(_bd.init_family(distro, spec)))
     # THE RUN-ONCE MARKER: the guest is configured; the install boot must not re-run any of this.
     steps.append("mkdir -p /var/lib; touch /var/lib/easyvm-bootstrapped; sync")
     return steps

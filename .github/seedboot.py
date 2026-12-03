@@ -678,29 +678,6 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
                     link.symlink_to(base + unit)
                 break
 
-    # = A PERSISTENT ONESHOT THAT SETS THE ADDRESS WITH `ip`, INDEPENDENT OF networkd =====
-    #
-    # MEASURED on opensuse-minimal 350998e: the PREPARE boot got its address only because the agent's
-    # ExecStartPre set it; at the INSTALL boot (agent removed) networkd did NOT apply the `.network`
-    # file and the guest had NO address - `ssh vmuser@172.30.0.1:2222: no route to host`. So the fixed
-    # address is written by a tiny oneshot that runs `ip` directly every boot, before multi-user. It is
-    # idempotent and needs nothing from networkd; it is the durable equivalent of the agent's
-    # ExecStartPre, left in the published image.
-    netunit = ("[Unit]\nDescription=easyvm: set the fixed microvm address\n"
-               "DefaultDependencies=no\nAfter=systemd-sysctl.service\n"
-               "Before=network-pre.target multi-user.target\nWants=network-pre.target\n\n"
-               "[Service]\nType=oneshot\nRemainAfterExit=yes\n"
-               "ExecStart=/bin/sh -c 'IP=$(command -v ip || echo /sbin/ip); for i in /sys/class/net/*; "
-               "do n=$(basename $i); [ $n = lo ] && continue; "
-               "$IP link set $n up 2>/dev/null; $IP addr add 172.30.0.2/24 dev $n 2>/dev/null; "
-               "$IP route add default via 172.30.0.1 dev $n 2>/dev/null; done'\n\n"
-               "[Install]\nWantedBy=multi-user.target\n")
-    _write(tree / "etc/systemd/system/easyvm-net.service", netunit)
-    link = wants / "easyvm-net.service"
-    if link.exists() or link.is_symlink():
-        link.unlink()
-    link.symlink_to("/etc/systemd/system/easyvm-net.service")
-
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: str, args: list[str],
               script: str, family: str, boot_marker: str, extra_share: dict[str, bytes] | None = None,
