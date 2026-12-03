@@ -38,6 +38,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -159,7 +160,7 @@ def _daemon_agent(daemon_url: str, path: str, *, body: dict | None = None,
                                  data=json.dumps(doc).encode(),
                                  method="POST", headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout + 30) as r:
+        with urllib.request.urlopen(req, timeout=max(timeout + 5, 15)) as r:
             ans = json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         ans = json.loads(e.read() or b"{}")
@@ -189,13 +190,20 @@ async def _agent_exec(daemon_url: str, line: str, *, timeout: float = 1800.0) ->
 
 async def _wait_agent(daemon_url: str, *, budget: int = 600,
                       console: pathlib.Path | None = None) -> None:
-    """Poll `/healthz` until the guest's easyvm-agent answers (it starts from the tree's unit)."""
-    loops = budget // 3
+    """Poll `/healthz` until the guest's easyvm-agent answers (it starts from the tree's unit).
+
+    A WALL-CLOCK DEADLINE, NOT A LOOP COUNT: each `/healthz` goes through the daemon, which dials the
+    guest and can block for its own connect timeout when the guest is not up yet. Counting 200 sleeps
+    of 3s assumed each probe was instant; MEASURED on the non-systemd legs the probe itself blocks, so
+    the loop ran far past the budget and wedged. The deadline is checked against real time and each
+    probe is given a SHORT timeout so one unreachable dial cannot eat the whole budget.
+    """
+    deadline = time.monotonic() + budget
     last = ""
     last_status = None
-    for i in range(loops):
+    while time.monotonic() < deadline:
         try:
-            last_status, last = _daemon_agent(daemon_url, "/healthz", timeout=30)
+            last_status, last = _daemon_agent(daemon_url, "/healthz", timeout=8)
             if last_status == 200:
                 say("  easyvm-agent is up")
                 return

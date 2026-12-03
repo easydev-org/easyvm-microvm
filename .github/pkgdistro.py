@@ -314,11 +314,19 @@ exec /bin/su - vmuser
 # configures nothing - a container gets its interface from its runtime, a VM has a bare tap and
 # SOMETHING INSIDE must ask for a lease. MEASURED on the Debian guest: the bridge's ARP table showed
 # `172.30.0.2 FAILED` with dnsmasq running and the tap up, because nothing sent a DHCPREQUEST.
+# = A STATIC ADDRESS, NOT DHCP ==========================================================
+# The microvm addressing is FIXED and KNOWN: bridge 172.30.0.1, guest 172.30.0.2, /24. A static
+# `interfaces` file brings that up with `ifup` at boot, needs no udhcpc lease timing, and is the same
+# on every guest. MEASURED on alpine-minimal 4100cab: `iface eth0 inet dhcp` left the guest with no
+# address when the agent was dialled. Static is the durable answer the systemd guests already use.
 INTERFACES = """auto lo
 iface lo inet loopback
 
 auto eth0
-iface eth0 inet dhcp
+iface eth0 inet static
+    address 172.30.0.2
+    netmask 255.255.255.0
+    gateway 172.30.0.1
 """
 
 GROWFS = """#!/bin/sh
