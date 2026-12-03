@@ -811,20 +811,13 @@ for rdev in /dev/rld0a /dev/rvtbd0; do
     [ -c "$rdev" ] || continue
     if command -v resize_ffs >/dev/null 2>&1; then resize_ffs -y "$rdev" 2>&1 || true; fi
 done
-# FLUSH, THEN THE MARKER. The disk is read on another machine after this.
-# = FLUSH HARDER WHEN A PACKAGE WAS JUST INSTALLED ======================================
-# MEASURED on freebsd after adding qemu-guest-agent: `pkg install` writes ~1.5 GiB (python312 + glib),
-# and a single `sync` before the ACPI power-off left the UFS DIRTY - the NEXT boot said
-# `Mounting root filesystem rw failed, startup aborted` / `fsck: Operation not permitted`, so the
-# published disk could not be booted again. THREE syncs give the bufdaemon time to drain the large
-# write, and an explicit `shutdown -p now` (below) unmounts cleanly instead of relying on ACPI alone.
-sync; sync; sync
-sleep 2
+# FLUSH, THEN THE MARKER. The disk is read on another machine after this. (A bare
+# `poweroff`/ACPI is what 89ae427 shipped and it booted again every time; `shutdown -p now` here left
+# the UFS dirty on the NEXT boot - `Mounting root filesystem rw failed, fsck: Operation not permitted`
+# - so it is reverted to the poweroff that worked.)
+sync
 echo EASYVM-BOOTSTRAP-DONE > /dev/console
-# POWER OFF so the daemon sees qemu exit and the FFS is clean. A BSD has no systemctl.
-# `shutdown -p now` UNMOUNTS the filesystems; a bare `poweroff`/ACPI does not, and that was the dirty
-# disk above. The seedboot ACPI below is only the fallback if this does not return.
-(sleep 1; sync; shutdown -p now) >/dev/null 2>&1 || halt -p >/dev/null 2>&1 || poweroff >/dev/null 2>&1 || true
+(sleep 1; poweroff) >/dev/null 2>&1 || halt -p >/dev/null 2>&1 || shutdown -p now >/dev/null 2>&1 || true
 """
 
 
