@@ -131,10 +131,17 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
         link.symlink_to(unit_rel)
         say("injected easyvm-agent.service under /etc/systemd/system (canonical)")
     elif family == "rc":
-        # FreeBSD/NetBSD: rc.local runs as root after the network; start the agent in the background.
+        # FreeBSD/NetBSD: rc.local runs as root after the network; bring up the fixed address, then
+        # start the agent in the background. The address is set here too (belt-and-suspenders with
+        # rc.conf's ifconfig_*), because rc.local is the one hook both BSDs always run.
         rc = tree / "etc/rc.local"
         prev = rc.read_text() if rc.exists() else "#!/bin/sh\n"
-        want = "%s %s -port %d >/var/log/easyvm-agent.log 2>&1 &\n" % (env, AGENT_INSTALL, port)
+        bringup = ("for i in $(ifconfig -l 2>/dev/null); do "
+                   "case \"$i\" in lo0) continue;; esac; "
+                   "ifconfig $i inet 172.30.0.2/24 2>/dev/null; "
+                   "route add default 172.30.0.1 2>/dev/null; done\n")
+        want = (bringup +
+                "%s %s -port %d >/var/log/easyvm-agent.log 2>&1 &\n" % (env, AGENT_INSTALL, port))
         if "easyvm-agent" not in prev:
             body = prev if prev.startswith("#!") else "#!/bin/sh\n" + prev
             body += want

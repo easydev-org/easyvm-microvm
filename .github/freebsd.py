@@ -500,69 +500,43 @@ def main() -> int:
               user=os.environ.get("EASYVM_USER", "vmuser"),
               password=os.environ.get("EASYVM_PASSWORD", "vmpass"))
 
-    # --- 3. the disk ------------------------------------------------------------------
-    # = THE FREEBSD TOOLCHAIN'S OWN makefs, AND NO FALLBACK =============================
+    # --- 3. the disk: BUILT BY A FREEBSD APPLIANCE, CONFIGURED OVER easyvm-agent ----
+    # = NO HOST makefs ANY MORE =========================================================
     #
-    # The FFS/UFS2 image MUST be written by FreeBSD's own `makefs` (built by
-    # `.github/freebsd-toolchain.py`, `MK_DISK_IMAGE_TOOLS_BOOTSTRAP=yes`, at
-    # `<work>/freebsd-obj/**/legacy/bin/makefs`). Debian's `makefs` writes UFS2 at the wrong superblock
-    # offset and FreeBSD refuses to mount it. There is NO Debian fallback: a build that cannot find the
-    # toolchain makefs fails by name, rather than silently publishing a disk FreeBSD will not boot.
-    #
-    # THE SIZE IS SMALL AND THE 128 GiB DISK IS PADDED SPARSE LATER (`seedboot.sparse_ufs_disk`), because
-    # makefs writes every zero of `-s` in full - a 128 GiB makefs does not fit a CI runner.
-    makefs = _freebsd_makefs(work)
-    if makefs is None:
-        raise SystemExit(
-            "no FreeBSD toolchain makefs under %s/freebsd-obj/**/legacy/bin/makefs. Run "
-            ".github/freebsd-toolchain.py --pull in this job; this builder no longer falls back to "
-            "Debian's makefs, which writes UFS2 FreeBSD cannot mount." % work)
-    raw = work / "freebsd.raw"
-    run([makefs, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=2",
-         str(raw), str(root)], step="makefs (FreeBSD's own, UFS2)")
-    _check_ufs2_superblock(raw)
+    # The old flow wrote the UFS2 image with the FreeBSD toolchain's `makefs` and booted a fetched
+    # `easyvm-bootstrap.sh` that powered the guest off - which left the UFS DIRTY (`Mounting root
+    # filesystem rw failed, fsck: Operation not permitted` on the next boot). Now, exactly as the
+    # Linux legs: `.github/fsmod_make.py` runs INSIDE `easyfsmod:freebsd` (FreeBSD's own `newfs -U`
+    # UFS2 on a 128 GiB sparse target, then `mount` + `tar -xf` the tree), and the guest is booted ONCE
+    # with easyvm-agent as its hook; the host drives `pwd_mkdb`/`ssh-keygen`/`sshd` over HTTP.
+    import agentboot
+    import agentdisk
 
-    # = BOOT IT AND LET THE GUEST RUN ITS OWN easyvm-bootstrap.sh ========================
-    #
-    # `pwd_mkdb`, `ssh-keygen -A` and starting sshd are FreeBSD BINARIES that cannot run on this Linux
-    # host, so - exactly as the seven Linux distributions do - the disk is booted and the guest runs
-    # `easyvm-bootstrap.sh` from its own `/etc/rc.local`, with a copy at `/opt/easyvm-bootstrap.sh` for
-    # a guest that cannot fetch it from the bridge.
-    script = seedboot.bsd_bootstrap_script(hostname=os.environ.get("EASYVM_HOSTNAME", "easyvm-freebsd"))
-    local = root / "opt/easyvm-bootstrap.sh"
-    local.parent.mkdir(parents=True, exist_ok=True)
-    local.write_text(script)
-    local.chmod(0o755)
-    seedboot.arm_rc(root, url="http://%s:%s/shared/easyvm-bootstrap.sh"
-                    % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), fetch="fetch")
-    # THE DISK IS REBUILT because the hook and the local copy changed the tree after the first makefs.
-    run([makefs, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", MAKEFS_INODES, "-o", "version=2",
-         str(raw), str(root)], step="makefs (FreeBSD's own, UFS2) - after the boot hook")
-    _check_ufs2_superblock(raw)
+    family = "rc"  # FreeBSD: rc.local / rc.conf, no systemd
+    binary = agentboot.agent_binary(work, os_name="freebsd")
+    agentboot.inject(root, family=family, binary=binary)
 
-    vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
-                     work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
-    asyncio.run(seedboot.run(
-        vm, work, tree=root, disk=raw.name,
-        args=[
+    raw = work / (PREFIX + ".raw")
+    daemon_url = os.environ.get("EASYVM_HTTP", "http://daemon:8080")
+    vm = AsyncEasyVM(daemon_url, work=str(work),
+                     daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
+    asyncio.run(agentdisk.build_and_boot(
+        vm, work, daemon_url=daemon_url, tree=root, disk=raw.name,
+        distro="freebsd", spec={}, args=[
             "-machine", "microvm,accel=kvm,acpi=off,pic=on,rtc=on,pcie=off,graphics=off",
             "-cpu", "Skylake-Client-v4", "-smp", "2", "-m", "1024",
             "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
             "-device", "virtio-serial-device",
             "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
             "-serial", "file:console.log",
-            "-drive", "file=%s,if=none,format=raw,discard=unmap,id=target" % raw.name,
-            "-device", "virtio-blk-device,drive=target",
             "-global", "virtio-mmio.force-legacy=false",
             "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
             "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
             "-kernel", "freebsd-kern.bin",
             "-append", "console=comconsole vfs.root.mountfrom=ufs:/dev/vtbd0",
         ],
-        script=script, family="rc", boot_marker="Copyright", allow_skip=False, fetcher="fetch"))
-
-    # PAD THE SMALL FFS TO THE FULL 128 GiB DISK, SPARSELY (the guest growfs-es it on first boot).
-    seedboot.sparse_ufs_disk(raw, final_gib=DISK_GIB)
+        fs="ufs2", size_gib=DISK_GIB, boot_marker="Copyright",
+        steps=agentdisk.bsd_bootstrap_steps()))
 
     # PUBLISH THE SPARSE RAW AS A ZSTD STREAM (as every Linux builder does): `push` sends the APPARENT
     # size and a sparse FFS is mostly holes; `oci.pull` turns `*.zst` back into the plain disk.

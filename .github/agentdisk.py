@@ -237,6 +237,26 @@ async def _wait_agent(daemon_url: str, *, budget: int = 600,
                      % (budget, last_status, last, tail))
 
 
+def bsd_bootstrap_steps(*, hostname: str = "easyvm-bsd") -> list[str]:
+    """The FreeBSD/NetBSD guest commands after boot (the BSD peer of `bootstrap_steps`).
+
+    A BSD from release sets already has sshd and its account (written by `guestcfg` as FILES), so unlike
+    Linux there is NO package install. What only the REAL OS can do is build the password databases,
+    make host keys, and start sshd - `pwd_mkdb`/`ssh-keygen`/`sshd` are BSD binaries that cannot run on
+    the Linux build host. The disk is already 128 GiB (fsmod made it), so no growfs is needed.
+    """
+    return [
+        # libc/PAM read pwd.db/spwd.db, not master.passwd; only BSD builds them.
+        "pwd_mkdb -p /etc/master.passwd 2>&1 || pwd_mkdb /etc/master.passwd 2>&1 || true",
+        # every missing host key type.
+        "ssh-keygen -A 2>&1 || true",
+        # rc.conf already enables sshd; onestart proves the keys are enough to start it now.
+        "service sshd onestart 2>&1 || /etc/rc.d/sshd onestart 2>&1 || true",
+        # the run-once marker, before the agent is asked to shut down.
+        "mkdir -p /var/lib; touch /var/lib/easyvm-bootstrapped; sync",
+    ]
+
+
 def bootstrap_steps(distro: str, spec: dict) -> list[str]:
     """The guest commands to run after boot, split from `bootdistro.bootstrap_script`.
 
@@ -265,12 +285,15 @@ def bootstrap_steps(distro: str, spec: dict) -> list[str]:
 
 async def build_and_boot(vm, work: pathlib.Path, *, daemon_url: str, tree: pathlib.Path, disk: str,
                          distro: str, spec: dict, args: list[str], fs: str = "ext4",
-                         size_gib: int = 128, boot_marker: str = "Linux version") -> None:
+                         size_gib: int = 128, boot_marker: str = "Linux version",
+                         steps: list[str] | None = None) -> None:
     """Populate the disk with the appliance, boot once, run the bootstrap over the agent.
 
     `args` is the qemu argv WITHOUT the disk drive (this adds it) - the caller keeps the machine type
     and devices it built (`-machine microvm`, `-kernel`, devices). `disk` is the raw filename under
     `work`. `daemon_url` is used to drive easyvm-agent (the daemon proxies to the guest on the tap).
+    `steps`, when given, replaces the Linux `bootstrap_steps` (used by the BSD builder, whose commands
+    are its own: pwd_mkdb / ssh-keygen / sshd).
     """
     work = pathlib.Path(work)
     out = work / disk
@@ -287,7 +310,7 @@ async def build_and_boot(vm, work: pathlib.Path, *, daemon_url: str, tree: pathl
     await vm.launch(disk=disk, args=full, overlay=False, timeout_sec=seedboot.BOOT_BUDGET)
     await _wait_agent(daemon_url, console=work / "console.log")
 
-    steps = bootstrap_steps(distro, spec)
+    steps = steps if steps is not None else bootstrap_steps(distro, spec)
     for i, line in enumerate(steps, 1):
         say("bootstrap %d/%d" % (i, len(steps)))
         await _agent_exec(daemon_url, line)
