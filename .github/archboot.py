@@ -217,7 +217,7 @@ echo 'root:%s' | chpasswd
 usermod -aG wheel %s 2>/dev/null || true
 # THE UNITS
 systemctl enable sshd
-
+systemctl enable qemu-guest-agent 2>/dev/null || true
 # = THE DISK IS FOR A MICROVM, AND THE PARTS NOBODY READS ARE MOST OF IT ============
 #
 # MEASURED: the LXC tree unpacks to 803 MiB and this build published 402 MiB, and an `arch-minimal`
@@ -681,7 +681,7 @@ async def _build_desktop_on_base(work: pathlib.Path, desktop: str, kernel: pathl
             except Exception as e:  # noqa: BLE001
                 step.note("qga not ready: %s" % e)
             await step.sleep(3)
-    say("guest configured")
+    say("qemu-guest-agent is up")
 
     # = ONE LAUNCH, THEN POLL - NOT ONE LONG `qga exec` ==================================
     #
@@ -793,7 +793,7 @@ async def build(work: pathlib.Path, desktop: str) -> None:
         unpack_image(archive, tree)
         say("unpacked the rootfs into %s" % tree)
 
-    packages = ["openssh", "e2fsprogs"]
+    packages = ["openssh", "e2fsprogs", "qemu-guest-agent"]
     # DESKTOP PACKAGES ARE THE CALLER'S LIST; a console adds none.
     if desktop != "0":
         mod = __import__("arch")
