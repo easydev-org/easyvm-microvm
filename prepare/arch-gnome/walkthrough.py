@@ -67,7 +67,7 @@ BOOT_TIMEOUT = 240
 # adds `-serial file:<work>/console.log` to a VERBATIM vector that has none. The filename lives in
 # `run.ConsolePath` in the engine; a script that wrote it here would be a second copy of a fact the
 # daemon already owns, and the two would drift.
-ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '1536', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'virtio-serial-device', '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0', '-display', 'egl-headless', '-device', 'virtio-vga-gl,xres=1024,yres=768', '-audiodev', 'none,id=snd0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-drive', 'file=arch.raw,if=none,format=raw,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
+ARGS = ["-machine", MACHINE] + ['-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '1536', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'virtio-serial-device', '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0', '-device', 'virtio-vga,xres=1024,yres=768', '-audiodev', 'none,id=snd0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-drive', 'file=arch.raw,if=none,format=raw,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4']
 
 # EACH WAIT, AND ITS OWN BUDGET IN SECONDS: what the console must say, and how long it may take.
 WAITS = [('login', 180), ('GNOME Display Manager', 180), ('gdm-capture: socket=wayland', 300)]
@@ -214,63 +214,17 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(SETTLE_SECONDS + 5, "sit at the console") as step:
             await step.sleep(SETTLE_SECONDS)
 
-        # A DESKTOP THAT PAINTED IS NOT A DESKTOP THAT EXISTS: two questions about ONE frame, because
-        # "not black" has two failure shapes. A machine with no GPU records a uniformly BLACK frame; a
-        # shell that started but never painted records a uniformly COLOURED one, whose mean is fine and
-        # whose spread is zero. MEASURED on a real desktop: mean 59, spread 21 - against 0.0 and 0.03.
-        # = THE FRAME COMES FROM THE GUEST'S OWN GRIM, NOT QEMU'S SCANOUT =================
+        # = THE FRAME IS QEMU'S 2D SCANOUT, BECAUSE THIS GUEST IS NOT GL =================
         #
-        # MEASURED (host-run CI): a 3D-accelerated guest (virtio-gpu-gl OR virtio-vga-gl under
-        # `-display egl-headless`) makes QEMU's `screendump format=png` answer `no surface` while
-        # mutter holds the GL scanout - so `vm.screenshot()` cannot read a frame even though the
-        # desktop is up and Wayland is live (`gdm-capture: socket=wayland-0`). This is the same reason
-        # mangowm uses grim: the compositor's OWN capture reads the framebuffer that host scanout does
-        # not. So the frame is a `grim` capture taken INSIDE the guest over QGA, base64'd out, decoded,
-        # and measured exactly as before.
-        frame = None
-        try:
-            # GRIM RUNS AS THE SESSION OWNER (vmuser), NOT root: QGA `exec` is root, and a root process
-            # cannot open vmuser's Wayland socket (wrong XDG_RUNTIME_DIR/uid). The socket lives under
-            # /run/user/<vmuser-uid>; find it, then `runuser -u vmuser` grim into a file, base64 it,
-            # and print grim's stderr if it produced nothing so the next run NAMES the reason.
-            grim_cmd = (
-                "sh -c 'U=$(id -u vmuser); D=/run/user/$U; "
-                "ls -l $D/wayland-* 2>&1 >/dev/null; "
-                # GNOME/mutter does NOT expose wlr-screencopy, so grim answers `compositor doesn't
-                # support the screen capture protocol` (MEASURED). The GNOME capture is gnome-screenshot
-                # (or the org.gnome.Shell.Screenshot D-Bus), run as the session owner.
-                # GNOME'S OWN SCREENSHOT D-BUS, CALLED WITH THE SESSION'S BUS. MEASURED: gnome-screenshot
-                # via runuser answers `Screenshot is not allowed` (AccessDenied) - the QGA-spawned
-                # process has no session bus / polkit, so the shell refuses. The right call is the
-                # org.gnome.Shell.Screenshot method ON the session's own bus: we take the running
-                # session's DBUS_SESSION_BUS_ADDRESS from loginctl/the user's environment and gdbus it.
-                "env XDG_RUNTIME_DIR=$D WAYLAND_DISPLAY=wayland-0 "
-                "DBUS_SESSION_BUS_ADDRESS=unix:path=$D/bus "
-                "runuser -u vmuser -- env XDG_RUNTIME_DIR=$D DBUS_SESSION_BUS_ADDRESS=unix:path=$D/bus "
-                "gdbus call --session --dest org.gnome.Shell.Screenshot --object-path /org/gnome/Shell/Screenshot "
-                "--method org.gnome.Shell.Screenshot.Screenshot false false /tmp/g.png 2>/tmp/gerr; "
-                "echo \"shot-rc=$?\"; cat /tmp/gerr; "
-                "ls -l /tmp/g.png 2>&1; echo ---B64---; base64 -w0 /tmp/g.png 2>/dev/null'")
-            doc = await vm._post({"command": "qga", "text": "exec " + grim_cmd, "timeout_sec": 60})
-            import base64 as _b64, io as _io
-            out = doc.get("output") or ""
-            raw = out.split("---B64---", 1)[1].strip() if "---B64---" in out else ""
-            if raw:
-                png = _b64.b64decode(raw, validate=False)
-                from easyvm import Frame
-                from PIL import Image as _Img
-                _im = _Img.open(_io.BytesIO(png))
-                frame = Frame(png=png, width=_im.width, height=_im.height)
-                log_step("screen source", "guest grim png (%d bytes)" % len(png))
-            else:
-                log_step("screen source", "grim produced no output; guest said: %s" % out[-600:].replace("\n", " | "))
-        except Exception as e:  # noqa: BLE001
-            log_step("grim capture failed", str(e))
-
-        if frame is None:
-            # LAST RESORT: the host scanout, which may still work on a guest whose GL is idle.
-            frame = await vm.screenshot()
-            log_step("screen source", "qemu framebuffer (grim unavailable)")
+        # This mirrors easyvm-linux's ubuntu desktop, which is the proven configuration: an ordinary
+        # `virtio-vga` (NO -gl, NO egl-headless) and the distro's own mesa, so mutter runs Wayland over
+        # SOFTWARE EGL (llvmpipe/swrast) and composites into the 2D framebuffer. That framebuffer is
+        # exactly what QEMU's `screendump` reads AND what `-vnc`/noVNC shows - so a frame here is both
+        # the test evidence and a live noVNC picture. MEASURED contrast: a `virtio-gpu-gl` guest renders
+        # into a GL texture that has NO 2D surface, so screendump answers `no surface` and noVNC is
+        # black. Dropping GL is what makes the desktop VISIBLE.
+        frame = await vm.screenshot()
+        log_step("screen source", "qemu 2D framebuffer (virtio-vga, no GL)")
         rect = [0, 0, 1024, 768]
         mean = await asyncio.to_thread(frame.mean_brightness, rect)
         spread = await asyncio.to_thread(frame.brightness_spread, rect)

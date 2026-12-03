@@ -243,50 +243,24 @@ def _display_manager(root: pathlib.Path, desktop: str) -> None:
     if desktop == "gnome":
         gdm = root / "etc/gdm"
         gdm.mkdir(parents=True, exist_ok=True)
+        # GDM AUTOLOGINS vmuser AND ALLOWS WAYLAND. WE SET NO GL/EGL ENVIRONMENT.
+        #
+        # MEASURED: this mirrors easyvm-linux's ubuntu desktop, which runs GNOME Wayland on an ordinary
+        # `virtio-vga` with the distro's own mesa (software EGL -> 2D framebuffer), no special env.
+        # Forcing `MESA_LOADER_DRIVER_OVERRIDE=kms_swrast` / `EGL_PLATFORM=gbm` on the greeter was an
+        # earlier attempt to make a virtio-gpu-gl guest work; with plain virtio-vga it is unnecessary
+        # and only risks steering mesa off its own (working) software path. The distro decides.
         (gdm / "custom.conf").write_text(
             "[daemon]\n"
             "AutomaticLoginEnable=True\n"
             "AutomaticLogin=%s\n"
             "WaylandEnable=true\n" % USER)
-        # = GNOME MUST RUN WAYLAND, AND MUTTER NEEDS A WORKING EGL TO DO IT ==================
-        #
-        # MEASURED: this image's virtio-vga has `-virgl` (no hardware 3D), so with no software EGL
-        # mutter's Wayland backend cannot initialise and GDM SILENTLY FALLS BACK TO X11 - the console
-        # then reads `gdm-capture: socket=x11`. GNOME has DEPRECATED X11; the session must be Wayland.
-        #
-        # The same mesa software-EGL that made mangowm paint (`kms_swrast`, the llvmpipe rasteriser
-        # over the DRM/GBM node) is exported to the SESSION here. It is written to BOTH:
-        #   /etc/environment            - PAM reads it for every login, including GDM's session
-        #   environment.d/50-gnome.conf - systemd user manager, for the session's user units
-        # so mutter gets `MESA_LOADER_DRIVER_OVERRIDE=kms_swrast` and can bring up Wayland instead
-        # of falling back. `XDG_SESSION_TYPE=wayland` is stated so nothing defaults to x11.
-        egl_env = (
-            "XDG_SESSION_TYPE=wayland\n"
-            "XDG_CURRENT_DESKTOP=GNOME\n"
-            "XDG_SESSION_DESKTOP=gnome\n"
-            "MESA_LOADER_DRIVER_OVERRIDE=kms_swrast\n"
-            "GALLIUM_DRIVER=llvmpipe\n"
-            "LIBGL_ALWAYS_SOFTWARE=1\n")
         users = root / "etc/systemd/user/environment.d"
         users.mkdir(parents=True, exist_ok=True)
-        (users / "50-gnome.conf").write_text(egl_env)
-        # /etc/environment IS KEY=VALUE, ONE PER LINE, NO `export` - PAM's pam_env parses it.
-        (root / "etc/environment").write_text(egl_env)
-        # = THE GREETER IS A SYSTEM SERVICE, SO IT NEEDS ITS OWN ENVIRONMENT =================
-        #
-        # MEASURED (run 47025370974): the EGL env in /etc/environment reached the USER session but
-        # GDM STILL chose X11 - because the GREETER that decides Wayland-vs-X11 runs under
-        # `gdm.service` (system), not a PAM login, so it never read /etc/environment. mutter's Wayland
-        # greeter therefore could not init EGL and GDM fell back to Xorg (console: socket=x11).
-        # A systemd drop-in puts the SAME software-EGL env on the greeter process itself.
-        (systemd / "gdm.service.d").mkdir(parents=True, exist_ok=True)
-        (systemd / "gdm.service.d" / "50-easyvm-egl.conf").write_text(
-            "[Service]\n"
-            "Environment=MESA_LOADER_DRIVER_OVERRIDE=kms_swrast\n"
-            "Environment=GALLIUM_DRIVER=llvmpipe\n"
-            "Environment=LIBGL_ALWAYS_SOFTWARE=1\n"
-            "Environment=EGL_PLATFORM=gbm\n"
-            "Environment=XDG_SESSION_TYPE=wayland\n")
+        (users / "50-gnome.conf").write_text(
+            "XDG_SESSION_TYPE=wayland\n"
+            "XDG_CURRENT_DESKTOP=GNOME\n"
+            "XDG_SESSION_DESKTOP=gnome\n")
         marker = "gdm-capture: socket="
     else:
         sddm = root / "etc/sddm.conf.d"
