@@ -238,18 +238,23 @@ def build(work: pathlib.Path) -> None:
     # distributions do, the disk is BOOTED and the guest runs `easyvm-bootstrap.sh` from `/etc/rc.local`.
     # The script is placed in the tree (soon-to-be-disk) at `/opt/easyvm-bootstrap.sh` as well, so a
     # guest that cannot fetch it from the bridge still runs it.
-    script = seedboot.bsd_bootstrap_script(hostname="easyvm-netbsd") + (
-        # = SET THE PASSWORD WITH NETBSD'S OWN `chpasswd`, IN THE GUEST ================
-        # MEASURED on netbsd-minimal cfee5e8: the install ssh rejected the password even though
-        # master.passwd held a `$6$` sha512 hash - NetBSD's `crypt()` does not accept every `$6$` string
-        # the Linux host's openssl emits, so a hash written on the build host can be unusable in the
-        # guest. This bootstrap runs INSIDE the NetBSD guest (real NetBSD binaries), so `chpasswd` here
-        # produces a hash NetBSD's own crypt() accepts. It runs after bsd_bootstrap_script's pwd_mkdb.
-        "\necho '== setting vmuser/root password with netbsd chpasswd =='\n"
+    _base = seedboot.bsd_bootstrap_script(hostname="easyvm-netbsd")
+    # = SET THE PASSWORD WITH NETBSD'S OWN `chpasswd`, IN THE GUEST, BEFORE IT POWERS OFF ====
+    # MEASURED on netbsd-minimal cfee5e8: install ssh rejected the password though master.passwd held a
+    # `$6$` sha512 hash - NetBSD's crypt() does not accept every `$6$` the Linux host's openssl emits.
+    # The bootstrap runs INSIDE the NetBSD guest, so `chpasswd` there makes a hash NetBSD crypt()
+    # accepts. It MUST be inserted BEFORE the script's final `poweroff` (appending after it never runs).
+    _pw = (
+        "\necho '== set vmuser/root password with netbsd chpasswd =='\n"
         "printf 'vmuser:vmpass\\nroot:vmpass\\n' | chpasswd 2>&1 "
         "|| printf 'vmuser:vmpass\\nroot:vmpass\\n' | /usr/sbin/chpasswd 2>&1 || true\n"
         "pwd_mkdb -p /etc/master.passwd 2>&1 || pwd_mkdb /etc/master.passwd 2>&1 || true\n"
     )
+    _anchor = "sync\necho EASYVM-BOOTSTRAP-DONE"
+    if _anchor in _base:
+        script = _base.replace(_anchor, _pw + "\n" + _anchor, 1)
+    else:
+        script = _pw + _base
     local = root / "opt/easyvm-bootstrap.sh"
     local.parent.mkdir(parents=True, exist_ok=True)
     local.write_text(script)
