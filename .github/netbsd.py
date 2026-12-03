@@ -246,12 +246,14 @@ def build(work: pathlib.Path) -> None:
     # pwd_mkdb logic), which is exactly what a non-interactive image build needs. `pwhash` generates a
     # hash NetBSD's own crypt() accepts (the host openssl `$6$` may not).
     _pw = (
-        "\necho '== set vmuser/root password with netbsd chpass -p =='\n"
+        "\necho '== set vmuser/root password with netbsd chpass -p ==' > /dev/console\n"
         "for u in vmuser root; do\n"
-        "  H=$(pwhash vmpass 2>/dev/null); [ -n \"$H\" ] || H=$(openssl passwd -6 vmpass);\n"
-        "  chpass -p \"$H\" \"$u\" 2>&1 || true;\n"
+        "  H=$(pwhash vmpass 2>&1); echo \"pwhash[$u]=${H:-EMPTY}\" > /dev/console;\n"
+        "  [ -n \"$H\" ] || H=$(openssl passwd -6 vmpass);\n"
+        "  chpass -p \"$H\" \"$u\" > /dev/console 2>&1; rc=$?;\n"
+        "  echo \"chpass[$u] rc=$rc mp=$(grep \"^$u:\" /etc/master.passwd | cut -d: -f2 | cut -c1-4)\" > /dev/console;\n"
         "done\n"
-        "pwd_mkdb -p /etc/master.passwd 2>/dev/null || true\n"
+        "pwd_mkdb -p /etc/master.passwd > /dev/console 2>&1 || true\n"
     )
     _anchor = "sync\necho EASYVM-BOOTSTRAP-DONE"
     if _anchor in _base:
