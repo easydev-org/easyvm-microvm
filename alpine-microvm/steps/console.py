@@ -284,12 +284,25 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # `wait_ssh` succeeds only once it truly answers. Then we RUN `id -un; uname -srm` over ssh as
     # vmuser - a non-zero status or empty output FAILS the leg. This is "the agent is communicable",
     # measured by the same path every later stage uses.
-    async with budget(300, "sshd answers and runs a command") as step:
-        await vm.wait_ssh(step)
-        res = await vm.ssh("id -un; uname -srm", ssh=SSH(user='vmuser', password='admin1'), timeout=60)
-        log_step("ssh", "status=%d output=%r" % (res.status, (res.output or "").strip()[:200]))
-        assert res.status == 0, "sshd ran the command but exited %d: %r" % (res.status, res.output)
-        assert (res.output or "").strip(), "sshd answered but returned no output"
+    # DIAL DIRECTLY AND RETRY, NOT VIA `ssh_ready`. `wait_ssh` polls the daemon's `ssh_ready`, which is
+    # its DNAT probe on 172.30.0.1:2222 - a path that lags or differs per guest and MEASURED stayed False
+    # on freebsd/opensuse/void while the guest's sshd on 172.30.0.2:22 answered fine (debian passed the
+    # same way). The honest test is the real SSH the later stages use, so we retry `vm.ssh` itself.
+    creds = SSH(user='vmuser', password='admin1')
+    res = None
+    async with budget(360, "sshd answers and a command runs in the guest") as step:
+        while True:
+            try:
+                r = await vm.ssh("id -un; uname -srm", ssh=creds, timeout=30)
+                if r.status == 0 and (r.output or "").strip():
+                    res = r
+                    break
+            except Exception as e:  # noqa: BLE001 - sshd not up yet is expected during the wait
+                step.note("ssh not ready: %s" % e)
+            await step.sleep(5)
+    log_step("ssh", "status=%d output=%r" % (res.status, (res.output or "").strip()[:200]))
+    assert res.status == 0 and (res.output or "").strip(), \
+        "the guest's sshd did not run the command: status=%d output=%r" % (res.status, res.output)
 
     # A GUEST AT A PROMPT FOR A WHILE, so the recording is a machine that stayed up rather than a
     # boot log that scrolled past.
