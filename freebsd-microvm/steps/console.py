@@ -113,6 +113,13 @@ ARGS = ["-machine", MACHINE] + [
     '-drive', 'file=freebsd.raw,if=none,format=raw,discard=unmap,id=target',
     '-device', 'virtio-blk-device,drive=target',
     '-global', 'virtio-mmio.force-legacy=false',
+    # = A NIC, OR THE SSH STRONG-CHECK CANNOT REACH THE GUEST =========================
+    # The old console-only check never needed network, so this argv had NO -netdev. The install walk
+    # now proves the guest is communicable by dialling ssh to 172.30.0.1:2222 (DNAT -> guest 22), which
+    # needs the guest on the bridge. `force-legacy=false` is required for the NIC to attach (the
+    # virtio-net device binds the modern MMIO interface, exactly as the block device does).
+    '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no',
+    '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01',
     '-kernel', 'freebsd-kern.bin',
     # = `console=comconsole` IS NOT OPTIONAL ON A MACHINE WITH NO DISPLAY ==========
     #

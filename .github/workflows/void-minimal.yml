@@ -40,14 +40,10 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      # The easyfsmod appliance runs via `docker run --device /dev/kvm`; this job's container
-      # needs the host docker socket and KVM (same pattern as easyvm stage-python.yml).
-      options: --cap-add NET_RAW --device /dev/kvm --volume /var/run/docker.sock:/var/run/docker.sock
+      options: --cap-add NET_RAW
     services:
       daemon:
-        # `3ebb285` is the published daemon image that HAS the `agent` command (proxy one HTTP
-        # request to the guest's easyvm-agent). v0.0.5-rc predates it and rejects `agent`.
-        image: ghcr.io/easydev-org/easyvm:3ebb285
+        image: ghcr.io/easydev-org/easyvm:v0.0.5-rc
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -80,13 +76,6 @@ jobs:
           reg.pull('microvm-bzImage', out)
           print('kernel:', out.stat().st_size, 'bytes')
           KA
-      - name: docker CLI + pull the easyfsmod appliance image
-        run: |
-          set -eu
-          command -v docker >/dev/null 2>&1 || { curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-27.3.1.tgz | tar -xz --strip-components=1 -C /usr/local/bin docker/docker; }
-          docker version >/dev/null 2>&1 || { echo "::error::no docker daemon (socket not mounted)"; exit 1; }
-          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null 2>&1 || true
-          docker pull ghcr.io/easydev-org/easyfsmod:debian
       - name: build and publish
         uses: easydev-org/easyactions/log-stream@main
         with:
