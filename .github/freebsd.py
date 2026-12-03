@@ -442,13 +442,13 @@ def configure(root: pathlib.Path, hostname: str, user: str, password: str) -> No
         "PasswordAuthentication yes\n"
         "KbdInteractiveAuthentication no\n"
         "PermitRootLogin yes\n"
-        "UsePAM no\n")
+        "UsePAM yes\n")
     cfg = root / "etc/ssh/sshd_config"
     if cfg.exists():
         t = cfg.read_text(errors="replace")
         if "Include /etc/ssh/sshd_config.d" not in t:
             cfg.write_text("Include /etc/ssh/sshd_config.d/*.conf\n" + t)
-    say("  sshd: PasswordAuthentication yes, KbdInteractive no, UsePAM no")
+    say("  sshd: PasswordAuthentication yes, KbdInteractive no, UsePAM yes (pam_unix -> spwd.db)")
 
     # --- time zone, locale, DNS -----------------------------------------------------
     lt = root / "etc/localtime"
