@@ -248,10 +248,30 @@ def _display_manager(root: pathlib.Path, desktop: str) -> None:
             "AutomaticLoginEnable=True\n"
             "AutomaticLogin=%s\n"
             "WaylandEnable=true\n" % USER)
+        # = GNOME MUST RUN WAYLAND, AND MUTTER NEEDS A WORKING EGL TO DO IT ==================
+        #
+        # MEASURED: this image's virtio-vga has `-virgl` (no hardware 3D), so with no software EGL
+        # mutter's Wayland backend cannot initialise and GDM SILENTLY FALLS BACK TO X11 - the console
+        # then reads `gdm-capture: socket=x11`. GNOME has DEPRECATED X11; the session must be Wayland.
+        #
+        # The same mesa software-EGL that made mangowm paint (`kms_swrast`, the llvmpipe rasteriser
+        # over the DRM/GBM node) is exported to the SESSION here. It is written to BOTH:
+        #   /etc/environment            - PAM reads it for every login, including GDM's session
+        #   environment.d/50-gnome.conf - systemd user manager, for the session's user units
+        # so mutter gets `MESA_LOADER_DRIVER_OVERRIDE=kms_swrast` and can bring up Wayland instead
+        # of falling back. `XDG_SESSION_TYPE=wayland` is stated so nothing defaults to x11.
+        egl_env = (
+            "XDG_SESSION_TYPE=wayland\n"
+            "XDG_CURRENT_DESKTOP=GNOME\n"
+            "XDG_SESSION_DESKTOP=gnome\n"
+            "MESA_LOADER_DRIVER_OVERRIDE=kms_swrast\n"
+            "GALLIUM_DRIVER=llvmpipe\n"
+            "LIBGL_ALWAYS_SOFTWARE=1\n")
         users = root / "etc/systemd/user/environment.d"
         users.mkdir(parents=True, exist_ok=True)
-        (users / "50-gnome.conf").write_text(
-            "XDG_SESSION_TYPE=wayland\nXDG_CURRENT_DESKTOP=GNOME\nXDG_SESSION_DESKTOP=gnome\n")
+        (users / "50-gnome.conf").write_text(egl_env)
+        # /etc/environment IS KEY=VALUE, ONE PER LINE, NO `export` - PAM's pam_env parses it.
+        (root / "etc/environment").write_text(egl_env)
         marker = "gdm-capture: socket="
     else:
         sddm = root / "etc/sddm.conf.d"

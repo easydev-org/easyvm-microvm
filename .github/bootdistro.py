@@ -384,6 +384,80 @@ else sync; reboot -p 2>/dev/null || true; fi
 """ % {"pre": pre, "install": install_argv, "mkuser": mkuser, "enable": enable, "locale": locale}
 
 
+def bootstrap_steps(distro: str, spec: dict) -> list[str]:
+    """The first-boot work as an ORDERED LIST OF SHELL LINES, for the agent to run one at a time.
+
+    The same facts the old `bootstrap_script` ran as one blob - install packages, create the account,
+    enable sshd, set the locale - but each is its own step. Agentboot runs them over HTTP and checks
+    each step's exit code before the next, so a failure names the exact command, not "the bootstrap".
+
+    A STEP THAT IS ALLOWED TO FAIL ends in `|| true` on purpose (e.g. enabling a unit that this init
+    does not have); everything else must be code 0 or the build stops.
+    """
+    family = spec.get("family") or distro
+    boot_family = init_family(distro, spec)
+    install_argv = " ".join(spec["install"] + spec["packages"])
+    steps: list[str] = []
+
+    # PRE-INSTALL (opensuse removes a pattern that pins an older crypto policy), each line a step.
+    for cmd in spec.get("pre_install") or []:
+        steps.append(" ".join(shlex.quote(a) if (" " in a or "|" in a or ";") else a for a in cmd))
+
+    # INSTALL: retried in the shell (a transient mirror blip is not a failure), then verified.
+    steps.append("i=0; while [ $i -lt 3 ]; do %s && break; i=$((i+1)); "
+                 "echo \"package install exit $? (attempt $i of 3)\"; sleep 5; done; "
+                 "command -v sshd || { echo 'FATAL: sshd missing'; exit 1; }" % install_argv)
+
+    # ACCOUNT.
+    if boot_family == "openrc":
+        steps += [
+            "id %s >/dev/null 2>&1 || adduser -D -s /bin/ash %s" % (USER, USER),
+            "echo '%s:%s' | chpasswd; echo 'root:%s' | chpasswd" % (USER, PASSWORD, PASSWORD),
+        ]
+    elif boot_family == "runit":
+        steps += [
+            "id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s" % (USER, USER),
+            "echo '%s:%s' | chpasswd; echo 'root:%s' | chpasswd; "
+            "usermod -aG wheel %s 2>/dev/null || true" % (USER, PASSWORD, PASSWORD, USER),
+        ]
+    else:
+        steps += [
+            "id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s" % (USER, USER),
+            "echo '%s:%s' | chpasswd; echo 'root:%s' | chpasswd; "
+            "usermod -aG sudo %s 2>/dev/null || usermod -aG wheel %s 2>/dev/null || true"
+            % (USER, PASSWORD, PASSWORD, USER, USER),
+        ]
+
+    # ENABLE THE CONSOLE + NETWORKING, per init. Allowed to fail only where a unit may not exist.
+    if boot_family == "openrc":
+        steps += [
+            "rc-update add hostname boot 2>/dev/null || true",
+            "rc-update add networking boot 2>/dev/null || true",
+            "rc-update add sshd default 2>/dev/null || true",
+            "hostname -F /etc/hostname 2>/dev/null || true",
+        ]
+        steps.append("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
+                     "> /etc/profile.d/locale.sh")
+    elif boot_family == "runit":
+        steps += [
+            "mkdir -p /var/service; [ -d /etc/sv/sshd ] && ln -sf /etc/sv/sshd /var/service/sshd || true",
+            "sv up sshd 2>/dev/null || true",
+        ]
+        steps.append("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
+                     "> /etc/profile.d/locale.sh")
+    else:
+        steps += [
+            "systemctl enable ssh.socket 2>/dev/null || true",
+            "systemctl enable ssh.service 2>/dev/null || systemctl enable sshd.service 2>/dev/null || true",
+            "command -v locale-gen >/dev/null && locale-gen 2>/dev/null || true",
+            "update-locale LANG=en_US.UTF-8 2>/dev/null || true",
+        ]
+
+    # FLUSH - the disk is read on another machine after this.
+    steps.append("sync")
+    return steps
+
+
 # ----------------------------------------------------------------------------- the build
 
 async def build(work: pathlib.Path, distro: str) -> None:

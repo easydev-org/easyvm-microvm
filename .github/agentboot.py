@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""easyvm — inject easyvm-agent into a disk and drive it over HTTP, instead of fetch-a-script-and-run.
+
+= WHAT THIS REPLACES ===================================================================
+
+The old model: write `easyvm-bootstrap.sh` into the share; the guest's boot hook FETCHES it from the
+bridge and runs it as one shell blob, signaling completion on the console. That needs the guest to
+have a fetcher (curl/wget), needs the daemon's share server, and gives one big opaque failure.
+
+The new model: put `easyvm-agent` (a static HTTP agent, easydev-org/easyvm-agent) INTO the disk with a
+unit that starts it at boot; boot the disk; the HOST's python then calls the agent step by step over
+HTTP and reads each step's output. The agent binary and the service are placed during the EDIT phase
+(before the disk is sealed), so the running guest has them from the first second - no fetch, no share,
+no network needed at boot beyond qemu's user-net port-forward the agent listens behind.
+
+= THE STEPS ARE A LIST, NOT A BLOB =====================================================
+
+The caller hands a list of shell lines (or argv). Each runs as its own `POST /exec`, and its
+`{code,stdout,stderr}` is checked before the next - so a failure names the exact step, not "the
+bootstrap failed". This is the "python calls the agent and gets output, line by line" model.
+
+= TRANSPORT ============================================================================
+
+qemu user-mode network forwards a host-local port to the agent's guest port:
+
+    -netdev user,id=agentnet,hostfwd=tcp:127.0.0.1:<hostport>-:<agentport>
+    -device virtio-net-device,netdev=agentnet
+
+The forward binds 127.0.0.1 on the host, so only this process can reach the agent; `X-Agent-Token` is
+defence in depth. No tap, no dnsmasq, no iptables, no guest DHCP configuration.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+AGENT_BIN = "easyvm-agent"          # the filename the binary is installed under, inside the guest
+AGENT_GUEST_PORT = 47590            # what the agent listens on INSIDE the guest
+AGENT_INSTALL = "/usr/local/bin/easyvm-agent"
+
+
+def say(msg: str) -> None:
+    print("agentboot: %s" % msg, flush=True)
+
+
+# ----------------------------------------------------------------------------- acquisition
+
+def agent_binary(work: pathlib.Path, *, os_name: str = "linux", arch: str = "amd64") -> pathlib.Path:
+    """The easyvm-agent binary for `os_name`, from <work> or pulled from its release.
+
+    A BUILD FETCHES IT ONCE and caches it under <work>; the edit phase copies it into the disk tree.
+    Pulled from the GitHub release of easydev-org/easyvm-agent (pure static binaries per platform).
+    """
+    dest = work / ("easyvm-agent-%s-%s" % (os_name, arch))
+    if dest.exists():
+        return dest
+    url = ("https://github.com/easydev-org/easyvm-agent/releases/latest/download/"
+           "easyvm-agent-%s-%s%s" % (os_name, arch, ".exe" if os_name == "windows" else ""))
+    say("fetching %s" % url)
+    req = urllib.request.Request(url, headers={"User-Agent": "easyvm-agentboot"})
+    with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+    dest.chmod(0o755)
+    return dest
+
+
+# ----------------------------------------------------------------------------- injection
+
+def _write(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink() or path.exists():
+        path.unlink()
+    path.write_text(text)
+    path.chmod(mode)
+
+
+def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
+           token: str = "", port: int = AGENT_GUEST_PORT) -> None:
+    """Copy the agent binary into `tree` and install a unit/rc that starts it AS ROOT at boot.
+
+    THE AGENT MUST BE ROOT AND MUST START AT BOOT: it runs mount/mkfs/newfs/zpool/chroot on the target
+    disk. `family` picks the init:
+        systemd  (linux)   /etc/systemd/system/easyvm-agent.service, enabled in multi-user.target
+        rc       (bsd)     /etc/rc.local line (enabled by rc; runs as root)
+    """
+    # THE BINARY. Same path on every OS; `rc.local` and the unit both name it.
+    bindst = tree / AGENT_INSTALL.lstrip("/")
+    bindst.parent.mkdir(parents=True, exist_ok=True)
+    bindst.write_bytes(binary.read_bytes())
+    bindst.chmod(0o755)
+    env = "AGENT_TOKEN=%s AGENT_PORT=%d" % (token, port)
+
+    if family == "systemd":
+        unit = (
+            "[Unit]\nDescription=easyvm-agent - HTTP agent for host-side disk editing\n"
+            "After=network.target\n\n"
+            "[Service]\n# ROOT, ALWAYS: mount/mkfs/newfs/zpool/chroot on the target disk\n"
+            "User=root\nEnvironment=%s\n"
+            "ExecStart=%s -port %d\nRestart=always\nRestartSec=1\n\n"
+            "[Install]\nWantedBy=multi-user.target\n" % (env, AGENT_INSTALL, port))
+        _write(tree / "etc/systemd/system/easyvm-agent.service", unit)
+        wants = tree / "etc/systemd/system/multi-user.target.wants"
+        wants.mkdir(parents=True, exist_ok=True)
+        link = wants / "easyvm-agent.service"
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to("/etc/systemd/system/easyvm-agent.service")
+        say("injected easyvm-agent.service (systemd, enabled)")
+    elif family == "rc":
+        # FreeBSD/NetBSD: rc.local runs as root after the network; start the agent in the background.
+        rc = tree / "etc/rc.local"
+        prev = rc.read_text() if rc.exists() else "#!/bin/sh\n"
+        want = "%s %s -port %d >/var/log/easyvm-agent.log 2>&1 &\n" % (env, AGENT_INSTALL, port)
+        if "easyvm-agent" not in prev:
+            body = prev if prev.startswith("#!") else "#!/bin/sh\n" + prev
+            body += want
+            _write(rc, body, mode=0o755)
+        else:
+            _write(rc, prev, mode=0o755)
+        # rc.local must be enabled.
+        _enable_rc_local(tree)
+        say("injected easyvm-agent start into /etc/rc.local (rc, root)")
+    else:
+        raise SystemExit("agentboot: unknown family %r" % family)
+
+
+def _enable_rc_local(tree: pathlib.Path) -> None:
+    """Make sure `rc` runs /etc/rc.local at boot on FreeBSD and NetBSD."""
+    rc_conf = tree / "etc/rc.conf"
+    text = rc_conf.read_text() if rc_conf.exists() else ""
+    add = []
+    # FreeBSD runs rc.local if rc.local_enable? Actually rc runs /etc/rc.local unconditionally when it
+    # is executable; NetBSD needs `rc_local=YES`. Add both keys harmlessly.
+    if 'rc_local="YES"' not in text and "rc_local=YES" not in text:
+        add.append('rc_local="YES"')
+    if add:
+        rc_conf.parent.mkdir(parents=True, exist_ok=True)
+        rc_conf.write_text(text + "\n" + "\n".join(add) + "\n")
+
+
+# ----------------------------------------------------------------------------- the agent client
+
+class AgentClient:
+    """Minimal HTTP client for easyvm-agent, over the forwarded local port."""
+
+    def __init__(self, host: str, port: int, token: str = "", timeout: float = 3600):
+        self.base = "http://%s:%d" % (host, port)
+        self.token = token
+        self.timeout = timeout
+
+    def _req(self, method: str, path: str, body: bytes | None = None,
+             timeout: float | None = None) -> tuple[int, bytes]:
+        req = urllib.request.Request(self.base + path, data=body, method=method)
+        if self.token:
+            req.add_header("X-Agent-Token", self.token)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def healthz(self) -> bool:
+        try:
+            st, _ = self._req("GET", "/healthz", timeout=5)
+            return st == 200
+        except Exception:  # noqa: BLE001
+            return False
+
+    def exec(self, line: str, *, timeout: int = 3600) -> tuple[int, str]:
+        body = json.dumps({"sh": line, "timeout": timeout}).encode()
+        st, raw = self._req("POST", "/exec", body, timeout=timeout + 30)
+        if st != 200:
+            return st, raw.decode(errors="replace")
+        doc = json.loads(raw)
+        out = (doc.get("stdout") or "") + (doc.get("stderr") or "")
+        return int(doc.get("code", 0)), out
+
+    def shutdown(self) -> None:
+        try:
+            self._req("POST", "/shutdown", b"{}", timeout=10)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ----------------------------------------------------------------------------- boot + drive
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def run(vm, work: pathlib.Path, *, disk: str, args: list[str], family: str,
+        steps: list[str], token: str = "", boot_marker: str = "Linux version",
+        boot_budget: int = 600, agent_timeout: int = 240) -> str:
+    """Boot `disk` (argv in `args`, WITHOUT the agent net - added here), wait for easyvm-agent, run
+    each step over HTTP, then shut the guest down. Returns the console text.
+
+    `args` must NOT already carry the agent netdev; this adds it (user-net + hostfwd) so the caller's
+    machine type stays as it built it.
+    """
+    work = pathlib.Path(work)
+    console = work / "console.log"
+    try:
+        console.unlink()
+    except FileNotFoundError:
+        pass
+
+    host_port = _free_port()
+    net = ["-netdev", "user,id=agentnet,hostfwd=tcp:127.0.0.1:%d-:%d" % (host_port, AGENT_GUEST_PORT),
+           "-device", "virtio-net-device,netdev=agentnet"]
+    full_args = list(args) + net
+
+    say("boot the guest with easyvm-agent on 127.0.0.1:%d -> guest:%d" % (host_port, AGENT_GUEST_PORT))
+    import asyncio
+    asyncio.get_event_loop().run_until_complete(
+        vm.launch(disk=disk, args=full_args, overlay=False, timeout_sec=boot_budget))
+
+    client = AgentClient("127.0.0.1", host_port, token)
+    deadline = time.time() + agent_timeout
+    while time.time() < deadline:
+        if client.healthz():
+            say("easyvm-agent is up")
+            break
+        time.sleep(2)
+    else:
+        tail = console.read_text(errors="replace")[-2000:] if console.exists() else "(none)"
+        raise SystemExit("agentboot: easyvm-agent never answered on :%d\nconsole:\n%s"
+                         % (host_port, tail))
+
+    # RUN EACH STEP, STOP AT THE FIRST NON-ZERO, AND SHOW ITS OWN OUTPUT.
+    for i, line in enumerate(steps, 1):
+        code, out = client.exec(line)
+        say("step %d/%d: %s" % (i, len(steps), line[:80]))
+        if code != 0:
+            raise SystemExit("agentboot: step %d FAILED (code %d): %s\n%s"
+                             % (i, code, line, out[-4000:]))
+
+    client.shutdown()
+    time.sleep(3)
+    try:
+        asyncio.get_event_loop().run_until_complete(vm.stop())
+    except Exception:  # noqa: BLE001
+        pass
+    return console.read_text(errors="replace") if console.exists() else ""
