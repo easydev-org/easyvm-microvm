@@ -130,6 +130,38 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
         # rc.local must be enabled.
         _enable_rc_local(tree)
         say("injected easyvm-agent start into /etc/rc.local (rc, root)")
+    elif family == "openrc":
+        # ALPINE: an OpenRC service in /etc/init.d, added to the `default` runlevel.
+        initd = tree / "etc/init.d/easyvm-agent"
+        script = ("#!/sbin/openrc-run\n"
+                  "description=\"easyvm-agent - HTTP agent for host-side disk editing\"\n"
+                  "command=%s\ncommand_args=\"-port %d\"\n"
+                  "command_background=true\npidfile=\"/run/easyvm-agent.pid\"\n"
+                  "export AGENT_PORT=%d\n" % (AGENT_INSTALL, port, port))
+        if token:
+            script += "export AGENT_TOKEN=%s\n" % token
+        _write(initd, script, mode=0o755)
+        link = tree / "etc/runlevels/default/easyvm-agent"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to("/etc/init.d/easyvm-agent")
+        say("injected OpenRC service easyvm-agent (default runlevel, root)")
+    elif family == "runit":
+        # VOID: a runit service directory symlinked into /var/service.
+        svc = tree / "etc/sv/easyvm-agent"
+        run = ("#!/bin/sh\n"
+               "export AGENT_PORT=%d\n%s"
+               "exec %s -port %d 2>&1\n"
+               % (port, ("export AGENT_TOKEN=%s\n" % token) if token else "", AGENT_INSTALL, port))
+        _write(svc / "run", run, mode=0o755)
+        # `finish` is optional; runit runs `run` under supervise as root.
+        link = tree / "var/service/easyvm-agent"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to("/etc/sv/easyvm-agent")
+        say("injected runit service easyvm-agent (/var/service, root)")
     else:
         raise SystemExit("agentboot: unknown family %r" % family)
 
