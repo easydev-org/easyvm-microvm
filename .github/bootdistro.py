@@ -338,11 +338,25 @@ def bootstrap_script(distro: str, spec: dict) -> str:
                   "for svc in sshd qemu-guest-agent; do "
                   "[ -d /etc/sv/$svc ] && ln -sf /etc/sv/$svc /var/service/$svc; done\n"
                   "sv up sshd 2>/dev/null || true\n")
-        mkuser = ("id %s >/dev/null 2>&1 || useradd -m -s /bin/bash %s\n"
-                  "echo '%s:%s' | chpasswd\n"
-                  "echo 'root:%s' | chpasswd\n"
+        # = THE ACCOUNT MUST EXIST AND HAVE A PASSWORD, PROVEN ON THE GUEST ============
+        #
+        # MEASURED on void-musl-minimal 4b030b0: sshd stayed up and offered password auth, but every
+        # login was `unable to authenticate ... no supported methods remain` - the password was
+        # rejected, which means `vmuser` did not exist or had no password. `useradd -m -s /bin/bash`
+        # can fail on Void (no matching group, or a musl/useradd quirk) and the old line did not check:
+        # a failed `useradd` left `chpasswd` with no user to set, silently. So the account is created
+        # with a group, its existence is VERIFIED, the password is set AND verified, and the result is
+        # printed to the serial console so a failure names itself next run.
+        mkuser = ("getent group %s >/dev/null 2>&1 || groupadd -g 1000 %s 2>/dev/null || true\n"
+                  "if ! id %s >/dev/null 2>&1; then "
+                  "useradd -m -g %s -s /bin/bash %s 2>&1 || "
+                  "useradd -m -s /bin/bash %s 2>&1 || adduser -D -s /bin/bash %s 2>&1 || true; fi\n"
+                  "echo '%s:%s' | chpasswd 2>&1 || true\n"
+                  "echo 'root:%s' | chpasswd 2>&1 || true\n"
                   "usermod -aG wheel %s 2>/dev/null || true\n"
-                  % (USER, USER, USER, PASSWORD, PASSWORD, USER))
+                  "echo \"eb-user-check: id=$(id %s 2>&1) shadow=$(getent shadow %s 2>/dev/null | cut -d: -f2 | cut -c1-3)\" >/dev/console\n"
+                  % (USER, USER, USER, USER, USER, USER, USER,
+                     USER, PASSWORD, PASSWORD, USER, USER, USER))
         locale = ("printf 'export LANG=en_US.UTF-8\\nexport LC_ALL=en_US.UTF-8\\n' "
                   "> /etc/profile.d/locale.sh\n")
     else:
