@@ -264,6 +264,14 @@ def build(work: pathlib.Path) -> None:
             "-serial", "file:console.log",
             "-drive", "file=%s,if=none,format=raw,discard=unmap,id=target" % raw.name,
             "-device", "virtio-blk-device,drive=target",
+            # = `virtio-mmio.force-legacy=false` IS REQUIRED FOR THE NIC TO BIND ==============
+            #
+            # MEASURED on netbsd-minimal 73b550b: the boot log showed only `virtio2 at pv0` (the
+            # block device) and NO `vioif0` - the virtio-net device never attached, so the guest had
+            # no interface and every bootstrap fetch was `Can't assign requested address`. FreeBSD's
+            # command line already carries this global (qemu defaults virtio-mmio to LEGACY, and
+            # NetBSD's MICROVM virtio driver binds the MODERN interface); NetBSD's line was missing it.
+            "-global", "virtio-mmio.force-legacy=false",
             "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
             "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
             "-kernel", kernel.name,
