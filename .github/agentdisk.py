@@ -38,6 +38,8 @@ import os
 import pathlib
 import shutil
 import subprocess
+import urllib.error
+import urllib.request
 
 import agentboot
 import seedboot
@@ -136,18 +138,47 @@ def _make_disk(work: pathlib.Path, tree_tar: pathlib.Path, out: pathlib.Path, fs
 
 # ----------------------------------------------------------------------------- the agent, over HTTP
 
-async def _agent_exec(vm, line: str, *, timeout: float = 1800.0) -> None:
+def _daemon_agent(daemon_url: str, path: str, *, body: dict | None = None,
+                  timeout: float = 120.0) -> tuple[int, str]:
+    """One `agent` request to the DAEMON, which proxies it to the guest's easyvm-agent.
+
+    = WHY WE POST TO THE DAEMON DIRECTLY, NOT `vm.agent` ==============================
+    #
+    # MEASURED on debian-minimal 502818f: `'AsyncEasyVM' object has no attribute 'agent'` - the
+    # installed client (tag v0.0.5) predates the `agent()` method even though the daemon (v0.0.5-rc)
+    # has the `agent` command. The daemon's contract is a plain JSON POST, so this speaks it directly
+    # and stops depending on which client version the image happens to carry.
+    #
+    #   POST {daemon}/api/command  {"command":"agent","text":"/exec","agent_body":"<json>","timeout_sec":N}
+    #   -> {"ok":true,"output":"<agent body verbatim>","status":<agent http status>}
+    """
+    doc = {"command": "agent", "text": path, "timeout_sec": int(timeout)}
+    if body is not None:
+        doc["agent_body"] = json.dumps(body)
+    req = urllib.request.Request(daemon_url.rstrip("/") + "/api/command",
+                                 data=json.dumps(doc).encode(),
+                                 method="POST", headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout + 30) as r:
+            ans = json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        ans = json.loads(e.read() or b"{}")
+    if not ans.get("ok"):
+        raise RuntimeError("daemon agent %s: %s" % (path, ans.get("error") or ans))
+    return int(ans.get("status") or 0), ans.get("output") or ""
+
+
+async def _agent_exec(daemon_url: str, line: str, *, timeout: float = 1800.0) -> None:
     """Run ONE shell line in the guest via easyvm-agent and FAIL if it exits non-zero.
 
-    `vm.agent` proxies to 172.30.0.2:47590 on the tap (the daemon dials its own guest) and returns the
-    agent's own `{code,stdout,stderr}` as `output`. The line is run by the GUEST's own `/bin/sh` in its
-    own root - the target's `apt-get`/`useradd`/`ssh-keygen`, not the appliance's. That is the whole
-    reason the guest is booted once: only its own kernel and libc can run these.
+    The line runs in the GUEST's own `/bin/sh` and root - the target's `apt-get`/`useradd`/`ssh-keygen`,
+    not the appliance's. That is the whole reason the guest is booted once.
     """
-    res = await vm.agent("/exec", body={"sh": line, "timeout": int(timeout)}, timeout=timeout + 60)
-    if res.status != 200:
-        raise SystemExit("agentdisk: agent /exec HTTP %d: %s" % (res.status, res.output[:2000]))
-    doc = json.loads(res.output or "{}")
+    status, output = _daemon_agent(daemon_url, "/exec",
+                                   body={"sh": line, "timeout": int(timeout)}, timeout=timeout)
+    if status != 200:
+        raise SystemExit("agentdisk: agent /exec HTTP %d: %s" % (status, output[:2000]))
+    doc = json.loads(output or "{}")
     code = int(doc.get("code", 0))
     out = (doc.get("stdout") or "") + (doc.get("stderr") or "")
     if code != 0:
@@ -156,17 +187,16 @@ async def _agent_exec(vm, line: str, *, timeout: float = 1800.0) -> None:
         say("  step ok: %s" % line.splitlines()[0][:90])
 
 
-async def _wait_agent(vm, *, budget: int = 600, console: pathlib.Path | None = None) -> None:
+async def _wait_agent(daemon_url: str, *, budget: int = 600,
+                      console: pathlib.Path | None = None) -> None:
     """Poll `/healthz` until the guest's easyvm-agent answers (it starts from the tree's unit)."""
     loops = budget // 3
     last = ""
     last_status = None
     for i in range(loops):
         try:
-            res = await vm.agent("/healthz", timeout=30)
-            last_status = res.status
-            last = (res.output or "")[:500]
-            if res.status == 200:
+            last_status, last = _daemon_agent(daemon_url, "/healthz", timeout=30)
+            if last_status == 200:
                 say("  easyvm-agent is up")
                 return
         except Exception as e:  # noqa: BLE001 - not up yet is expected while the guest boots
@@ -213,14 +243,14 @@ def bootstrap_steps(distro: str, spec: dict) -> list[str]:
     return steps
 
 
-async def build_and_boot(vm, work: pathlib.Path, *, tree: pathlib.Path, disk: str, distro: str,
-                         spec: dict, args: list[str], fs: str = "ext4",
+async def build_and_boot(vm, work: pathlib.Path, *, daemon_url: str, tree: pathlib.Path, disk: str,
+                         distro: str, spec: dict, args: list[str], fs: str = "ext4",
                          size_gib: int = 128, boot_marker: str = "Linux version") -> None:
     """Populate the disk with the appliance, boot once, run the bootstrap over the agent.
 
     `args` is the qemu argv WITHOUT the disk drive (this adds it) - the caller keeps the machine type
     and devices it built (`-machine microvm`, `-kernel`, devices). `disk` is the raw filename under
-    `work`.
+    `work`. `daemon_url` is used to drive easyvm-agent (the daemon proxies to the guest on the tap).
     """
     work = pathlib.Path(work)
     out = work / disk
@@ -235,15 +265,16 @@ async def build_and_boot(vm, work: pathlib.Path, *, tree: pathlib.Path, disk: st
                          "-device", "virtio-blk-device,drive=target"]
     say("boot the guest (easyvm-agent starts from the tree's unit)")
     await vm.launch(disk=disk, args=full, overlay=False, timeout_sec=seedboot.BOOT_BUDGET)
-    await _wait_agent(vm, console=work / "console.log")
+    await _wait_agent(daemon_url, console=work / "console.log")
 
-    for i, line in enumerate(bootstrap_steps(distro, spec), 1):
-        say("bootstrap %d/%d" % (i, len(bootstrap_steps(distro, spec))))
-        await _agent_exec(vm, line)
+    steps = bootstrap_steps(distro, spec)
+    for i, line in enumerate(steps, 1):
+        say("bootstrap %d/%d" % (i, len(steps)))
+        await _agent_exec(daemon_url, line)
 
     # A CLEAN POWEROFF THROUGH THE AGENT (it replies first, then halts), so the fs is not left dirty.
     try:
-        await vm.agent("/shutdown", body={}, timeout=20)
+        _daemon_agent(daemon_url, "/shutdown", body={}, timeout=20)
     except Exception:  # noqa: BLE001 - the guest may already be gone
         pass
     await asyncio.sleep(5)

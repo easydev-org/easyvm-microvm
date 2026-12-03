@@ -468,14 +468,15 @@ async def build(work: pathlib.Path, distro: str) -> None:
     agentboot.inject(tree, family=init_family(distro, spec), binary=binary)
 
     raw = work / (prefix + ".raw")
-    vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
-                     work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
+    daemon_url = os.environ.get("EASYVM_HTTP", "http://daemon:8080")
+    vm = AsyncEasyVM(daemon_url, work=str(work),
+                     daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
     # POPULATE THE DISK WITH THE APPLIANCE, BOOT ONCE, RUN THE BOOTSTRAP OVER THE AGENT.
     # `args` names the machine and kernel (NOT the drive - agentdisk adds it): the same microvm the
     # old flow used, so booting is unchanged; what changed is that the disk was written by an appliance
     # (the target's own filesystem tools) and the guest's commands run over easyvm-agent HTTP.
     await agentdisk.build_and_boot(
-        vm, work, tree=tree, disk=raw.name, distro=distro, spec=spec,
+        vm, work, daemon_url=daemon_url, tree=tree, disk=raw.name, distro=distro, spec=spec,
         args=[
             "-machine", MACHINE, "-cpu", "Skylake-Client-v4", "-smp", "4", "-m", "2048",
             "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
