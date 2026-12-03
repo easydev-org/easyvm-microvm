@@ -176,6 +176,9 @@ def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
         pass
     seedboot.arm(tree, url="http://%s:%s/shared/easyvm-bootstrap.sh"
                  % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), family=boot_family)
+    # A RUNIT GUEST NEEDS A PERSISTENT NETWORK STEP (no networkd to re-apply a .network file each boot).
+    if boot_family == "runit":
+        seedboot.arm_runit_net(tree)
     say("boot hook written (family=%s)" % boot_family)
 
     # = A REAL /etc/machine-id, OR FEDORA RUNS `systemctl preset-all` AND DISABLES OUR UNIT ====

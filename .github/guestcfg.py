@@ -353,12 +353,22 @@ def _enable_sshd(root: pathlib.Path, family: str) -> None:
         else:
             text = "rc_configured=YES\n"
 
-        for line in ("sshd=YES", "dhcpcd=YES", "hostname=easyvm-netbsd"):
+        # = A STATIC ADDRESS, NOT ONLY DHCP: the SSH probe needs 172.30.0.2 to exist at boot ====
+        #
+        # MEASURED: freebsd/netbsd came up with NO route to 172.30.0.1 (dhcpcd had not leased yet, or
+        # the daemon's DHCP was not serving that instant), so the SSH strong-check dial said `no route
+        # to host`. The address is FIXED and KNOWN (bridge .1, guest .2, /24), so it is set STATICALLY
+        # in rc.conf for the virtio NIC - `ifconfig_vtnet0`, and `em0` as the alternate name - with the
+        # default route. dhcpcd stays enabled for anything else but the static address is authoritative.
+        for line in ("sshd=YES", "dhcpcd=YES", "hostname=easyvm-netbsd",
+                     'ifconfig_vtnet0="inet 172.30.0.2/24"',
+                     'ifconfig_em0="inet 172.30.0.2/24"',
+                     'defaultrouter="172.30.0.1"'):
             key = line.split("=")[0]
             if ("\n" + key + "=") not in ("\n" + text) and not text.startswith(key + "="):
                 text += line + "\n"
         rc.write_text(text)
-        log("  sshd, dhcpcd enabled in /etc/rc.conf")
+        log("  sshd, dhcpcd, static 172.30.0.2 enabled in /etc/rc.conf")
 
         # = `/etc/ttys` SHIPS `console ... off`, SO `init` STARTS NO GETTY THERE ==========
         #

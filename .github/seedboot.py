@@ -113,6 +113,37 @@ def _write(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
     path.chmod(mode)
 
 
+def arm_runit_net(tree: pathlib.Path) -> None:
+    """runit (void/void-musl): a PERSISTENT one-shot that sets the static address EVERY boot.
+
+    MEASURED: the bootstrap's `ip addr add 172.30.0.2` runs only on the FIRST boot (during prepare);
+    at install-boot the marker skips it and a runit guest (no networkd, no .network file) comes up with
+    NO address -> the daemon's SSH dial is `no route to host`. systemd guests survive because their
+    static `10-easyvm.network` re-applies each boot; runit has nothing. So add the equivalent as a runit
+    service that runs at boot and exits 0 (runsv keeps it defined; `exec sleep infinity` after so it is
+    not restarted forever). Uses `ip` (Void has iproute2) with an ifconfig fallback.
+    """
+    sv = tree / "etc/sv/easyvm-net"
+    (sv).mkdir(parents=True, exist_ok=True)
+    run = sv / "run"
+    run.write_text(
+        "#!/bin/sh\n"
+        "# easyvm: bring the fixed microvm address up on every boot (runit).\n"
+        "for ifc in eth0 enp0s3 ens3 enp0s2; do\n"
+        "  [ -e /sys/class/net/$ifc ] || continue\n"
+        "  ip link set $ifc up 2>/dev/null || ifconfig $ifc up 2>/dev/null || true\n"
+        "  ip addr add 172.30.0.2/24 dev $ifc 2>/dev/null || true\n"
+        "  ip route add default via 172.30.0.1 dev $ifc 2>/dev/null || true\n"
+        "done\n"
+        "exec sleep infinity\n")
+    run.chmod(0o755)
+    vs = tree / "var/service"
+    vs.mkdir(parents=True, exist_ok=True)
+    link = vs / "easyvm-net"
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to("/etc/sv/easyvm-net")
+
 def arm_systemd(tree: pathlib.Path, *, url: str, name: str = "easyvm-bootstrap",
                 fallback_login: bool = False) -> None:
     """Write a oneshot unit that fetches `url` and runs it as root on first boot.
