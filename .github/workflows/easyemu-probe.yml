@@ -1,0 +1,74 @@
+name: easyemu-probe
+
+# PROBE, NOT A GATE. Answer one question: can the easyemu static binary boot the guests we already
+# publish (linux / freebsd / netbsd / unikraft / linux desktop)? It runs on a KVM-capable runner, pulls
+# easyemu's own prebuilt static binary (a build.yml ARTIFACT - there are no releases), pulls our guests
+# from ghcr, and boots each with an easyemu TOML config via `.github/easyemu_probe.py`.
+#
+# IT NEVER MODIFIES easyemu. A FAIL is a bug to file on easydev-org/easyemu, per instruction - not a
+# thing to patch around here.
+#
+# WHY NOT OUR DAEMON: easyemu has no HTTP control plane (no `/api/command`, no `serve`) yet; it is
+# `easyemu run --config` + `easyemu agent`. So this cannot be a daemon drop-in test - it tests the VMM.
+
+on:
+  workflow_dispatch:
+    inputs:
+      guest:
+        description: "linux|freebsd|netbsd|unikraft|desktop|all"
+        default: "all"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: KVM must be usable
+        run: |
+          set -eu
+          ls -l /dev/kvm
+          python3 -c "import os,fcntl; fd=os.open('/dev/kvm',os.O_RDWR); print('KVM api version', fcntl.ioctl(fd,0xAE00,0)); os.close(fd)"
+
+      - name: fetch the easyemu static binary (latest successful build artifact)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          run=$(gh api "repos/easydev-org/easyemu/actions/runs?per_page=20" \
+                 --jq '[.workflow_runs[]|select(.name=="build" and .conclusion=="success")][0].id')
+          echo "easyemu build run: $run"
+          gh run download "$run" -R easydev-org/easyemu -D /tmp/ee
+          bin=$(find /tmp/ee -type f -name easyemu | head -1)
+          install -m755 "$bin" /usr/local/bin/easyemu
+          file /usr/local/bin/easyemu
+          if readelf -d /usr/local/bin/easyemu | grep -q NEEDED; then echo "not static"; exit 1; fi
+          easyemu --help
+
+      - name: pull our guests from ghcr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/easyemu_pull.py --work /work
+
+      - name: PROBE with easyemu
+        run: |
+          set -eu
+          python3 .github/easyemu_probe.py --work /work --easyemu /usr/local/bin/easyemu \
+            --guest "${{ inputs.guest || 'all' }}" 2>&1 | tee /work/probe.log
+
+      - name: summary
+        if: always()
+        run: |
+          {
+            echo "## easyemu probe (${{ inputs.guest || 'all' }})"
+            echo '```'
+            grep -E "probe: +(PASS|FAIL|SKIP)|probe: +[a-z]+ +(PASS|FAIL|SKIP)" /work/probe.log 2>/dev/null \
+              || tail -50 /work/probe.log 2>/dev/null || true
+            echo '```'
+            echo "unikraft FAIL is EXPECTED (easyemu has no multiboot loader). Any other FAIL -> file an issue on easydev-org/easyemu."
+          } >> "$GITHUB_STEP_SUMMARY"
