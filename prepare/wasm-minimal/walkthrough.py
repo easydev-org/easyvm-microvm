@@ -7,10 +7,10 @@
 = WHAT IT IS ==========================================================================
 
 `.github/wasm.py` builds a PVH-ELF unikernel (freestanding 32-bit C, its own serial driver) that
-carries a small WASM interpreter and an embedded `.wasm` module. On boot it decodes and EXECUTES the
-module's bytecode and prints `calc() = 42` and `WASM-OK` on the serial console. There is no Linux,
-no OS and no separate wasm runtime: the kernel IS the runtime - that is what "wasm baremetal" means
-on x86 (WAMR's baremetal product is for MCUs, not qemu).
+carries the real wasm3 interpreter (the full engine, not a toy) and an embedded `.wasm` module. On
+boot it decodes and EXECUTES the module's bytecode - functions calls, a loop with `br_if`, and linear
+memory load/store - and prints `run() via wasm3 = 127` and `WASM3-OK` on the serial console. There is
+no Linux, no OS and no separate wasm runtime: the kernel IS the runtime.
 
 = THE BOOT PROTOCOL ==================================================================
 
@@ -20,8 +20,9 @@ disk only satisfies the daemon's `launch` stat (the ARGV never names it).
 
 = THE CHECK ==========================================================================
 
-`WASM-OK` in `<work>/console.log` (printed after `calc() = 42`) is the evidence: real wasm bytecode
-was executed on bare metal. No ssh, no agent, no shell.
+`WASM3-OK` in `<work>/console.log` (printed after `run() via wasm3 = 127`) is the evidence: real
+wasm bytecode - with function calls, a loop and memory access - was executed on bare metal. No ssh,
+no agent, no shell.
 """
 
 from __future__ import annotations
@@ -40,8 +41,8 @@ NEEDS = [KERNEL]
 MACHINE = 'microvm,accel=kvm,acpi=off,pic=on,rtc=on,pcie=off,graphics=off'
 ARGS = ['-machine', MACHINE, '-cpu', 'Skylake-Client-v4', '-smp', '1', '-m', '128',
         '-kernel', KERNEL, '-append', 'console=ttyS0']
-# WASM-OK is printed only after `calc() = 42`; assert on both for an unambiguous proof.
-WAITS = [('calc() via wasm3 = 42', 180), ('WASM3-OK', 30)]
+# WASM3-OK is printed only after `run() via wasm3 = 127`; assert on both for an unambiguous proof.
+WAITS = [('run() via wasm3 = 127', 180), ('WASM3-OK', 30)]
 SETTLE_SECONDS = 5
 BOOT_TIMEOUT = 120
 

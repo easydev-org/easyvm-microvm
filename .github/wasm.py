@@ -13,13 +13,15 @@ binary - the kernel IS the runtime.
 wasm3 is a small, dependency-light WASM interpreter that can be compiled without an OS. This builds
 its core (parse/compile/exec) against a tiny in-repo libc (`wasm-unikernel/include` + `src/libc.c`)
 and a one-function WASI shim (`fd_write`), so a WASI module can print. MEASURED: the engine boots on
-`-machine microvm` and executes an i32 module to the correct value.
+`-machine microvm` and executes a module with function calls, a loop and linear-memory access to the
+correct value.
 
 = THE MODULE ========================================================================
 
-By default the builder synthesizes a small module `(func (result i32) 6*7+0)` exported as `calc`;
-`--wasm <file>` embeds ANY real `.wasm` and runs its export instead (the engine handles the full
-instruction set; only the WASI import surface is limited to fd_write).
+By default the builder embeds a non-trivial module that calls functions, loops with `br_if`, and
+reads/writes linear memory (export `run`, result 127); `--wasm <file>` embeds ANY real `.wasm` and
+runs its export instead (the engine handles the full instruction set; only the WASI import surface is
+limited to fd_write).
 
 = PINNED =============================================================================
 
@@ -45,7 +47,17 @@ WASM3_SRCS = [
     "m3_function.c", "m3_code.c", "m3_info.c", "m3_bind.c", "m3_validate.c", "m3_xxh64.c",
 ]
 
-CFLAGS = ["-m32", "-D__wasi__", "-ffreestanding", "-fno-pic", "-fno-stack-protector",
+# d_m3HasTypedRefs=0 turns off wasm3's GC/continuation ("stack switching") support: those paths are
+# dead weight for a classic interpreter and, in a freestanding build with no thread-local storage,
+# they corrupt the runtime's operand-stack accounting (numStackSlots came up wrong), which traps.
+#
+# d_m3MaxNativeStack is wasm3's guard against blowing the *native* C stack (it is checked at exactly
+# op_Call / op_Loop / op_EnterFrame). Its default budget is ~8 MiB - larger than this unikernel's
+# 1 MiB boot stack - and a freestanding build (m3_host_none.h) cannot measure the real stack to clamp
+# that down, so every `call`/`loop` tripped the guard as "[trap] stack overflow". Set it below the
+# real stack (boot.S reserves 1 MiB) so the guard stays active but correct.
+CFLAGS = ["-m32", "-D__wasi__", "-Dd_m3HasTypedRefs=0", "-Dd_m3MaxNativeStack=524288",
+          "-ffreestanding", "-fno-pic", "-fno-stack-protector",
           "-fno-asynchronous-unwind-tables", "-O2", "-nostdlib", "-nostdinc"]
 
 
@@ -61,34 +73,48 @@ def run(argv, *, cwd=None, step=""):
     return r
 
 
-def _leb(n: int) -> bytes:
-    out = bytearray()
-    while True:
-        b = n & 0x7F
-        n >>= 7
-        if n:
-            out.append(b | 0x80)
-        else:
-            out.append(b)
-            break
-    return bytes(out)
-
-
-def _section(sid: int, payload: bytes) -> bytes:
-    return bytes([sid]) + _leb(len(payload)) + payload
-
-
 def default_module() -> tuple[bytes, str, int]:
-    """A real .wasm: (func (result i32) i32.const 6  i32.const 7  i32.mul  i32.const 0  i32.add)."""
-    body = bytes([0x00, 0x41, 0x06, 0x41, 0x07, 0x6c, 0x41, 0x00, 0x6a, 0x0b])
-    types = bytes([1, 0x60, 0x00, 0x01, 0x7f])
-    funcs = bytes([1, 0x00])
-    name = b"calc"
-    export = bytes([1, len(name)]) + name + bytes([0x00, 0x00])
-    code = _leb(1) + _leb(len(body)) + body
-    mod = (b"\x00asm\x01\x00\x00\x00" + _section(1, types) + _section(3, funcs)
-           + _section(7, export) + _section(10, code))
-    return mod, "calc", (6 * 7) + 0
+    """A real, non-trivial .wasm that exercises the parts a toy interpreter skips.
+
+    The WAT (generated once with `wasm-tools parse`, embedded here as bytes so the build needs no
+    wasm toolchain):
+
+        (module
+          (memory 1)
+          (func $add (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
+          (func $fac (param i32) (result i32) (local i32)       ;; loop + br_if + br
+            i32.const 1 local.set 1
+            block $out
+              loop $L
+                local.get 0 i32.const 1 i32.le_s br_if $out
+                local.get 1 local.get 0 i32.mul local.set 1
+                local.get 0 i32.const 1 i32.sub local.set 0
+                br $L
+              end
+            end
+            local.get 1)
+          (func $run (result i32)                               ;; call + memory load/store
+            i32.const 0 i32.const 3 i32.const 4 call $add i32.store
+            i32.const 0 i32.load
+            i32.const 5 call $fac
+            i32.add)
+          (export "run" (func $run)))
+
+    run() = add(3,4) [stored to/loaded from linear memory] + fac(5) = 7 + 120 = 127.
+    """
+    mod = bytes((
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x10, 0x03, 0x60, 0x02, 0x7f, 0x7f, 0x01,
+        0x7f, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x04, 0x03, 0x00, 0x01, 0x02,
+        0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x02, 0x0a, 0x49,
+        0x03, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b, 0x27, 0x01, 0x01, 0x7f, 0x41, 0x01, 0x21,
+        0x01, 0x02, 0x40, 0x03, 0x40, 0x20, 0x00, 0x41, 0x01, 0x4c, 0x0d, 0x01, 0x20, 0x01, 0x20, 0x00,
+        0x6c, 0x21, 0x01, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x21, 0x00, 0x0c, 0x00, 0x0b, 0x0b, 0x20, 0x01,
+        0x0b, 0x17, 0x00, 0x41, 0x00, 0x41, 0x03, 0x41, 0x04, 0x10, 0x00, 0x36, 0x02, 0x00, 0x41, 0x00,
+        0x28, 0x02, 0x00, 0x41, 0x05, 0x10, 0x01, 0x6a, 0x0b, 0x00, 0x24, 0x04, 0x6e, 0x61, 0x6d, 0x65,
+        0x01, 0x10, 0x03, 0x00, 0x03, 0x61, 0x64, 0x64, 0x01, 0x03, 0x66, 0x61, 0x63, 0x02, 0x03, 0x72,
+        0x75, 0x6e, 0x03, 0x0b, 0x01, 0x01, 0x02, 0x00, 0x03, 0x6f, 0x75, 0x74, 0x01, 0x01, 0x4c,
+    ))
+    return mod, "run", 127
 
 
 def _c_array(data: bytes) -> str:
@@ -103,7 +129,7 @@ def build(work: pathlib.Path, wasm_file: str | None) -> pathlib.Path:
     # ---- the module to embed -------------------------------------------------------
     if wasm_file:
         mod = pathlib.Path(wasm_file).read_bytes()
-        export, expect = "calc", 0    # caller's module is expected to export `calc`; adapt if not
+        export, expect = "run", 0    # caller's module is expected to export `run`; adapt if not
         # Best-effort: if the module exports `_start` (WASI), call that instead.
         if b"_start" in mod:
             export, expect = "_start", 0
@@ -164,7 +190,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="wasm.py")
     ap.add_argument("work_pos", nargs="?", default=None)
     ap.add_argument("--work", default=None)
-    ap.add_argument("--wasm", default=None, help="embed this .wasm (default: a built-in calc module)")
+    ap.add_argument("--wasm", default=None, help="embed this .wasm (default: a built-in complex module)")
     a = ap.parse_args()
     import os
     work = pathlib.Path(a.work or a.work_pos or os.environ.get("EASYVM_WORK", "/work"))
