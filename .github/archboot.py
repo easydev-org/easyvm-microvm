@@ -810,6 +810,12 @@ async def build(work: pathlib.Path, desktop: str) -> None:
         raise SystemExit("no root filesystem at %s - the unpack did not happen" % tree)
     write_files(tree, desktop)
 
+    # = INJECT easyvm-agent (REVERSE CHANNEL): the install walk reaches the guest by vm.agent('/exec'),
+    # which needs the agent in the published disk dialling the daemon at boot. Same as bootdistro/freebsd.
+    import agentboot
+    agentboot.inject(tree, family="systemd",
+                     binary=agentboot.agent_binary(work, os_name="linux"))
+
     # THE DISK, FROM THE DIRECTORY. `-d` is ext4's own "populate from a tree" - no mount anywhere.
     raw = work / "arch.raw"
     run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",

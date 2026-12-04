@@ -385,6 +385,13 @@ def main() -> int:
 
     tree = build_rootfs(work)
 
+    # = INJECT easyvm-agent (REVERSE CHANNEL): the install walk reaches the guest by vm.agent('/exec').
+    # NixOS reads /etc/systemd/system for units written into the TREE (activation re-runs preset-all,
+    # but an enabled .wants symlink there persists for a pre-built image). Same as bootdistro/freebsd.
+    import agentboot
+    agentboot.inject(tree, family="systemd",
+                     binary=agentboot.agent_binary(work, os_name="linux"))
+
     raw = work / (PREFIX + ".raw")
     run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
          str(raw), "131072M"], step="mke2fs")
