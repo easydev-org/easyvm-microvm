@@ -67,3 +67,18 @@ RESULT: PASS
 
 So easyemu now replaces `qemu + easyvm daemon` for this leg end to end, including the "agent is
 communicable" strong check over the reverse channel (no ssh, no qga, no guest listener).
+
+## Migration step 1: the UNCHANGED alpine walkthrough runs on easyemu (run 47347992636)
+
+`.github/easyemu_run.py` injects `EasyemuVM` (from `easyemu_launch.py`) in place of the easyvm client's
+`AsyncEasyVM`, so `prepare/alpine-minimal/walkthrough.py` runs **unmodified** against `easyemu serve`:
+
+```
+=== unpacked the disk (alpine.raw.zst -> alpine.raw)
+=== boot the microvm
+=== console said 'vda'
+=== agent (status=0 output='root\nLinux 7.3.7 x86_64')
+```
+
+No qemu, no easyvm daemon. The only guest-facing change was `_agent_exec` sending both `text` and
+`agent_path` (easyemu reads `agent_path`; filed as #6). This is the seam the batch migration reuses.
