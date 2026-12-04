@@ -83,7 +83,7 @@ jobs:
           EASYVM_HTTP: http://127.0.0.1:18080
           EASYEMU_BIN: /usr/local/bin/easyemu
         run: |
-          set -eu
+          set -eu; set -o pipefail
           python3 .github/easyemu_run.py "prepare/${GUEST}-minimal/walkthrough.py" \
             --work "$RUNNER_TEMP/ee" --daemon http://127.0.0.1:18080 \
             --easyemu /usr/local/bin/easyemu 2>&1 | tee "$RUNNER_TEMP/ee/boot.log"
@@ -95,5 +95,13 @@ jobs:
             echo "## $GUEST-minimal on easyemu"
             echo '```'
             grep -E "agent .*status=|console said|unpacked|boot the microvm|Traceback|Error|PASS|FAIL|assert" "$RUNNER_TEMP/ee/boot.log" 2>/dev/null | tail -30 || tail -40 "$RUNNER_TEMP/ee/boot.log" 2>/dev/null || true
+            echo '```'
+            echo "### guest serial tail"
+            echo '```'
+            tail -40 "$RUNNER_TEMP/ee/console.log" 2>/dev/null || echo "(no console.log)"
+            echo '```'
+            echo "### easyemu serve tail"
+            echo '```'
+            tail -15 "$RUNNER_TEMP/ee/serve.log" 2>/dev/null || echo "(no serve.log)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
