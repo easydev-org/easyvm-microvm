@@ -108,6 +108,9 @@ MINIMAL_FILES = {
     "void-musl": ["void-musl.raw.zst"],
     # NixOS produces a disk and nothing else - the kernel is the shared one.
     "nixos": ["nixos.raw.zst"],
+    # = UNIKERNEL / WASM-BAREMETAL: the artifact IS the boot image (no rootfs, no shared kernel). ==
+    "unikraft": ["unikraft-kernel"],
+    "wasm": ["wasm-kernel"],
     # arch still ships its own kernel: `.github/arch.py` installs `linux` and builds an initramfs
     # because arch's kernel has modules. It is the one row left that is not `pkgdistro.py`.
     "arch": ["arch.raw.zst"],
@@ -153,6 +156,10 @@ BUILDERS = {
     # NixOS: `nix build` produces the rootfs, then this builder boots the shared kernel over it. No
     # package manager runs in the guest - a NixOS system is declared, not installed.
     "nixos": (".github/nixos.py", None, None),
+    # UNIKERNEL: a real Unikraft image (multiboot, boots on -machine microvm). No distro, no disk.
+    "unikraft": (".github/unikraft.py", None, None),
+    # WASM BAREMETAL: a PVH C unikernel carrying a wasm interpreter + embedded module.
+    "wasm": (".github/wasm.py", None, None),
 }
 
 # = THE DAEMON IMAGE ==================================================================
@@ -500,6 +507,18 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     boots = build_script.endswith(("archboot.py", "bootdistro.py", "freebsd.py", "netbsd.py",
                                    "nixos.py"))
     daemon_services = ""
+    # = UNIKERNEL / WASM BUILD THEIR OWN IMAGE WITH A C TOOLCHAIN ======================
+    # `.github/unikraft.py` compiles Unikraft (+the app) with the host gcc/make/binutils;
+    # `.github/wasm.py` compiles a freestanding 32-bit unikernel. The easyvm-client image has neither
+    # gcc nor make, so these legs install them first. Cheap and only for these two.
+    if distro in ("unikraft", "wasm"):
+        extra = (
+            "      - name: a C toolchain (gcc/make/binutils) for the unikernel build\n"
+            "        run: |\n"
+            "          set -eu\n"
+            "          apt-get update\n"
+            "          apt-get install -y --no-install-recommends gcc make binutils libc6-dev\n"
+        ) + extra
     # THE PREPARE STEP CONTAINER NEEDS KVM + THE DOCKER SOCKET when the builder runs easyfsmod (a
     # `docker run --device /dev/kvm easyfsmod:<os>` appliance). Non-booting legs keep plain NET_RAW.
     prepare_options = "--cap-add NET_RAW"
