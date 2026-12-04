@@ -111,7 +111,8 @@ def configs(work: pathlib.Path):
             overlay = false
         """),
 
-        # 2) FREEBSD: ELF/PVH kernel + UFS root. acpi=off (BSD kernels use MP table), PVH rbx bias.
+        # 2) FREEBSD: ELF/PVH kernel + UFS root. acpi=off (BSD kernels use MP table). easyemu now
+        #    passes the raw physical start_info in %rbx (pvh_rbx_bias removed upstream, fixes #1).
         "freebsd": write_cfg(run / "freebsd.toml", f"""\
             machine = "microvm"
             memory_mib = 512
@@ -122,13 +123,11 @@ def configs(work: pathlib.Path):
             cmdline = "console=comconsole vfs.root.mountfrom=ufs:/dev/vtbd0"
             acpi = false
             mptable = true
-            pvh_rbx_bias = 2147483648
             [[disks]]
             path = "{work}/freebsd.raw"
             overlay = false
         """),
 
-        # 3) NETBSD: ELF/PVH kernel. pvh_rbx_bias = 0 (NetBSD GENPVH reads the raw physical addr).
         "netbsd": write_cfg(run / "netbsd.toml", f"""\
             machine = "microvm"
             memory_mib = 512
@@ -139,14 +138,12 @@ def configs(work: pathlib.Path):
             cmdline = "root=ld0a console=com rw"
             acpi = false
             mptable = true
-            pvh_rbx_bias = 0
             [[disks]]
             path = "{work}/netbsd.raw"
             overlay = false
         """),
 
-        # 4) UNIKRAFT: a MULTIBOOT ELF. easyemu loads only bzImage and ELF/PVH - there is NO multiboot
-        #    loader, so this is EXPECTED to fail; the probe records it as a known gap to file upstream.
+        # 4) UNIKRAFT: a MULTIBOOT ELF. easyemu added a Multiboot v1 loader (fixes #2); boots now.
         "unikraft": write_cfg(run / "unikraft.toml", f"""\
             machine = "microvm"
             memory_mib = 256
@@ -254,12 +251,46 @@ def daemon_test(easyemu: str, cfg: pathlib.Path, listen: str, timeout: int = 90)
                 say("   POST ping -> %s" % body.strip())
             except Exception as e:
                 say("   POST ping -> ERROR %s" % e)
+            # REAL launch: easyvm-style per-request guest (kernel + disk + cmdline), a fresh work dir.
+            # This is the drop-in path: the daemon must build+boot a guest on command, then stop it.
+            launch_work = cfg.parent.parent / "launch"
+            launch_work.mkdir(parents=True, exist_ok=True)
+            launch_cfg = {
+                "command": "launch",
+                "kernel": str(cfg.parent.parent / "microvm-bzImage"),
+                "disk": str(cfg.parent.parent / "alpine.raw"),
+                "cmdline": "console=ttyS0 root=/dev/vda rw acpi=on",
+                "memory_mib": 512, "vcpus": 1,
+                "work_dir": str(launch_work),
+                "serial_log": str(launch_work / "console.log"),
+                "acpi": True,
+            }
+            launched = False
             try:
-                st, body = req("/api/command", {"command": "launch", "disk": "x"})
+                st, body = req("/api/command", launch_cfg)
                 say("   POST launch -> %s" % body.strip())
+                launched = bool(json.loads(body).get("ok"))
             except Exception as e:
                 say("   POST launch -> ERROR %s" % e)
-            ok = bool(state and state.get("status"))
+            # if launch worked, the guest should boot in its OWN serial log; wait for the agent marker.
+            if launched:
+                lc = launch_work / "console.log"
+                deadline2 = time.monotonic() + timeout
+                while time.monotonic() < deadline2:
+                    if lc.exists() and "easyvm-agent" in lc.read_text(errors="replace"):
+                        break
+                    time.sleep(1.0)
+                boot_ok = lc.exists() and "easyvm-agent" in lc.read_text(errors="replace")
+                say("   launch guest booted: %s (serial %d bytes)"
+                    % ("YES" if boot_ok else "NO", lc.stat().st_size if lc.exists() else 0))
+                try:
+                    st, body = req("/api/command", {"command": "stop"})
+                    say("   POST stop -> %s" % body.strip())
+                except Exception as e:
+                    say("   POST stop -> ERROR %s" % e)
+                ok = boot_ok
+            else:
+                ok = bool(state and state.get("status"))  # launch unimplemented: at least API up
         finally:
             if proc.poll() is None:
                 proc.terminate()
