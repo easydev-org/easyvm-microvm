@@ -242,20 +242,19 @@ def build(work: pathlib.Path) -> None:
     # = SET THE PASSWORD WITH NETBSD'S `chpass -p`, WHICH ALSO REBUILDS pwd.db ==============
     # MEASURED: NetBSD 11.1 base+etc has NO `pwd_mkdb`, `chpasswd`, `pw` or `usermod` (only `passwd`,
     # `chpass`, `pwhash`) - so `vmuser` never entered `pwd.db` and sshd answered "illegal user"/refused
-    # the password. `chpass -p <crypted>` sets the password field AND rebuilds pwd.db (chpass links the
-    # pwd_mkdb logic), which is exactly what a non-interactive image build needs. `pwhash` generates a
-    # hash NetBSD's own crypt() accepts (the host openssl `$6$` may not).
+    # = SET THE PASSWORD WITH NETBSD'S OWN `pwhash` + `usermod -p`, THEN `pwd_mkdb` =========
+    # MY EARLIER "no pwd_mkdb" WAS WRONG: it came from a CORRUPT (truncated) base.tar.xz. NetBSD 11.1
+    # base DOES ship `pwd_mkdb`, `useradd`, `usermod`, `vipw`. The real failure was the HASH FORMAT:
+    # a `$6$` sha512-crypt from the Linux host's openssl is not accepted by NetBSD's `crypt()` at
+    # login. The bootstrap runs INSIDE the NetBSD guest, so `pwhash` makes a NetBSD-native hash; we
+    # write it with `usermod -p` (batch, no tty) and rebuild pwd.db with `pwd_mkdb`.
     _pw = (
-        "\necho '== netbsd password note ==' > /dev/console\n"
-        # = NETBSD 11.1 BASE HAS NO NON-INTERACTIVE PASSWORD TOOL ==========================
-        # MEASURED (base.tar.xz + etc.tar.xz): NO `pwd_mkdb`, `chpasswd`, `pw`, `useradd`, `usermod`.
-        # Only `passwd`, `chpass`, `pwhash`. `passwd` and `chpass` open /dev/tty (HANG on piped stdin,
-        # even with $EDITOR); the etc set ships a prebuilt pwd.db that does NOT contain vmuser. So a
-        # correct netbsd password needs either (a) an easyfsmod netbsd appliance running the real
-        # NetBSD `pwd_mkdb`, or (b) adding `pwd_mkdb` to the tree. Re-running the build would WEDGE at
-        # chpass, so nothing that can hang is run here; the account exists in master.passwd and the
-        # real fix is tracked separately.
-        "echo 'netbsd: pwd_mkdb absent from base; ssh password auth needs a netbsd appliance' > /dev/console\n"
+        "\necho '== netbsd: set password with pwhash + usermod -p + pwd_mkdb ==' > /dev/console\n"
+        "H=$(pwhash vmpass 2>/dev/console); echo \"pwhash=$H\" > /dev/console;\n"
+        "[ -n \"$H\" ] || H=$(openssl passwd -6 vmpass);\n"
+        "for u in vmuser root; do usermod -p \"$H\" \"$u\" >/dev/console 2>&1; echo \"usermod[$u] rc=$?\" > /dev/console; done\n"
+        "pwd_mkdb -p /etc/master.passwd >/dev/console 2>&1; echo \"pwd_mkdb rc=$?\" > /dev/console;\n"
+        "echo \"mp[-2]=$(cut -d: -f2 /etc/master.passwd | head -2 | cut -c1-3 | tr '\\n' ' ')\" > /dev/console\n"
     )
     _anchor = "sync\necho EASYVM-BOOTSTRAP-DONE"
     if _anchor in _base:
