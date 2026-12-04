@@ -110,7 +110,10 @@ MINIMAL_FILES = {
     "nixos": ["nixos.raw.zst"],
     # = UNIKERNEL / WASM-BAREMETAL: the artifact IS the boot image (no rootfs, no shared kernel). ==
     "unikraft": ["unikraft-kernel"],
+    # The wasm3 bare-metal leg: a freestanding unikernel with the module EMBEDDED in the kernel.
     "wasm": ["wasm-kernel"],
+    # The WAMR-on-Unikraft leg: a real Unikraft kernel + a cpio initrd carrying the .wasm.
+    "wamr": ["wamr-kernel", "wamr-initrd.cpio"],
     # arch still ships its own kernel: `.github/arch.py` installs `linux` and builds an initramfs
     # because arch's kernel has modules. It is the one row left that is not `pkgdistro.py`.
     "arch": ["arch.raw.zst"],
@@ -160,6 +163,8 @@ BUILDERS = {
     "unikraft": (".github/unikraft.py", None, None),
     # WASM BAREMETAL: a PVH C unikernel carrying a wasm interpreter + embedded module.
     "wasm": (".github/wasm.py", None, None),
+    # WAMR-ON-UNIKRAFT: a real Unikraft kernel + WAMR (lib-wamr) + a cpio initrd with the .wasm.
+    "wamr": (".github/wamr.py", None, None),
 }
 
 # = THE DAEMON IMAGE ==================================================================
@@ -510,8 +515,8 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     # = UNIKERNEL / WASM BUILD THEIR OWN IMAGE WITH A C TOOLCHAIN ======================
     # `.github/unikraft.py` compiles Unikraft (+the app) with the host gcc/make/binutils;
     # `.github/wasm.py` compiles a freestanding 32-bit unikernel. The easyvm-client image has neither
-    # gcc nor make, so these legs install them first. Cheap and only for these two.
-    if distro in ("unikraft", "wasm"):
+    # gcc nor make, so these legs install them first. Cheap and only for these.
+    if distro in ("unikraft", "wasm", "wamr"):
         extra = (
             "      - name: a C toolchain (gcc/make/binutils) for the unikernel build\n"
             "        run: |\n"
@@ -519,6 +524,9 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "          apt-get update\n"
             "          apt-get install -y --no-install-recommends gcc make binutils libc6-dev flex bison gcc-multilib\n"
         ) + extra
+    # = THE WAMR-ON-UNIKRAFT LEG PACKS A cpio initrd AND NEEDS PYTHON'S stdlib ONLY =====
+    # `.github/wamr.py` writes the cpio itself (no `cpio` binary needed), so unlike the other two it
+    # adds no tool. Kept separate so the reason is explicit if that ever changes.
     # THE PREPARE STEP CONTAINER NEEDS KVM + THE DOCKER SOCKET when the builder runs easyfsmod (a
     # `docker run --device /dev/kvm easyfsmod:<os>` appliance). Non-booting legs keep plain NET_RAW.
     prepare_options = "--cap-add NET_RAW"
