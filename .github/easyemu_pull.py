@@ -57,26 +57,52 @@ def pull(tag: str, out: str, tok: str) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", default="/work")
+    ap.add_argument("--guest", default="all",
+                    help="linux|freebsd|netbsd|unikraft|desktop|all - pulls only that guest's files")
     ap.add_argument("--tags", nargs="*", default=None,
-                    help="tag names to pull (default: the guest set)")
+                    help="explicit tag names to pull (overrides --guest)")
     a = ap.parse_args()
     os.makedirs(a.work, exist_ok=True)
-    pairs = DEFAULT if not a.tags else [(t, t) for t in a.tags]
+
+    # per-guest file sets: pull ONLY what the probe will boot, so a 128 GiB sparse disk that is
+    # decompressed densely cannot fill the runner (the disks are sparse; see the --sparse note below).
+    GUEST_FILES = {
+        "linux":    ["microvm-bzImage", "rootfs-alpine-minimal-disk"],
+        "desktop":  ["microvm-bzImage"],   # reuses alpine.raw pulled by linux
+        "freebsd":  ["freebsd-kern.bin", "rootfs-freebsd-minimal-disk"],
+        "netbsd":   ["rootfs-netbsd-minimal-MICROVM", "rootfs-netbsd-minimal-disk"],
+        "unikraft": ["rootfs-unikraft-minimal-kernel"],
+    }
+    if a.tags:
+        names = a.tags
+    elif a.guest == "all":
+        names = []
+        for g in ("linux", "freebsd", "netbsd", "unikraft"):  # desktop reuses linux's files
+            names += GUEST_FILES[g]
+    else:
+        names = GUEST_FILES.get(a.guest, [])
+
+    tag2local = dict((t, l) for t, l in DEFAULT)
     tok = _token()
-    for tag, local in pairs:
-        dst = os.path.join(a.work, os.path.basename(local))
+    for tag in names:
+        dst = os.path.join(a.work, os.path.basename(tag2local.get(tag, tag)))
         try:
             pull(tag, dst, tok)
         except Exception as e:  # noqa: BLE001
             print("WARN pull %s: %s" % (tag, e), flush=True)
-    # decompress any .zst streams (zstd layer transport -> plain raw)
+
+    # The disks are 128 GiB SPARSE raws published as a `zstd --sparse` stream (see agentdisk.
+    # pack_sparse). Decompress with --sparse or the holes are written as real zeroes and fill the
+    # runner's disk (MEASURED: a plain `zstd -d` of the freebsd disk exhausts a 14 GB runner).
     for fn in os.listdir(a.work):
         if fn.endswith(".zst"):
             src = os.path.join(a.work, fn)
             dst = src[:-4]
-            subprocess.run(["zstd", "-d", "--force", src, "-o", dst], check=True)
+            subprocess.run(["zstd", "-d", "--sparse", "--force", src, "-o", dst], check=True)
             os.unlink(src)
-            print("decompressed %s -> %s" % (src, dst), flush=True)
+            alloc = os.stat(dst).st_blocks * 512
+            print("decompressed (sparse) %s -> %s (%d MiB allocated of %d GiB apparent)"
+                  % (src, dst, alloc >> 20, os.stat(dst).st_size >> 30), flush=True)
     return 0
 
 

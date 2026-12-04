@@ -58,7 +58,7 @@ jobs:
       - name: pull our guests from ghcr
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 .github/easyemu_pull.py --work "$RUNNER_TEMP/ee"
+        run: python3 .github/easyemu_pull.py --work "$RUNNER_TEMP/ee" --guest "${{ inputs.guest || 'all' }}"
 
       - name: PROBE with easyemu
         env:
