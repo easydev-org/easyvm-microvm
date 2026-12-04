@@ -1,0 +1,79 @@
+name: alpine-minimal-easyemu
+
+# PROOF LEG: alpine-minimal booted by EASYEMU, not qemu+easyvm-daemon.
+#
+# Same walkthrough as alpine-minimal (prepare/alpine-minimal/walkthrough.py), but:
+#   * the machine is `easyemu serve` (Rust rust-vmm), driven by .github/easyemu_run.py which injects
+#     EasyemuVM in place of the easyvm client's AsyncEasyVM - the walk is UNCHANGED;
+#   * the reverse agent is accepted by `easyemu serve --agent-listen 172.30.0.1:47590` (commit 8ff221a);
+#   * the guest reaches it over a real host TAP on a bridge with 172.30.0.1/24 (the image bakes a
+#     static 172.30.0.2/24 + `easyvm-agent -connect 172.30.0.1:47590`).
+# It reuses the SAME published disk + shared kernel from ghcr (no rebuild); it is a probe, not a
+# replacement of the alpine-minimal workflow yet.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: KVM + tun + NET_ADMIN
+        run: |
+          set -eu
+          sudo chgrp "$(id -g)" /dev/kvm || true
+          sudo chmod 0660 /dev/kvm || true
+          python3 -c "import os,fcntl; fd=os.open('/dev/kvm',os.O_RDWR); print('KVM api', fcntl.ioctl(fd,0xAE00,0)); os.close(fd)"
+          sudo chmod 0666 /dev/net/tun || true
+          sudo ip link add dev ee-probe type bridge && sudo ip link del ee-probe && echo "NET_ADMIN ok"
+
+      - name: fetch newest easyemu static binary (build artifact)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          run=$(gh api "repos/easydev-org/easyemu/actions/runs?per_page=20" \
+                 --jq '[.workflow_runs[]|select(.name=="build" and .conclusion=="success")][0].id')
+          gh run download "$run" -R easydev-org/easyemu -D /tmp/ee
+          bin=$(find /tmp/ee -type f -name easyemu | head -1)
+          sudo install -m755 "$bin" /usr/local/bin/easyemu
+          strings /usr/local/bin/easyemu | grep -q -- "--agent-listen" && echo "has --agent-listen"
+
+      - name: easyvm-client package (the walks import budget/log_step from it)
+        run: python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
+
+      - name: pull the guest disk + shared kernel from ghcr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/easyemu_pull.py --work "$RUNNER_TEMP/ee" --guest linux --keep-zst
+
+      - name: run the UNCHANGED alpine walkthrough on easyemu
+        env:
+          EASYVM_WORK: ${{ runner.temp }}/ee
+          EASYVM_DAEMON_WORK: ${{ runner.temp }}/ee
+          EASYVM_HTTP: http://127.0.0.1:18080
+          EASYEMU_BIN: /usr/local/bin/easyemu
+        run: |
+          set -eu
+          # sudo: the shim creates the bridge/tap (CAP_NET_ADMIN). EASYVM_* env preserved.
+          sudo --preserve-env=EASYVM_WORK,EASYVM_DAEMON_WORK,EASYVM_HTTP,EASYEMU_BIN,PATH \
+            python3 .github/easyemu_run.py prepare/alpine-minimal/walkthrough.py \
+              --work "$RUNNER_TEMP/ee" --daemon http://127.0.0.1:18080 \
+              --easyemu /usr/local/bin/easyemu 2>&1 | tee "$RUNNER_TEMP/ee/boot.log"
+
+      - name: summary
+        if: always()
+        run: |
+          {
+            echo "## alpine-minimal on easyemu"
+            echo '```'
+            grep -E "agent .*status=|console said|PASS|FAIL|Traceback|boot the microvm|unpacked" "$RUNNER_TEMP/ee/boot.log" 2>/dev/null | tail -30 || tail -40 "$RUNNER_TEMP/ee/boot.log" 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

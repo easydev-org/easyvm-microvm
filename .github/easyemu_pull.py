@@ -57,6 +57,8 @@ def pull(tag: str, out: str, tok: str) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", default="/work")
+    ap.add_argument("--keep-zst", action="store_true",
+                    help="leave .zst streams compressed (a walk that unpacks them itself)")
     ap.add_argument("--guest", default="all",
                     help="linux|freebsd|netbsd|unikraft|desktop|all - pulls only that guest's files")
     ap.add_argument("--tags", nargs="*", default=None,
@@ -95,6 +97,8 @@ def main() -> int:
     # The disks are 128 GiB SPARSE raws published as a `zstd --sparse` stream (see agentdisk.
     # pack_sparse). Decompress with --sparse or the holes are written as real zeroes and fill the
     # runner's disk (MEASURED: a plain `zstd -d` of the freebsd disk exhausts a 14 GB runner).
+    if a.keep_zst:
+        return 0
     for fn in os.listdir(a.work):
         if fn.endswith(".zst"):
             src = os.path.join(a.work, fn)

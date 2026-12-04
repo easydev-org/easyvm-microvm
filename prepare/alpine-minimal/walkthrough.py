@@ -174,7 +174,9 @@ async def _agent_exec(daemon_url, line, *, timeout=120.0):
     combined output as `output`.
     """
     import json as _json, urllib.request as _u
-    doc = {"command": "agent", "text": "/exec",
+    # `text` is the easyvm daemon's field; `agent_path` is what easyemu's `serve` reads. Send BOTH so
+    # this walk runs unchanged against either backend (#6: easyemu should also accept `text`).
+    doc = {"command": "agent", "text": "/exec", "agent_path": "/exec",
            "agent_body": _json.dumps({"sh": line, "timeout": int(timeout)}),
            "timeout_sec": int(timeout)}
     req = _u.Request(daemon_url.rstrip("/") + "/api/command",
