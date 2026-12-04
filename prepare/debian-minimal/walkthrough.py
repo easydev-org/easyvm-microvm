@@ -57,7 +57,7 @@ NEEDS = ['microvm-bzImage', 'debian.raw.zst']
 # the devices. A walkthrough engine added the `-machine` itself; `launch` takes a VERBATIM argv and
 # adds nothing, so THIS FILE MUST CARRY IT. Without it qemu picked its default machine, no
 # accelerator, and a boot that never reached a QMP socket within the budget.
-MACHINE = 'microvm,accel=kvm,acpi=off,pic=on,rtc=on,pcie=off,graphics=off'
+MACHINE = 'microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off'
 
 DISK = 'debian.raw'
 PACKED = 'debian.raw.zst'
