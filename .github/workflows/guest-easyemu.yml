@@ -12,6 +12,9 @@ on:
       guest:
         description: "which leg to boot on easyemu"
         default: "debian"
+      no_tap:
+        description: "diagnostic: boot with NO network (EASYEMU_NO_TAP=1)"
+        default: "0"
 
 permissions:
   contents: read
@@ -82,6 +85,7 @@ jobs:
           EASYVM_DAEMON_WORK: ${{ runner.temp }}/ee
           EASYVM_HTTP: http://127.0.0.1:18080
           EASYEMU_BIN: /usr/local/bin/easyemu
+          EASYEMU_NO_TAP: ${{ inputs.no_tap }}
         run: |
           set -eu; set -o pipefail
           python3 .github/easyemu_run.py "prepare/${GUEST}-minimal/walkthrough.py" \

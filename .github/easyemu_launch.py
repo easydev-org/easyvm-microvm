@@ -219,9 +219,13 @@ class EasyemuVM:
         # THE GUEST NEEDS A REAL TAP ON A BRIDGE WITH 172.30.0.1 TO REACH ITS AGENT TARGET. The walk's
         # argv names the tap (e.g. ifname=qemutap0); create that exact interface on our bridge (which
         # carries 172.30.0.1) so the baked static 172.30.0.2/24 guest can dial out and be accepted.
-        net_up(f["tap"] or TAP)
-        self._net = True
-        f["tap"] = f["tap"] or TAP
+        # EASYEMU_NO_TAP=1 skips net entirely (diagnosis: does a guest boot without the TAP?).
+        if os.environ.get("EASYEMU_NO_TAP") == "1":
+            f["tap"] = None
+        else:
+            net_up(f["tap"] or TAP)
+            self._net = True
+            f["tap"] = f["tap"] or TAP
         cfg = self.work / "machine.toml"
         serial = self.work / "console.log"
         cfg.write_text(toml_config(f, work_dir=str(self.work / "run"), serial_log=str(serial)))
