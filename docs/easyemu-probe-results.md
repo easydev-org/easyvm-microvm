@@ -1,47 +1,51 @@
-# easyemu probe results (measured)
+# easyemu probe results (measured, newest)
 
-easyemu = easydev-org/easyemu, static binary from its build.yml artifact
-(`easyemu-0.0.1-x86_64-linux-master`, built from master @ 5a3f16f), run on a GitHub
-Actions ubuntu-24.04 runner with /dev/kvm (api v12). Never modified easyemu.
+Two rounds against easydev-org/easyemu static binaries from its build.yml artifact, on a GitHub
+Actions KVM runner, **never modifying easyemu**. Round 2 is against master `f9bc0c3` (build 47327384903).
 
-## Can it replace the easyvm daemon (daemon + qemu path)?  **No, not as a drop-in.**
+## Round 2 (master f9bc0c3) — after upstream added multiboot + a control plane
 
-easyemu is a Rust rust-vmm VMM whose design doc targets a drop-in for the Go easyvm daemon,
-but the CURRENT binary has **no HTTP control plane**: no `/api/command`, no `/api/state`,
-no `serve`. Its only entry points are:
-  - `easyemu run --config machine.toml`  (one-shot; runs the vCPU until halt)
-  - `easyemu agent --host <ip> exec|get|put|ls|rm|shutdown|health`  (client to the in-guest agent)
-plus a per-VM built-in VNC server and a host HTTP file share. Our daemon/client/CI speak
-`/api/command` and expect a long-lived daemon with slots — easyemu does not provide that yet.
+easyemu advanced past the first artifact: it gained a **multiboot loader**, a **sparse overlay fix**,
+and an **HTTP control plane** (`easyemu serve`: POST /api/command, GET /api/state, /api/screen.png),
+plus qcow2, snapshot/restore, hotplug, balloon, /metrics.
 
-So this probe tests the VMM directly (does it boot our guests?), not a daemon swap.
-
-## Guest boot results (easyemu `run`, our published artifacts)
-
-| guest | format | result | evidence |
+| guest | format | round 1 (5a3f16f) | **round 2 (f9bc0c3)** |
 |---|---|---|---|
-| Linux (alpine) | bzImage + ext4 virtio-blk | **PASS** | console reaches userspace, `Starting easyvm-agent ... [ ok ]`, root shell |
-| Linux desktop | bzImage + virtio-gpu + VNC + input | **PASS** | same guest + VNC server binds |
-| NetBSD | ELF/PVH | **PASS** | `login:` reached (3652 bytes serial), run 47315754159 |
-| FreeBSD | ELF/PVH | **FAIL** | PVH entry + GSI4 wired, but 0 bytes serial for 90 s → issue #1 |
-| Unikraft | multiboot ELF | **FAIL** | `Elf::load: Elf(InvalidProgramHeaderSize)` — no multiboot loader → issue #2 |
+| Linux (alpine) | bzImage + ext4 | PASS | **PASS** (userspace, `Starting easyvm-agent`) |
+| NetBSD | ELF/PVH | PASS | **PASS** (`login:`, 3660 B) |
+| Unikraft | multiboot ELF | FAIL (no multiboot) | **PASS** (`HELLO-FROM-UNIKRAFT`, 3566 B) ← issue #2 fixed |
+| Linux desktop | bzImage + virtio-gpu + VNC | PASS | **PASS** |
+| **daemon (serve + /api)** | HTTP control plane | n/a (didn't exist) | **PASS** — `/api/state`, `ping` work |
+| FreeBSD | ELF/PVH | FAIL | **FAIL** (still 0-byte serial) ← issue #1 open |
 
-## Issues filed on easydev-org/easyemu (per instruction: report, do not patch)
+## Daemon / drop-in status
 
-- #1 FreeBSD microvm does not boot (PVH loads kernel + GSI4, serial 0 bytes; qemu boots same image to login:)
-- #2 No multiboot loader: Unikraft fails with Elf(InvalidProgramHeaderSize)
-- #3 disk overlay fallback (FICLONE fails) does a NON-sparse std::io::copy: 128 GiB sparse disk hangs/fills host
+`easyemu serve` now answers the easyvm-shaped API for **state/ping/stop/screenshot/key/click/agent/
+hotplug/snapshot/balloon**, and `state` returns `{"status":"running","qemu":{"running":true},...}`.
 
-## Probe bugs I fixed (not easyemu faults)
+But **`launch` is NOT implemented** even though the module doc lists it:
 
-- `overlay = true` hung on the 128 GiB sparse disk (led to #3); probe now uses `overlay = false`.
-- 0-byte serial on BSD was first read as "no boot", but FreeBSD's default console is `vidconsole`
-  (no VGA on microvm) → fixed the probe cmdline to `console=comconsole ...` (FreeBSD now loads/runs,
-  still 0 bytes → real bug #1) and `root=ld0a console=com rw` for NetBSD (now PASSES).
-- plain `zstd -d` filled the runner; the disks are `zstd --sparse` streams → use `zstd -d --sparse`.
+```
+POST /api/command {"command":"launch","disk":"x"}
+-> {"ok":false,"error":"unknown command \"launch\""}
+```
+
+`serve` takes ONE machine from `--config machine.toml` at startup; it cannot launch a different guest
+per request, and it has no easyvm argv (`-kernel/-drive/-append`) parser — it uses its own TOML
+`MachineConfig`. So it is **not yet a drop-in for the easyvm daemon** (which is long-lived and takes
+`launch{disk,args}` per call). Filed as issue #4.
+
+## Issues on easydev-org/easyemu
+
+- #1 **FreeBSD microvm does not boot** (PVH loads kernel + GSI4, serial 0 bytes; qemu boots same image
+  to `login:`). OPEN — still reproduces on f9bc0c3.
+- #2 No multiboot loader: Unikraft `Elf(InvalidProgramHeaderSize)`. **FIXED** — confirmed by us,
+  commented for closure.
+- #3 disk overlay fallback non-sparse `std::io::copy` on a 128 GiB sparse disk. **CLOSED** upstream.
+- #4 daemon `launch` documented but not implemented — blocks drop-in for per-request launch. NEW.
 
 ## Bottom line
 
-easyemu today boots Linux (headless + desktop) and NetBSD microvms from our artifacts on KVM.
-It does NOT boot FreeBSD (bug) or Unikraft (no multiboot). And it cannot replace the easyvm
-daemon because the HTTP control plane is not implemented — that is the gating item for a swap.
+easyemu now boots **Linux (headless + desktop), NetBSD, and Unikraft** microvms from our artifacts on
+KVM, and exposes an HTTP control plane. Remaining to replace `easyvm daemon + qemu` wholesale:
+**FreeBSD boot (bug #1)** and **per-request `launch` (gap #4)**. Everything else we exercised works.
