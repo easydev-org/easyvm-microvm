@@ -160,6 +160,35 @@ def _create_disk(path: pathlib.Path, gigabytes: int) -> None:
     if r.returncode != 0:
         raise SystemExit("qemu-img create: %s" % (r.stderr or r.stdout))
 
+async def _agent_exec(daemon_url, line, *, timeout=120.0):
+    """Run one shell line in the guest over easyvm-agent's REVERSE channel; return (exit_code, text).
+
+    Posts the daemon's `agent` command directly (`/api/command`), so it does NOT depend on which
+    easyvm-client version the image carries (`vm.agent()` was added late). The daemon proxies to the
+    guest's easyvm-agent; over the reverse channel `/exec` returns the EXIT CODE as `status` and the
+    combined output as `output`.
+    """
+    import json as _json, urllib.request as _u
+    doc = {"command": "agent", "text": "/exec",
+           "agent_body": _json.dumps({"sh": line, "timeout": int(timeout)}),
+           "timeout_sec": int(timeout)}
+    req = _u.Request(daemon_url.rstrip("/") + "/api/command",
+                     data=_json.dumps(doc).encode(), method="POST",
+                     headers={"Content-Type": "application/json"})
+    loop = asyncio.get_event_loop()
+    def _do():
+        try:
+            with _u.urlopen(req, timeout=timeout + 30) as r:
+                ans = _json.loads(r.read() or b"{}")
+        except _u.HTTPError as e:
+            ans = _json.loads(e.read() or b"{}")
+        return ans
+    ans = await loop.run_in_executor(None, _do)
+    if not ans.get("ok"):
+        raise RuntimeError(ans.get("error") or str(ans))
+    return int(ans.get("status") or 0), ans.get("output") or ""
+
+
 
 async def wait_console(step, console: pathlib.Path, wanted: str, poll: float = 1.0) -> None:
     """Wait for `wanted` in the console log, INSIDE the step's budget.
@@ -288,29 +317,30 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # = THE STRONG CHECK OVER THE REVERSE AGENT CHANNEL (NO ssh, NO qga) =================
     #
     # The guest runs easyvm-agent, which DIALS the daemon at boot (-connect 172.30.0.1:47590); the
-    # daemon accepts and speaks protocol v2. So the honest "the guest is communicable and can run a
+    # daemon accepts and speaks protocol v2. The honest "the guest is communicable and can run a
     # command" test is an `exec` over that channel - the SAME path every later stage uses, with no
-    # sshd, no account login and no qemu-guest-agent. `vm.agent('/exec')` returns the EXIT CODE as
-    # `status` and the combined stdout+stderr as `output`.
+    # sshd, no account login and no qemu-guest-agent. `_agent_exec` returns the EXIT CODE and the
+    # combined output; it posts the daemon directly so it does not depend on the client version.
+    daemon_url = os.environ.get("EASYVM_HTTP") or os.environ.get("EASYVM_DAEMON") or "http://daemon:8080"
     res = None
+    out = ""
+    code = None
     async with budget(600, "the guest's agent answers and runs a command") as step:
         attempt = 0
         while True:
             attempt += 1
             try:
-                r = await vm.agent("/exec", body={"sh": "id -un; uname -srm", "timeout": 60},
-                                   timeout=90)
-                if r.status == 0 and (r.output or "").strip():
-                    res = r
+                code, out = await _agent_exec(daemon_url, "id -un; uname -srm", timeout=60)
+                if code == 0 and (out or "").strip():
                     break
-                log_step("agent attempt %d" % attempt,
-                         "status=%d output=%r" % (r.status, (r.output or "").strip()[:160]))
+                log_step("agent attempt %d" % attempt, "status=%s output=%r" % (code, (out or "").strip()[:160]))
             except Exception as e:  # noqa: BLE001 - the agent dials in after boot; retry
                 log_step("agent attempt %d" % attempt, str(e)[:200])
             await step.sleep(5)
-    log_step("agent", "status=%d output=%r" % (res.status, (res.output or "").strip()[:200]))
-    assert res.status == 0 and (res.output or "").strip(), \
-        "the guest's agent did not run the command: status=%d output=%r" % (res.status, res.output)
+    log_step("agent", "status=%s output=%r" % (code, (out or "").strip()[:200]))
+    assert code == 0 and (out or "").strip(), \
+        "the guest's agent did not run the command: status=%s output=%r" % (code, out)
+
 
 
     # A GUEST AT A PROMPT FOR A WHILE, so the recording is a machine that stayed up rather than a

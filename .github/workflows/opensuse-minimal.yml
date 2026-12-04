@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     container:
-      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5-rc5' }}
+      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -118,7 +118,7 @@ jobs:
     secrets: inherit
     with:
       daemon_image_tag: 45be4b4
-      client_image_tag: v0.0.5-rc5
+      client_image_tag: v0.0.5
       group: opensuse-minimal
       disks_repository: easydev-org/easyvm-microvm
       disk_gb: "12"
