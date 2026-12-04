@@ -82,3 +82,27 @@ communicable" strong check over the reverse channel (no ssh, no qga, no guest li
 
 No qemu, no easyvm daemon. The only guest-facing change was `_agent_exec` sending both `text` and
 `agent_path` (easyemu reads `agent_path`; filed as #6). This is the seam the batch migration reuses.
+
+## Migration step 2: Linux family passes on easyemu (guest-easyemu.yml)
+
+`guest-easyemu.yml` boots each published leg with its **unchanged walkthrough** via `easyemu_run.py`
++ `EasyemuVM` + `easyemu serve --agent-listen`. Matrix (master 8ff221a + walk_filename puller fix):
+
+| leg | result |
+|---|---|
+| alpine-minimal | PASS (`agent status=0 root\nLinux 7.3.7 x86_64`) |
+| debian-minimal | PASS |
+| fedora-minimal | PASS |
+| opensuse-minimal | PASS |
+| ubuntu-minimal | PASS |
+| void-minimal | PASS |
+| void-musl-minimal | PASS |
+| unikraft-minimal | PASS (console `HELLO-FROM-UNIKRAFT`) |
+| nixos-minimal | boots to Linux, agent never connects (600s) — needs per-leg net/agent work |
+| freebsd-minimal | blocked: virtio-net hang → easyemu#7 |
+| netbsd-minimal | blocked: virtio-net hang → easyemu#7 |
+| wasm-minimal | blocked: 32-bit PVH ELF rejected `Elf(InvalidProgramHeaderSize)` |
+| wamr-minimal | boots (multiboot) but init fails `-1` — initrd/cpio not delivered to the multiboot kernel |
+
+So **7 Linux distributions + unikraft** boot end-to-end on easyemu with the reverse-agent strong check,
+no qemu, no easyvm daemon. Remaining: BSD/nixos (net/agent), wasm (32-bit ELF), wamr (multiboot initrd).
