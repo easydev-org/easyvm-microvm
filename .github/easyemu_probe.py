@@ -119,7 +119,7 @@ def configs(work: pathlib.Path):
             work_dir = "{run}/freebsd"
             serial_log = "{run}/freebsd/console.log"
             kernel = "{work}/freebsd-kern.bin"
-            cmdline = "console=com root=/dev/vtbd0 ro"
+            cmdline = "console=comconsole vfs.root.mountfrom=ufs:/dev/vtbd0"
             acpi = false
             mptable = true
             pvh_rbx_bias = 2147483648
@@ -136,7 +136,7 @@ def configs(work: pathlib.Path):
             work_dir = "{run}/netbsd"
             serial_log = "{run}/netbsd/console.log"
             kernel = "{work}/netbsd-MICROVM"
-            cmdline = "root=ld0a"
+            cmdline = "root=ld0a console=com rw"
             acpi = false
             mptable = true
             pvh_rbx_bias = 0
