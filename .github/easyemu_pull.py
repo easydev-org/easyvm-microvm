@@ -54,6 +54,32 @@ def pull(tag: str, out: str, tok: str) -> None:
     print("pulled %s -> %s (%d bytes)" % (tag, out, os.path.getsize(out)), flush=True)
 
 
+
+def walk_filename(tag: str) -> str:
+    """The filename the WALK expects, from the ghcr tag. Keeps the puller in sync with make-artifacts.
+
+        microvm-bzImage                  -> microvm-bzImage
+        freebsd-kern.bin                 -> freebsd-kern.bin
+        rootfs-<g>-minimal-disk          -> <g>.raw.zst
+        rootfs-<g>-minimal-kernel        -> <g>-kernel
+        rootfs-<g>-minimal-MICROVM       -> <g>-MICROVM
+        rootfs-wamr-minimal-initrd.cpio  -> wamr-initrd.cpio
+    """
+    if tag in ("microvm-bzImage", "freebsd-kern.bin"):
+        return tag
+    if tag.startswith("rootfs-"):
+        rest = tag[len("rootfs-"):]
+        # rest = "<guest>-minimal-<suffix>"
+        if "-minimal-" in rest:
+            guest, suffix = rest.split("-minimal-", 1)
+            if suffix == "disk":
+                return "%s.raw.zst" % guest
+            if suffix == "kernel":
+                return "%s-kernel" % guest
+            return "%s-%s" % (guest, suffix)   # MICROVM, initrd.cpio, ...
+    return tag
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", default="/work")
@@ -88,7 +114,7 @@ def main() -> int:
     tag2local = dict((t, l) for t, l in DEFAULT)
     tok = _token()
     for tag in names:
-        dst = os.path.join(a.work, os.path.basename(tag2local.get(tag, tag)))
+        dst = os.path.join(a.work, walk_filename(tag2local.get(tag, tag)))
         try:
             pull(tag, dst, tok)
         except Exception as e:  # noqa: BLE001
