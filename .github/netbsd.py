@@ -268,7 +268,13 @@ def build(work: pathlib.Path) -> None:
     # rc.local fetches via `ftp` (NetBSD's base has no curl/wget), and runs the local copy on failure.
     seedboot.arm_rc(root, url="http://%s:%s/shared/easyvm-bootstrap.sh"
                     % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), fetch="ftp")
-    # THE DISK MUST BE REBUILT: arm_rc and the local copy changed the tree AFTER the first makefs.
+    # = INJECT easyvm-agent (REVERSE CHANNEL): the install walk reaches the guest by vm.agent('/exec').
+    # MEASURED on netbsd 3d6e5b2: no agent in the disk -> "the guest agent never connected to
+    # 172.30.0.1:47590". Inject it via rc.local (BSD family), same as freebsd.
+    import agentboot
+    agentboot.inject(root, family="rc",
+                     binary=agentboot.agent_binary(work, os_name="netbsd"))
+    # THE DISK MUST BE REBUILT: arm_rc, the local copy and the agent changed the tree AFTER makefs.
     run([makefs, "-t", "ffs", "-s", "8g", "-f", "80000", "-o", "version=2",
          str(raw), str(root)], step="makefs (toolchain, UFS2, 8g) - after the boot hook")
     _assert_ufs2(raw)
