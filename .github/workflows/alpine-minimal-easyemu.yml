@@ -35,6 +35,8 @@ jobs:
       - name: KVM + tun + NET_ADMIN
         run: |
           set -eu
+          # the client image lacks iproute2 (bridge/tap); install it for the shim.
+          command -v ip >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 >/dev/null)
           python3 -c "import os,fcntl; fd=os.open('/dev/kvm',os.O_RDWR); print('KVM api', fcntl.ioctl(fd,0xAE00,0)); os.close(fd)"
           ls -l /dev/net/tun
           ip link add dev ee-probe type bridge && ip link del ee-probe && echo "NET_ADMIN ok"
