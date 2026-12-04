@@ -106,3 +106,15 @@ No qemu, no easyvm daemon. The only guest-facing change was `_agent_exec` sendin
 
 So **7 Linux distributions + unikraft** boot end-to-end on easyemu with the reverse-agent strong check,
 no qemu, no easyvm daemon. Remaining: BSD/nixos (net/agent), wasm (32-bit ELF), wamr (multiboot initrd).
+
+## Migration step 1 COMPLETE: the formal workflows boot on easyemu
+
+`make-artifacts.py` now emits an **easyemu install job** (self-contained: client container with
+NET_ADMIN + /dev/kvm + /dev/net/tun, fetch easyemu, pull assets, run `easyemu_run.py` on the leg's
+unchanged walkthrough) for the 8 MEASURED-green legs — `alpine, debian, fedora, opensuse, ubuntu, void,
+void-musl, unikraft`. The rest (arch desktops, freebsd, netbsd, nixos, wasm, wamr) keep the legacy
+`uses: easyvm/stage-python.yml` until their issues close.
+
+Proof: `alpine-minimal.yml` (only=install) run 47446569668 —
+`console said 'vda'`, `agent (status=0 output='root\nLinux 7.3.7 x86_64')`. Prepare unchanged; install
+is easyemu. No qemu, no easyvm daemon.
