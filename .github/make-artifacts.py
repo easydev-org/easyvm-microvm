@@ -525,16 +525,17 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "          apt-get install -y --no-install-recommends gcc make binutils libc6-dev flex bison gcc-multilib\n"
         ) + extra
     # = THE WAMR-ON-UNIKRAFT LEG FETCHES SOURCE OODLES: musl/lwIP/WAMR COME AS TARBALLS =====
-    # Unikraft's `fetch`/`unzip`/`untar` rules shell out to `wget` + `unzip` + `tar`; the
-    # easyvm-client image carries only `tar`. MEASURED on run 47294465955: the build died with
-    # `/bin/bash: wget: command not found` and `unzip: command not found` before compiling a line.
+    # Unikraft's `fetch`/`unzip`/`untar`/`patch` rules shell out to `wget`, `unzip`, `tar` and `patch`;
+    # the easyvm-client image carries only `tar`. MEASURED on runs 47294465955 and 47295138509: the
+    # build died first with `wget: command not found`/`unzip: command not found`, then with
+    # `patch: command not found` when applying lib-wamr's/lwIP's patch sets.
     if distro == "wamr":
         extra = (
-            "      - name: wget/unzip for Unikraft's source fetch rules\n"
+            "      - name: wget/unzip/patch for Unikraft's fetch and patch rules\n"
             "        run: |\n"
             "          set -eu\n"
             "          apt-get update\n"
-            "          apt-get install -y --no-install-recommends wget unzip\n"
+            "          apt-get install -y --no-install-recommends wget unzip patch\n"
         ) + extra
     # THE PREPARE STEP CONTAINER NEEDS KVM + THE DOCKER SOCKET when the builder runs easyfsmod (a
     # `docker run --device /dev/kvm easyfsmod:<os>` appliance). Non-booting legs keep plain NET_RAW.

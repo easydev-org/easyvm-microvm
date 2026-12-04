@@ -43,11 +43,11 @@ jobs:
       options: --cap-add NET_RAW
     steps:
       - uses: actions/checkout@v4
-      - name: wget/unzip for Unikraft's source fetch rules
+      - name: wget/unzip/patch for Unikraft's fetch and patch rules
         run: |
           set -eu
           apt-get update
-          apt-get install -y --no-install-recommends wget unzip
+          apt-get install -y --no-install-recommends wget unzip patch
       - name: a C toolchain (gcc/make/binutils) for the unikernel build
         run: |
           set -eu
