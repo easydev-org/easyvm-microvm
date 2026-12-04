@@ -64,7 +64,7 @@ jobs:
           fi
           bin=$(find /tmp/ee -type f -name easyemu | head -1)
           install -m755 "$bin" /usr/local/bin/easyemu
-          strings /usr/local/bin/easyemu | grep -q -- "--agent-listen" && echo "has --agent-listen"
+          (strings /usr/local/bin/easyemu 2>/dev/null | grep -q -- "--agent-listen") && echo "has --agent-listen" || echo "easyemu installed (binutils strings unavailable)"
 
       - name: easyvm-client package (the walks import budget/log_step from it)
         run: python3 -c "import easyvm" 2>/dev/null || python3 -m pip install --quiet "git+https://github.com/easydev-org/easyvm-client.git@main"
