@@ -58,13 +58,13 @@ jobs:
       - name: pull our guests from ghcr
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 .github/easyemu_pull.py --work /work
+        run: python3 .github/easyemu_pull.py --work "$RUNNER_TEMP/ee"
 
       - name: PROBE with easyemu
         run: |
           set -eu
-          python3 .github/easyemu_probe.py --work /work --easyemu /usr/local/bin/easyemu \
-            --guest "${{ inputs.guest || 'all' }}" 2>&1 | tee /work/probe.log
+          python3 .github/easyemu_probe.py --work "$RUNNER_TEMP/ee" --easyemu /usr/local/bin/easyemu \
+            --guest "${{ inputs.guest || 'all' }}" 2>&1 | tee "$RUNNER_TEMP/ee/probe.log"
 
       - name: summary
         if: always()
@@ -72,8 +72,8 @@ jobs:
           {
             echo "## easyemu probe (${{ inputs.guest || 'all' }})"
             echo '```'
-            grep -E "probe: +(PASS|FAIL|SKIP)|probe: +[a-z]+ +(PASS|FAIL|SKIP)" /work/probe.log 2>/dev/null \
-              || tail -50 /work/probe.log 2>/dev/null || true
+            grep -E "probe: +(PASS|FAIL|SKIP)|probe: +[a-z]+ +(PASS|FAIL|SKIP)" "$RUNNER_TEMP/ee/probe.log" 2>/dev/null \
+              || tail -50 "$RUNNER_TEMP/ee/probe.log" 2>/dev/null || true
             echo '```'
             echo "unikraft FAIL is EXPECTED (easyemu has no multiboot loader). Any other FAIL -> file an issue on easydev-org/easyemu."
           } >> "$GITHUB_STEP_SUMMARY"
