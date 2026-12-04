@@ -189,7 +189,12 @@ class EasyemuVM:
         last = {}
         while time.monotonic() < deadline:
             if self._proc and self._proc.poll() is not None:
-                raise SystemExit("easyemu serve exited early (see %s)" % (self.work / "serve.log"))
+                tail = ""
+                try:
+                    tail = (self.work / "serve.log").read_text(errors="replace")[-1500:]
+                except Exception:
+                    pass
+                raise SystemExit("easyemu serve exited early (see %s):\n%s" % (self.work / "serve.log", tail))
             try:
                 with urllib.request.urlopen(self.base + "/api/state", timeout=3) as r:
                     last = json.loads(r.read() or b"{}")
