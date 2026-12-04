@@ -100,6 +100,15 @@ CONFIG_DRM_VIRTIO_GPU=y
 CONFIG_FB=y
 CONFIG_FRAMEBUFFER_CONSOLE=y
 CONFIG_DRM_FBDEV_EMULATION=y
+# = KEYBOARD + MOUSE FOR THE DESKTOP ===================================================
+# A microvm desktop is not a screen you can only LOOK at: the built-in VNC backend forwards
+# RFB KeyEvent/PointerEvent as virtio-input events over virtio-mmio (virtio-input is transport
+# agnostic, exactly like virtio-gpu). The VMM side is complete; this is the only guest half.
+# `VIRTIO_INPUT` needs INPUT, and `INPUT_EVDEV` creates the /dev/input/eventN nodes Xorg/libinput
+# read. `INPUT_EVBUG`/`INPUT_UINPUT` are not needed. All built in (the config is zero-module).
+CONFIG_INPUT=y
+CONFIG_INPUT_EVDEV=y
+CONFIG_VIRTIO_INPUT=y
 """
 
 REQUIRED = [
@@ -116,6 +125,12 @@ REQUIRED = [
     "CONFIG_SERIAL_8250_CONSOLE=y",
     "CONFIG_DEVTMPFS=y",
     "CONFIG_BLK_DEV_INITRD=y",
+    # virtio-input keyboard/tablet (what the VNC backend forwards into). Transport-agnostic over
+    # virtio-mmio, so a microvm desktop gets keyboard/mouse with no PCI. Missing these three is a
+    # login prompt you can see but cannot type at.
+    "CONFIG_INPUT=y",
+    "CONFIG_INPUT_EVDEV=y",
+    "CONFIG_VIRTIO_INPUT=y",
 ]
 
 
