@@ -46,3 +46,24 @@ serve` daemon now does **per-request `launch`/`stop`** with an easyvm-shaped API
 `/api/state`, `/api/screen.png`). The path to replacing `easyvm daemon + qemu` is now functionally
 open; remaining work is integration (point our walkthroughs at `serve` instead of the qemu argv) and
 verifying the exact command/response shapes our client uses.
+
+## Round 4 (master 8ff221a) — full replacement PoC on one leg PASSES
+
+easyemu added `serve --agent-listen <bridge-ip>:47590` (commit `8ff221a`, fixes #5): a reverse-accept
+listener so the connect-only `easyvm-agent` (v0.0.8) can dial out. That closes the last transport gap.
+
+`.github/easyemu_poc.py` (workflow `easyemu-poc.yml`, run 47341311930) proves the **whole path** for the
+alpine leg, no qemu, no easyvm daemon:
+
+```
+host: bridge 172.30.0.1/24 + TAP; guest bakes static 172.30.0.2/24 + easyvm-agent -connect 172.30.0.1:47590
+easyemu serve --config alpine.toml --listen 127.0.0.1:18080 --agent-listen 172.30.0.1:47590
+  state   -> {"status":"running","qemu":{"running":true}}
+  console -> reached userspace (easyvm-agent started)
+  STRONG CHECK (POST /api/command {command:agent, agent_path:/exec, agent_body:{sh:"id -un; uname -srm"}})
+          -> status=0 output='root\nLinux 7.3.7 x86_64\n'
+RESULT: PASS
+```
+
+So easyemu now replaces `qemu + easyvm daemon` for this leg end to end, including the "agent is
+communicable" strong check over the reverse channel (no ssh, no qga, no guest listener).
