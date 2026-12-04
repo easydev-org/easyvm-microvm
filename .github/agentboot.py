@@ -41,8 +41,11 @@ import urllib.error
 import urllib.request
 
 AGENT_BIN = "easyvm-agent"          # the filename the binary is installed under, inside the guest
-AGENT_GUEST_PORT = 47590            # what the agent listens on INSIDE the guest
+AGENT_GUEST_PORT = 47590            # the daemon's reverse listener port (guest dials OUT to it)
 AGENT_INSTALL = "/usr/local/bin/easyvm-agent"
+# THE REVERSE CHANNEL: the guest DIALS the daemon's bridge listener; the daemon accepts. Nothing in
+# the guest listens, so no sshd, no qemu-guest-agent and no inbound port are needed (NAT-only pipeline).
+AGENT_CONNECT = "172.30.0.1:%d" % AGENT_GUEST_PORT
 
 
 def say(msg: str) -> None:
@@ -110,8 +113,8 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
             # networkd does not always apply the static file on these minimal roots (MEASURED on
             # opensuse). Setting it here (root, idempotent) removes the dependence on networkd/DHCP.
             "ExecStartPre=/bin/sh -c 'IP=$(command -v ip || echo /sbin/ip); for i in /sys/class/net/*; do n=$(basename $i); [ $n = lo ] && continue; $IP link set $n up 2>/dev/null; $IP addr add 172.30.0.2/24 dev $n 2>/dev/null; $IP route add default via 172.30.0.1 dev $n 2>/dev/null; done'\n"
-            "ExecStart=%s -port %d\nRestart=always\nRestartSec=1\n\n"
-            "[Install]\nWantedBy=multi-user.target\n" % (env, AGENT_INSTALL, port))
+            "ExecStart=%s -connect %s\nRestart=always\nRestartSec=1\n\n"
+            "[Install]\nWantedBy=multi-user.target\n" % (env, AGENT_INSTALL, AGENT_CONNECT))
         # THE UNIT GOES UNDER /etc/systemd/system - THE CANONICAL, ALWAYS-HONORED LOCATION =====
         #
         # MEASURED on debian-minimal 68013e3: the unit placed under
@@ -141,7 +144,7 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
                    "ifconfig $i inet 172.30.0.2/24 2>/dev/null; "
                    "route add default 172.30.0.1 2>/dev/null; done\n")
         want = (bringup +
-                "%s %s -port %d >/var/log/easyvm-agent.log 2>&1 &\n" % (env, AGENT_INSTALL, port))
+                "%s %s -connect %s >/var/log/easyvm-agent.log 2>&1 &\n" % (env, AGENT_INSTALL, AGENT_CONNECT))
         if "easyvm-agent" not in prev:
             body = prev if prev.startswith("#!") else "#!/bin/sh\n" + prev
             body += want
@@ -161,7 +164,7 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
         initd = tree / "etc/init.d/easyvm-agent"
         script = ("#!/sbin/openrc-run\n"
                   "description=\"easyvm-agent - HTTP agent for host-side disk editing\"\n"
-                  "command=%s\ncommand_args=\"-port %d\"\n"
+                  "command=%s\ncommand_args=\"-connect %s\"\n"
                   "command_background=true\npidfile=\"/run/easyvm-agent.pid\"\n"
                   "export AGENT_PORT=%d\n"
                   "start_pre() {\n"
@@ -172,7 +175,7 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
                   "    \"$IP\" addr add 172.30.0.2/24 dev $i 2>/dev/null\n"
                   "    \"$IP\" route add default via 172.30.0.1 dev $i 2>/dev/null\n"
                   "  done\n"
-                  "}\n" % (AGENT_INSTALL, port, port))
+                  "}\n" % (AGENT_INSTALL, AGENT_CONNECT, port))
         if token:
             script += "export AGENT_TOKEN=%s\n" % token
         _write(initd, script, mode=0o755)
@@ -199,8 +202,8 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
         run = ("#!/bin/sh\n"
                + bringup +
                "export AGENT_PORT=%d\n%s"
-               "exec %s -port %d 2>&1\n"
-               % (port, ("export AGENT_TOKEN=%s\n" % token) if token else "", AGENT_INSTALL, port))
+               "exec %s -connect %s 2>&1\n"
+               % (port, ("export AGENT_TOKEN=%s\n" % token) if token else "", AGENT_INSTALL, AGENT_CONNECT))
         _write(svc / "run", run, mode=0o755)
         real = tree / "etc/runit/runsvdir/default"
         real.mkdir(parents=True, exist_ok=True)

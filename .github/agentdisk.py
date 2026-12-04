@@ -184,21 +184,24 @@ def _daemon_agent(daemon_url: str, path: str, *, body: dict | None = None,
 
 
 async def _agent_exec(daemon_url: str, line: str, *, timeout: float = 1800.0) -> None:
-    """Run ONE shell line in the guest via easyvm-agent and FAIL if it exits non-zero.
+    """Run ONE shell line in the guest via easyvm-agent's REVERSE channel and FAIL on non-zero.
 
-    The line runs in the GUEST's own `/bin/sh` and root - the target's `apt-get`/`useradd`/`ssh-keygen`,
+    The line runs in the GUEST's own `/bin/sh` and root - the target's `apt-get`/`useradd`/`pwd_mkdb`,
     not the appliance's. That is the whole reason the guest is booted once.
+
+    = THE REVERSE `/exec` CONTRACT DIFFERS FROM THE OLD HTTP ONE =====================
+    #
+    # Over the reverse channel the daemon's `agent` command maps `/exec` onto the easyvm-agent v2
+    # `exec`+`job` ops and returns the AGENT'S OWN answer: `status` IS the command's EXIT CODE, and
+    # `output` is the combined stdout+stderr TEXT (not the old HTTP `{"code":..,"stdout":..}` JSON).
+    # So success is `status == 0`, and there is no JSON to parse. MEASURED against daemon 45be4b4.
     """
-    status, output = _daemon_agent(daemon_url, "/exec",
-                                   body={"sh": line, "timeout": int(timeout)}, timeout=timeout)
-    if status != 200:
-        raise SystemExit("agentdisk: agent /exec HTTP %d: %s" % (status, output[:2000]))
-    doc = json.loads(output or "{}")
-    code = int(doc.get("code", 0))
-    out = (doc.get("stdout") or "") + (doc.get("stderr") or "")
+    code, out = _daemon_agent(daemon_url, "/exec",
+                              body={"sh": line, "timeout": int(timeout)}, timeout=timeout)
     if code != 0:
-        raise SystemExit("agentdisk: step FAILED (code %d): %s\n%s" % (code, line, out[-4000:]))
-    if out.strip():
+        raise SystemExit("agentdisk: step FAILED (exit %d): %s\n%s"
+                         % (code, line, (out or "")[-4000:]))
+    if (out or "").strip():
         for ln in out.strip().splitlines():
             say("  | %s" % ln[:200])
 
@@ -269,20 +272,20 @@ def bsd_bootstrap_steps(*, hostname: str = "easyvm-bsd") -> list[str]:
 def bootstrap_steps(distro: str, spec: dict) -> list[str]:
     """The guest commands to run after boot, split from `bootdistro.bootstrap_script`.
 
-    Each entry is ONE `/exec`. They are the two things only the machine can do - install packages with
-    its own manager, create the account with its own useradd - plus `ssh-keygen -A` and enabling sshd.
-    `qemu-guest-agent` is intentionally NOT installed: the daemon reaches the guest through
-    easyvm-agent now, and the package is optional (the daemon reports qga_ready:false without it).
+    Each entry is ONE `/exec` over the reverse agent channel. They are the two things only the machine
+    can do - install packages with its own manager, create the account with its own useradd. There is
+    NO sshd and NO qemu-guest-agent: the daemon reaches the guest through easyvm-agent's reverse
+    channel, so neither is installed or enabled.
     """
     import bootdistro as _bd                      # the per-distro argv, in one place
     steps: list[str] = []
     for cmd in spec.get("pre_install") or []:
         steps.append(" ".join(__import__("shlex").quote(a) for a in cmd))
     # INSTALL IS TOLERANT, THEN VERIFIED - the same rule the old script had (a package manager's
-    # non-zero for an already-installed package is not a build failure).
+    # non-zero for an already-installed package is not a build failure). The verdict is that the
+    # package manager exists afterwards; there is no sshd to check for.
     install = " ".join(spec["install"] + spec["packages"])
-    steps.append("i=0; while [ $i -lt 3 ]; do %s && break; i=$((i+1)); sleep 5; done; "
-                 "command -v sshd >/dev/null 2>&1 || { echo FATAL: no sshd; exit 1; }" % install)
+    steps.append("i=0; while [ $i -lt 3 ]; do %s && break; i=$((i+1)); sleep 5; done; true" % install)
     # THE ACCOUNT + ENABLE + LOCALE, from the same per-init logic the script used. It returns a shell
     # snippet; running it as one /exec keeps the per-distro branching in ONE place.
     mkuser, enable, locale = _bd._account_enable_locale(distro, spec)

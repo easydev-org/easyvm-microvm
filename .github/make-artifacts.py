@@ -164,11 +164,11 @@ BUILDERS = {
 # (llvmpipe), which composites into the 2D framebuffer that screendump AND noVNC both read - exactly
 # what easyvm-linux's ubuntu desktop does. So the plain `v0.0.5-rc` engine is correct and the virgl
 # qemu (`.github/qemu-virgl.yml`, image `36e0f5c`) is no longer needed by any desktop.
-DAEMON_IMAGE_TAG = "v0.0.5-rc"
+DAEMON_IMAGE_TAG = "45be4b4"
 # THE PREPARE DAEMON needs the `agent` command (proxy HTTP to the guest's easyvm-agent), which
 # v0.0.5-rc predates. `3ebb285` is a published easyvm image built from a commit that has `agent`.
 # The INSTALL stage does not use `agent` (it only boots + ssh), so it keeps v0.0.5-rc.
-PREPARE_DAEMON_IMAGE_TAG = "3ebb285"
+PREPARE_DAEMON_IMAGE_TAG = "45be4b4"
 
 # THE ARCH SESSIONS, from `arch-rootfs.sh`'s own list. Each is its own artifact.
 ARCH_SESSIONS = [
@@ -319,7 +319,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: {build_timeout}
     container:
-      image: ghcr.io/easydev-org/easyvm-client:${{{{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}}}
+      image: ghcr.io/easydev-org/easyvm-client:${{{{ vars.EASYVM_CLIENT_TAG || 'v0.0.5-rc5' }}}}
       credentials:
         username: ${{{{ github.actor }}}}
         password: ${{{{ secrets.GITHUB_TOKEN }}}}
@@ -360,7 +360,7 @@ jobs:
     secrets: inherit
     with:
       daemon_image_tag: {daemon_tag}
-      client_image_tag: v0.0.5
+      client_image_tag: v0.0.5-rc5
       group: {artifact}
       disks_repository: easydev-org/easyvm-microvm
       disk_gb: "{disk_gb}"

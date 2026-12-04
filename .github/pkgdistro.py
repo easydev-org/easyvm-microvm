@@ -73,7 +73,7 @@ DISTRIBUTIONS = {
         #
         # `kmod` STAYS IN THE PACKAGES because userspace tools (`modprobe`, `lsmod`) are part of a
         # normal Alpine system even when the running kernel has no modules.
-        "packages": ["alpine-base", "kmod", "e2fsprogs", "openssh"],
+        "packages": ["alpine-base", "kmod", "e2fsprogs"],
         "install": ["/sbin/apk", "add", "--no-cache"],
         "kernel_glob": None,
     },
@@ -118,7 +118,7 @@ DISTRIBUTIONS = {
         # THE ROOTFS IS MINIMAL BY DESIGN. It carries `base-files`, `xbps` and busybox and little
         # else; `xbps-install` is what makes it a usable guest. `kmod` for modprobe/lsmod as on
         # alpine; `e2fsprogs` for resize2fs; `openssh` for sshd, which `guestcfg` enables.
-        "packages": ["base-system", "kmod", "e2fsprogs", "openssh"],
+        "packages": ["base-system", "kmod", "e2fsprogs"],
         # `-S` syncs the repository index, `-y` answers yes. Without `-S` on a fresh ROOTFS, xbps
         # answers "package not found" for every name because it has no index yet.
         "install": ["/usr/bin/xbps-install", "-S", "-y"],
@@ -138,7 +138,7 @@ DISTRIBUTIONS = {
     "void-musl": {
         "lxc": {"distro": "voidlinux", "release": "current", "variant": "musl"},
         "prefix": "void-musl",
-        "packages": ["base-system", "kmod", "e2fsprogs", "openssh"],
+        "packages": ["base-system", "kmod", "e2fsprogs"],
         "install": ["/usr/bin/xbps-install", "-S", "-y"],
         "kernel_glob": None,
     },
@@ -204,7 +204,7 @@ DISTRIBUTIONS = {
         "lxc": {"distro": "opensuse", "release": "16.1"},
         "prefix": "opensuse",
         # `-n` is non-interactive, zypper's answer to apt's `-y`.
-        "packages": ["openssh", "kmod", "e2fsprogs"],
+        "packages": ["kmod", "e2fsprogs"],
         "install": ["/usr/bin/zypper", "-n", "install"],
         # A COMMAND RUN BEFORE `install`, because the version conflict above has no package-manager
         # flag that resolves it the way this does. `remove` is non-fatal if the pattern is absent
@@ -234,7 +234,7 @@ DISTRIBUTIONS = {
     "debian": {
         "lxc": {"distro": "debian", "release": "trixie"},
         "prefix": "debian",
-        "packages": ["openssh-server", "kmod", "e2fsprogs"],
+        "packages": ["kmod", "e2fsprogs"],
         "install": ["/usr/bin/apt-get", "install", "-y", "--no-install-recommends"],
         "kernel_glob": None,
     },
@@ -250,7 +250,7 @@ DISTRIBUTIONS = {
     "fedora": {
         "lxc": {"distro": "fedora", "release": "45"},
         "prefix": "fedora",
-        "packages": ["openssh-server", "kmod", "e2fsprogs"],
+        "packages": ["kmod", "e2fsprogs"],
         "install": ["/usr/bin/dnf", "install", "-y"],
         "kernel_glob": None,
     },
@@ -275,7 +275,7 @@ DISTRIBUTIONS = {
     "ubuntu": {
         "lxc": {"distro": "ubuntu", "release": "resolute"},
         "prefix": "ubuntu",
-        "packages": ["openssh-server", "kmod", "e2fsprogs"],
+        "packages": ["kmod", "e2fsprogs"],
         "install": ["/usr/bin/apt-get", "install", "-y", "--no-install-recommends"],
         "kernel_glob": None,
         # UBUNTU IS DEBIAN FOR EVERY PURPOSE `guestcfg` HAS: apt, dpkg, systemd, `useradd`, PAM. Its

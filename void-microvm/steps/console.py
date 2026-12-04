@@ -260,11 +260,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                         # built with the DAEMON's spelling here - the one place the two names meet.
                         args=_daemon_paths(ARGS, daemon_work),
                         overlay=False, timeout_sec=BOOT_TIMEOUT,
-                        # PASS SSH CREDS SO THE DAEMON SETS UP AND PROBES THE SSH TARGET. Without this
-                        # `ssh_ready` is never set (the probe has no port) - MEASURED: minimal legs sat at
-                        # ssh_ready=False forever. With it, the daemon dials the guest's sshd and `wait_ssh`
-                        # can succeed, which is the whole point of the strong check below.
-                        ssh=SSH(user='vmuser', password='admin1'))
+                        # NO ssh CREDS: the daemon always starts the reverse agent listener on
+                        # launch; the guest's easyvm-agent dials it at boot. The strong check below
+                        # runs over that channel (vm.agent('/exec')), not over ssh.
+                       )
         step.note("qemu answered")
 
     for wanted, seconds in WAITS:
@@ -282,22 +281,34 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # DIAL DIRECTLY AND RETRY, NOT VIA `ssh_ready`. `wait_ssh` polls the daemon's `ssh_ready`, which is
     # its DNAT probe on 172.30.0.1:2222 - a path that lags or differs per guest and MEASURED stayed False
     # on freebsd/opensuse/void while the guest's sshd on 172.30.0.2:22 answered fine (debian passed the
-    # same way). The honest test is the real SSH the later stages use, so we retry `vm.ssh` itself.
-    creds = SSH(user='vmuser', password='admin1')
+    # same way). The honest test is the real agent `exec` the later stages use, so we retry it.
+    # = THE STRONG CHECK OVER THE REVERSE AGENT CHANNEL (NO ssh, NO qga) =================
+    #
+    # The guest runs easyvm-agent, which DIALS the daemon at boot (-connect 172.30.0.1:47590); the
+    # daemon accepts and speaks protocol v2. So the honest "the guest is communicable and can run a
+    # command" test is an `exec` over that channel - the SAME path every later stage uses, with no
+    # sshd, no account login and no qemu-guest-agent. `vm.agent('/exec')` returns the EXIT CODE as
+    # `status` and the combined stdout+stderr as `output`.
     res = None
-    async with budget(360, "sshd answers and a command runs in the guest") as step:
+    async with budget(600, "the guest's agent answers and runs a command") as step:
+        attempt = 0
         while True:
+            attempt += 1
             try:
-                r = await vm.ssh("id -un; uname -srm", ssh=creds, timeout=30)
+                r = await vm.agent("/exec", body={"sh": "id -un; uname -srm", "timeout": 60},
+                                   timeout=90)
                 if r.status == 0 and (r.output or "").strip():
                     res = r
                     break
-            except Exception as e:  # noqa: BLE001 - sshd not up yet is expected during the wait
-                step.note("ssh not ready: %s" % e)
+                log_step("agent attempt %d" % attempt,
+                         "status=%d output=%r" % (r.status, (r.output or "").strip()[:160]))
+            except Exception as e:  # noqa: BLE001 - the agent dials in after boot; retry
+                log_step("agent attempt %d" % attempt, str(e)[:200])
             await step.sleep(5)
-    log_step("ssh", "status=%d output=%r" % (res.status, (res.output or "").strip()[:200]))
+    log_step("agent", "status=%d output=%r" % (res.status, (res.output or "").strip()[:200]))
     assert res.status == 0 and (res.output or "").strip(), \
-        "the guest's sshd did not run the command: status=%d output=%r" % (res.status, res.output)
+        "the guest's agent did not run the command: status=%d output=%r" % (res.status, res.output)
+
 
     # A GUEST AT A PROMPT FOR A WHILE, so the recording is a machine that stayed up rather than a
     # boot log that scrolled past.
