@@ -47,7 +47,7 @@ jobs:
         run: |
           set -eu
           apt-get update
-          apt-get install -y --no-install-recommends gcc make binutils libc6-dev
+          apt-get install -y --no-install-recommends gcc make binutils libc6-dev flex bison
       - name: build and publish
         uses: easydev-org/easyactions/log-stream@main
         with:
