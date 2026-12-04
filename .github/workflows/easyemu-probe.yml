@@ -33,6 +33,11 @@ jobs:
         run: |
           set -eu
           ls -l /dev/kvm
+          # ubuntu-24.04 runners have /dev/kvm owned root:kvm and the runner user is NOT in `kvm`,
+          # so a bare process gets EACCES. Grant this job access (root), then verify an unprivileged
+          # process can open it - that is the exact capability a VMM needs.
+          sudo chgrp "$(id -g)" /dev/kvm || true
+          sudo chmod 0660 /dev/kvm || true
           python3 -c "import os,fcntl; fd=os.open('/dev/kvm',os.O_RDWR); print('KVM api version', fcntl.ioctl(fd,0xAE00,0)); os.close(fd)"
 
       - name: fetch the easyemu static binary (latest successful build artifact)
