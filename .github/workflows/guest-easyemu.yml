@@ -92,6 +92,14 @@ jobs:
           echo "===== serve.log ====="
           tail -20 "$RUNNER_TEMP/ee/serve.log" 2>/dev/null || echo "(none)"
 
+      - name: (always) print guest serial + serve log
+        if: always()
+        run: |
+          echo "===== guest serial (console.log) ====="
+          tail -80 "$RUNNER_TEMP/ee/console.log" 2>/dev/null || echo "(none)"
+          echo "===== serve.log ====="
+          tail -25 "$RUNNER_TEMP/ee/serve.log" 2>/dev/null || echo "(none)"
+
       - name: summary
         if: always()
         run: |
