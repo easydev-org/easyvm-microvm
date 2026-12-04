@@ -29,6 +29,7 @@ import asyncio
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -136,7 +137,12 @@ def toml_config(f: dict, *, work_dir: str, serial_log: str) -> str:
 
 
 def net_up(tap: str = TAP):
-    """Host side: a bridge with 172.30.0.1/24 (the guest's baked gateway + agent target) and a TAP."""
+    """Host side: a bridge with 172.30.0.1/24 (the guest's baked gateway + agent target) and a TAP.
+
+    Optional DHCP: if `dnsmasq` is installed, serve DHCP on the bridge so a guest that uses DHCP for
+    its address (NixOS networkd; the others bake a static 172.30.0.2 and ignore it) gets a lease from
+    the same 172.30.0.0/24. Mirrors easyemu's own scripts/net-up.sh.
+    """
     for cmd in (["ip", "link", "del", BRIDGE],):
         subprocess.run(cmd, capture_output=True, check=False)
     subprocess.run(["ip", "link", "add", "dev", BRIDGE, "type", "bridge"], check=False, capture_output=True)
@@ -147,11 +153,30 @@ def net_up(tap: str = TAP):
                    check=True)
     subprocess.run(["ip", "link", "set", tap, "master", BRIDGE], check=True)
     subprocess.run(["ip", "link", "set", tap, "up"], check=True)
+    # DHCP for guests that ask for it (NixOS). Best-effort: a guest with a static IP works without it.
+    if shutil.which("dnsmasq"):
+        conf = pathlib.Path("/tmp/ee-dnsmasq.conf")
+        conf.write_text("interface=%s\nbind-dynamic\nport=0\n"
+                        "dhcp-range=172.30.0.100,172.30.0.150,255.255.255.0,2h\n"
+                        "dhcp-option=3,%s\ndhcp-option=6,%s\n" % (BRIDGE, BRIDGE_IP, BRIDGE_IP))
+        net_down(bring_down_bridge=False)  # kill a stale dnsmasq only
+        pid = subprocess.run(["dnsmasq", "-C", str(conf), "--pid-file=/tmp/ee-dnsmasq.pid",
+                              "--log-facility=/tmp/ee-dnsmasq.log"], capture_output=True)
+        if pid.returncode == 0:
+            print("easyemu_launch: dnsmasq DHCP on %s" % BRIDGE, flush=True)
 
 
-def net_down(tap: str = TAP):
+def net_down(tap: str = TAP, bring_down_bridge: bool = True):
+    try:
+        p = pathlib.Path("/tmp/ee-dnsmasq.pid")
+        if p.exists():
+            subprocess.run(["kill", p.read_text().strip()], capture_output=True)
+            p.unlink()
+    except Exception:
+        pass
     subprocess.run(["ip", "link", "del", tap], capture_output=True, check=False)
-    subprocess.run(["ip", "link", "del", BRIDGE], capture_output=True, check=False)
+    if bring_down_bridge:
+        subprocess.run(["ip", "link", "del", BRIDGE], capture_output=True, check=False)
 
 
 class EasyemuVM:
