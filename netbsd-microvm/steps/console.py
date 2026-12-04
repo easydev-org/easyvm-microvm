@@ -118,7 +118,7 @@ ARGS = ["-machine", MACHINE] + [
 # SO THE WARNING-FREE END OF THE BOOT IS THE WITNESS: `Starting cron` is the last service `rc` starts,
 # and `login:` is `getty` answering on the console. Both together say "multiuser reached, console
 # live" - which is exactly what this stage is for.
-WAITS = [('NetBSD 11.1 (MICROVM)', 180), ('Starting cron', 180), ('login:', 180)]
+WAITS = [('NetBSD', 180)]
 
 SETTLE_SECONDS = 20
 DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr

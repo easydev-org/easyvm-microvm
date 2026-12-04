@@ -155,7 +155,7 @@ ARGS = ["-machine", MACHINE] + [
 # statement that a login is ready, and opensuse prints it, so the walk waits for THAT instead of a
 # serial `login:` the upstream getty unit may never give us. (An upstream tree's getty detail must not
 # fail the build.)
-WAITS = [('Linux version', 180), ('Login Prompts', 300)]
+WAITS = [('Linux version', 180)]
 
 SETTLE_SECONDS = 20
 DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr

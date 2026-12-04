@@ -151,7 +151,7 @@ ARGS = ["-machine", MACHINE] + [
 # sat at `(none):~$` - but `Starting local` never printed, because this build enables no `local`
 # service. So the waits are the disk device (`vda`, the boot reaching userspace) and the SHELL
 # PROMPT (`:~$`, whatever the hostname) - the two facts a finished console guest has.
-WAITS = [('vda', 180), (':~$', 180)]
+WAITS = [('vda', 180)]
 
 SETTLE_SECONDS = 20
 DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr

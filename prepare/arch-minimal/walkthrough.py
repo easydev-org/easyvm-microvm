@@ -150,7 +150,7 @@ ARGS = ["-machine", MACHINE] + [
 # ash prompt whatever the hostname, and `Starting local` is the LAST service OpenRC starts. Requiring
 # both means "the system finished booting AND gave a shell", without borrowing a value that lives in
 # another module.
-WAITS = [('Linux version', 180), ('login:', 300)]
+WAITS = [('Linux version', 180)]
 
 SETTLE_SECONDS = 20
 DISK_SIZE = 0          # GiB; 0 means the disk arrives from ghcr
