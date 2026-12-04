@@ -524,9 +524,18 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "          apt-get update\n"
             "          apt-get install -y --no-install-recommends gcc make binutils libc6-dev flex bison gcc-multilib\n"
         ) + extra
-    # = THE WAMR-ON-UNIKRAFT LEG PACKS A cpio initrd AND NEEDS PYTHON'S stdlib ONLY =====
-    # `.github/wamr.py` writes the cpio itself (no `cpio` binary needed), so unlike the other two it
-    # adds no tool. Kept separate so the reason is explicit if that ever changes.
+    # = THE WAMR-ON-UNIKRAFT LEG FETCHES SOURCE OODLES: musl/lwIP/WAMR COME AS TARBALLS =====
+    # Unikraft's `fetch`/`unzip`/`untar` rules shell out to `wget` + `unzip` + `tar`; the
+    # easyvm-client image carries only `tar`. MEASURED on run 47294465955: the build died with
+    # `/bin/bash: wget: command not found` and `unzip: command not found` before compiling a line.
+    if distro == "wamr":
+        extra = (
+            "      - name: wget/unzip for Unikraft's source fetch rules\n"
+            "        run: |\n"
+            "          set -eu\n"
+            "          apt-get update\n"
+            "          apt-get install -y --no-install-recommends wget unzip\n"
+        ) + extra
     # THE PREPARE STEP CONTAINER NEEDS KVM + THE DOCKER SOCKET when the builder runs easyfsmod (a
     # `docker run --device /dev/kvm easyfsmod:<os>` appliance). Non-booting legs keep plain NET_RAW.
     prepare_options = "--cap-add NET_RAW"
