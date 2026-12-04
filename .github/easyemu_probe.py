@@ -179,13 +179,16 @@ def configs(work: pathlib.Path):
     }
 
 
-# marker we expect in each guest's serial console to call it a PASS
+# marker we expect in each guest's serial console to call it a PASS.
+# These are EVIDENCE strings, not cosmetic: the alpine/void appliance reaches a root shell (no
+# `login:`), and its userspace proves it ran by starting the agent - so `easyvm-agent` is the honest
+# "userspace came up" marker. BSDs present a `login:` prompt. Unikraft prints its own banner.
 MARKERS = {
-    "linux": "login:",
+    "linux": "easyvm-agent",
     "freebsd": "login:",
     "netbsd": "login:",
     "unikraft": "HELLO-FROM-UNIKRAFT",
-    "desktop": "login:",
+    "desktop": "easyvm-agent",
 }
 
 
