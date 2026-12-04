@@ -44,8 +44,16 @@ async def main() -> int:
         if not (work / f).exists():
             say("missing %s" % f); return 2
 
-    # daemon_paths: the walks spell files relative to the daemon work dir; absolute here.
-    args = [str(work / x) if x in ("microvm-bzImage", "alpine.raw") else x for x in ARGS]
+    # Resolve the files the argv names to ABSOLUTE paths (easyemu opens them relative to its cwd).
+    def _abs(a: str) -> str:
+        if a in ("microvm-bzImage", "alpine.raw"):
+            return str(work / a)
+        if a.startswith("file="):
+            fpath = a[5:].split(",")[0]
+            if fpath in ("microvm-bzImage", "alpine.raw"):
+                return "file=" + str(work / fpath) + a[5 + len(fpath):]
+        return a
+    args = [_abs(x) for x in ARGS]
     vm = E.EasyemuVM("http://127.0.0.1:18080", easyemu=a.easyemu, work=str(work / "shim"))
     ok = False
     try:

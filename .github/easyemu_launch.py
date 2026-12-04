@@ -207,8 +207,15 @@ class EasyemuVM:
 
     def _start_sync(self, args: list[str], disk: str, timeout: float) -> dict:
         f = parse_qemu_argv(args)
-        if disk and not f["disk"]:
+        # The explicit `disk` arg (a daemon-absolute path) wins over the argv's possibly-relative
+        # `-drive file=`; and any relative kernel/initrd/disk is resolved against the work dir, since
+        # easyemu opens them relative to ITS cwd (the walks spell files relative to /work).
+        if disk:
             f["disk"] = disk
+        for k in ("kernel", "initrd", "disk"):
+            v = f.get(k)
+            if v and not os.path.isabs(v):
+                f[k] = str(self.work / v)
         # THE GUEST NEEDS A REAL TAP ON A BRIDGE WITH 172.30.0.1 TO REACH ITS AGENT TARGET. The walk's
         # argv names the tap (e.g. ifname=qemutap0); create that exact interface on our bridge (which
         # carries 172.30.0.1) so the baked static 172.30.0.2/24 guest can dial out and be accepted.
