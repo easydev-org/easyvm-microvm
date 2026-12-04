@@ -137,6 +137,12 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
         # FreeBSD/NetBSD: rc.local runs as root after the network; bring up the fixed address, then
         # start the agent in the background. The address is set here too (belt-and-suspenders with
         # rc.conf's ifconfig_*), because rc.local is the one hook both BSDs always run.
+        #
+        # = INJECT RIGHT AFTER THE SHEBANG, NOT APPENDED ================================
+        # MEASURED on netbsd 247673f: the agent "never connected" because `seedboot.arm_rc` writes a
+        # bootstrap rc.local that ENDS with `exit 0`, and appending the agent start AFTER that `exit`
+        # means it never runs. Insert it as the FIRST command (after the shebang) so it always fires,
+        # before the one-shot bootstrap (which may itself power off).
         rc = tree / "etc/rc.local"
         prev = rc.read_text() if rc.exists() else "#!/bin/sh\n"
         bringup = ("for i in $(ifconfig -l 2>/dev/null); do "
@@ -146,8 +152,11 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
         want = (bringup +
                 "%s %s -connect %s >/var/log/easyvm-agent.log 2>&1 &\n" % (env, AGENT_INSTALL, AGENT_CONNECT))
         if "easyvm-agent" not in prev:
-            body = prev if prev.startswith("#!") else "#!/bin/sh\n" + prev
-            body += want
+            if prev.startswith("#!"):
+                nl = prev.find("\n") + 1
+                body = prev[:nl] + want + prev[nl:]
+            else:
+                body = "#!/bin/sh\n" + want + prev
             _write(rc, body, mode=0o755)
         else:
             _write(rc, prev, mode=0o755)
