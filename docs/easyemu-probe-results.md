@@ -1,51 +1,48 @@
-# easyemu probe results (measured, newest)
+# easyemu probe results (measured)
 
-Two rounds against easydev-org/easyemu static binaries from its build.yml artifact, on a GitHub
-Actions KVM runner, **never modifying easyemu**. Round 2 is against master `f9bc0c3` (build 47327384903).
+Three rounds against easydev-org/easyemu static binaries from its build.yml artifact, on a GitHub
+Actions KVM runner, **never modifying easyemu**. Round 3 is against master `5e9d2e3`.
 
-## Round 2 (master f9bc0c3) — after upstream added multiboot + a control plane
+## Round 3 (master 5e9d2e3) — everything we reported is fixed
 
-easyemu advanced past the first artifact: it gained a **multiboot loader**, a **sparse overlay fix**,
-and an **HTTP control plane** (`easyemu serve`: POST /api/command, GET /api/state, /api/screen.png),
-plus qcow2, snapshot/restore, hotplug, balloon, /metrics.
+| guest | format | result |
+|---|---|---|
+| Linux (alpine) | bzImage + ext4 virtio-blk | **PASS** (`easyvm-agent`, 18029 B) |
+| FreeBSD | ELF/PVH + UFS | **PASS** (`login:`, 4757 B)  ← issue #1 fixed |
+| NetBSD | ELF/PVH | **PASS** (`login:`, 3652 B) |
+| Unikraft | multiboot ELF | **PASS** (`HELLO-FROM-UNIKRAFT`, 3566 B) ← issue #2 fixed |
+| Linux desktop | bzImage + virtio-gpu + VNC + input | **PASS** |
+| **daemon** (`serve` + HTTP API) | control plane | **PASS** — `launch` now boots a guest, `stop` works |
 
-| guest | format | round 1 (5a3f16f) | **round 2 (f9bc0c3)** |
-|---|---|---|---|
-| Linux (alpine) | bzImage + ext4 | PASS | **PASS** (userspace, `Starting easyvm-agent`) |
-| NetBSD | ELF/PVH | PASS | **PASS** (`login:`, 3660 B) |
-| Unikraft | multiboot ELF | FAIL (no multiboot) | **PASS** (`HELLO-FROM-UNIKRAFT`, 3566 B) ← issue #2 fixed |
-| Linux desktop | bzImage + virtio-gpu + VNC | PASS | **PASS** |
-| **daemon (serve + /api)** | HTTP control plane | n/a (didn't exist) | **PASS** — `/api/state`, `ping` work |
-| FreeBSD | ELF/PVH | FAIL | **FAIL** (still 0-byte serial) ← issue #1 open |
-
-## Daemon / drop-in status
-
-`easyemu serve` now answers the easyvm-shaped API for **state/ping/stop/screenshot/key/click/agent/
-hotplug/snapshot/balloon**, and `state` returns `{"status":"running","qemu":{"running":true},...}`.
-
-But **`launch` is NOT implemented** even though the module doc lists it:
-
+Daemon proof (real easyvm-style per-request launch):
 ```
-POST /api/command {"command":"launch","disk":"x"}
--> {"ok":false,"error":"unknown command \"launch\""}
+GET  /api/state -> {"status":"running","qemu":{"running":true},...}
+POST ping       -> {"ok":true,"pong":true,...}
+POST launch {kernel,disk,cmdline,work_dir,serial_log} -> {"ok":true,"launched":true}
+   launch guest booted: YES (serial 18318 bytes, reached 'easyvm-agent')
+POST stop       -> {"ok":true}
 ```
 
-`serve` takes ONE machine from `--config machine.toml` at startup; it cannot launch a different guest
-per request, and it has no easyvm argv (`-kernel/-drive/-append`) parser — it uses its own TOML
-`MachineConfig`. So it is **not yet a drop-in for the easyvm daemon** (which is long-lived and takes
-`launch{disk,args}` per call). Filed as issue #4.
+## History
 
-## Issues on easydev-org/easyemu
+| round | easyemu | result |
+|---|---|---|
+| 1 | `5a3f16f` | Linux/desktop/NetBSD PASS; FreeBSD FAIL; Unikraft FAIL (no multiboot); no daemon |
+| 2 | `f9bc0c3` | + Unikraft PASS (multiboot added), + daemon serve/ping PASS; FreeBSD still FAIL; launch missing |
+| 3 | `5e9d2e3` | **all PASS**: FreeBSD fixed (raw %rbx start_info), daemon `launch` implemented |
 
-- #1 **FreeBSD microvm does not boot** (PVH loads kernel + GSI4, serial 0 bytes; qemu boots same image
-  to `login:`). OPEN — still reproduces on f9bc0c3.
-- #2 No multiboot loader: Unikraft `Elf(InvalidProgramHeaderSize)`. **FIXED** — confirmed by us,
-  commented for closure.
-- #3 disk overlay fallback non-sparse `std::io::copy` on a 128 GiB sparse disk. **CLOSED** upstream.
-- #4 daemon `launch` documented but not implemented — blocks drop-in for per-request launch. NEW.
+## Issues on easydev-org/easyemu (all resolved by upstream)
+
+- #1 FreeBSD microvm does not boot — **FIXED** (`5e9d2e3`), confirmed by us.
+- #2 No multiboot loader: Unikraft — **FIXED** (`a7598a5`), confirmed by us.
+- #3 disk overlay non-sparse copy of 128 GiB sparse disk — **CLOSED** upstream.
+- #4 daemon `launch` documented but unimplemented — **FIXED** (`c099654`), confirmed by us.
 
 ## Bottom line
 
-easyemu now boots **Linux (headless + desktop), NetBSD, and Unikraft** microvms from our artifacts on
-KVM, and exposes an HTTP control plane. Remaining to replace `easyvm daemon + qemu` wholesale:
-**FreeBSD boot (bug #1)** and **per-request `launch` (gap #4)**. Everything else we exercised works.
+On master `5e9d2e3`, easyemu boots **all four kernel families** we publish — Linux (headless +
+desktop), FreeBSD, NetBSD, and Unikraft (multiboot) — from our artifacts on KVM, and its `easyemu
+serve` daemon now does **per-request `launch`/`stop`** with an easyvm-shaped API (`/api/command`,
+`/api/state`, `/api/screen.png`). The path to replacing `easyvm daemon + qemu` is now functionally
+open; remaining work is integration (point our walkthroughs at `serve` instead of the qemu argv) and
+verifying the exact command/response shapes our client uses.
