@@ -157,6 +157,24 @@ FLAKE = r'''{
             };
             security.sudo.wheelNeedsPassword = false;
 
+            # = easyvm-agent AS A NIXOS SYSTEMD SERVICE (REVERSE CHANNEL) ==================
+            # NixOS builds /etc from the store at activation, so a unit written into the TREE's
+            # /etc/systemd/system is CLOBBERED (MEASURED: "default.target not found / Freezing
+            # execution" on 247673f). So the agent is declared HERE, in the nixosSystem, and its
+            # BINARY lives in /usr/local/bin (which activation does NOT touch). Throwaway bounded
+            # unit: root, restart always, brings up 172.30.0.2 then dials the daemon.
+            systemd.services.easyvm-agent = {
+              wantedBy = [ "multi-user.target" ];
+              after = [ "network-pre.target" ];
+              serviceConfig = {
+                Type = "simple";
+                Restart = "always";
+                RestartSec = 1;
+                ExecStartPre = "${pkgs.bash}/bin/sh -c 'for i in /sys/class/net/*; do n=$(basename $i); [ $n = lo ] && continue; ip link set $n up 2>/dev/null; ip addr add 172.30.0.2/24 dev $n 2>/dev/null; ip route add default via 172.30.0.1 dev $n 2>/dev/null; done'";
+                ExecStart = "/usr/local/bin/easyvm-agent -connect 172.30.0.1:47590";
+              };
+            };
+
             # = SSH: password auth, no root login. Keys are generated at build time.
 
             services.openssh = {
@@ -385,12 +403,18 @@ def main() -> int:
 
     tree = build_rootfs(work)
 
-    # = INJECT easyvm-agent (REVERSE CHANNEL): the install walk reaches the guest by vm.agent('/exec').
-    # NixOS reads /etc/systemd/system for units written into the TREE (activation re-runs preset-all,
-    # but an enabled .wants symlink there persists for a pre-built image). Same as bootdistro/freebsd.
+    # = PLACE easyvm-agent's BINARY (NOT a unit) FOR NIXOS ==============================
+    # NixOS builds /etc from the store at activation, so writing a unit into the tree's
+    # /etc/systemd/system is CLOBBERED and BREAKS the boot (MEASURED on 247673f: "default.target not
+    # found / Freezing execution"). The SERVICE is declared in the flake (systemd.services.easyvm-agent,
+    # store-managed, correct), and only the BINARY is written into /usr/local/bin, which activation
+    # does not touch. So DO NOT call agentboot.inject here - just copy the binary.
     import agentboot
-    agentboot.inject(tree, family="systemd",
-                     binary=agentboot.agent_binary(work, os_name="linux"))
+    _agentbin = agentboot.agent_binary(work, os_name="linux")
+    _dest = tree / "usr/local/bin/easyvm-agent"
+    _dest.parent.mkdir(parents=True, exist_ok=True)
+    _dest.write_bytes(_agentbin.read_bytes())
+    _dest.chmod(0o755)
 
     raw = work / (PREFIX + ".raw")
     run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
