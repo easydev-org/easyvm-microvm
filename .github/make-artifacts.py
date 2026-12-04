@@ -363,7 +363,12 @@ jobs:
             cd "$GITHUB_WORKSPACE"
 {build_command}
 
-  install:
+{install_job}
+'''
+
+# = THE OLD INSTALL JOB: the external easyvm reusable stage (qemu + easyvm daemon). =============
+# Still used by the legs not yet migrated (arch desktops, BSD, nixos, wasm, wamr).
+INSTALL_LEGACY = '''  install:
     needs: prepare
     if: |
       always() && inputs.only != 'prepare' &&
@@ -392,6 +397,82 @@ jobs:
           }}
         ]
 '''
+
+# = THE EASYEMU INSTALL JOB: boot this leg with easyemu instead of qemu + easyvm daemon. =========
+# It runs the SAME walkthrough (`prepare/<artifact>/walkthrough.py`) through `.github/easyemu_run.py`,
+# which injects `EasyemuVM` for the easyvm client's `AsyncEasyVM`. The reverse agent is accepted by
+# `easyemu serve --agent-listen 172.30.0.1:47590` over a real host TAP on a bridge with 172.30.0.1/24
+# (the guest bakes a static 172.30.0.2/24 + `easyvm-agent -connect 172.30.0.1:47590`). NO qemu, NO
+# easyvm daemon. The container needs NET_ADMIN + /dev/kvm + /dev/net/tun; iproute2/zstd are installed.
+INSTALL_EASYEMU = '''  install:
+    needs: prepare
+    if: |
+      always() && inputs.only != 'prepare' &&
+      (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: {install_timeout}
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{{{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}}}
+      credentials:
+        username: ${{{{ github.actor }}}}
+        password: ${{{{ secrets.GITHUB_TOKEN }}}}
+      options: --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/kvm --device /dev/net/tun
+    env:
+      EASYVM_WORK: ${{{{ github.workspace }}}}
+      EASYVM_DAEMON_WORK: ${{{{ github.workspace }}}}
+      EASYVM_HTTP: http://127.0.0.1:18080
+      EASYEMU_BIN: /usr/local/bin/easyemu
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain (ip for the shim, zstd for disks)
+        run: |
+          set -eu
+          need=""
+          command -v ip >/dev/null 2>&1 || need="$need iproute2"
+          command -v zstd >/dev/null 2>&1 || need="$need zstd"
+          [ -z "$need" ] || (apt-get update -qq && apt-get install -y -qq --no-install-recommends $need >/dev/null)
+          python3 -c "import os,fcntl; fd=os.open('/dev/kvm',os.O_RDWR); print('KVM api', fcntl.ioctl(fd,0xAE00,0)); os.close(fd)"
+          ip link add dev ee-probe type bridge && ip link del ee-probe && echo "NET_ADMIN ok"
+      - name: fetch newest easyemu static binary
+        env:
+          GH_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}
+        run: |
+          set -eu
+          run=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/easydev-org/easyemu/actions/runs?per_page=20" | python3 -c "import sys,json;d=json.load(sys.stdin);print(next(r['id'] for r in d['workflow_runs'] if r['name']=='build' and r['conclusion']=='success'))")
+          aid=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/easydev-org/easyemu/actions/runs/$run/artifacts" | python3 -c "import sys,json;print(json.load(sys.stdin)['artifacts'][0]['id'])")
+          mkdir -p /tmp/ee && cd /tmp/ee
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/easydev-org/easyemu/actions/artifacts/$aid/zip" -o a.zip
+          python3 -c "import zipfile;zipfile.ZipFile('a.zip').extractall('.')"
+          install -m755 "$(find /tmp/ee -type f -name easyemu | head -1)" /usr/local/bin/easyemu
+      - name: pull this leg's published files from ghcr
+        env:
+          GITHUB_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}
+        run: python3 .github/easyemu_pull.py --work "$EASYVM_WORK" --tags {pull_tags} --keep-zst
+      - name: boot on easyemu (this leg's unchanged walkthrough)
+        run: |
+          set -eu; set -o pipefail
+          python3 .github/easyemu_run.py "prepare/{artifact}/walkthrough.py" \\
+            --work "$EASYVM_WORK" --daemon http://127.0.0.1:18080 --easyemu /usr/local/bin/easyemu 2>&1 | tee "$EASYVM_WORK/boot.log"
+      - name: (always) guest serial tail
+        if: always()
+        run: tail -60 "$EASYVM_WORK/console.log" 2>/dev/null || echo "(no console.log)"
+      - name: summary
+        if: always()
+        run: |
+          {{
+            echo "## {artifact} on easyemu"
+            echo '```'
+            grep -E "agent .*status=|console said|unpacked|boot the microvm|Traceback|Error|PASS|FAIL|assert" "$EASYVM_WORK/boot.log" 2>/dev/null | tail -30 || true
+            echo '```'
+          }} >> "$GITHUB_STEP_SUMMARY"
+'''
+
+# = THE MIGRATED LEGS ==================================================================
+# Which artifacts boot with EASYEMU instead of qemu + easyvm daemon. Only the ones MEASURED green on
+# easyemu master 8ff221a (run 474411xxxx): the mainstream Linux family + unikraft (console-only).
+# NOT here yet: arch desktops (untested), freebsd/netbsd (easyemu#7 virtio-net hang), nixos (agent
+# does not connect), wasm (32-bit PVH ELF), wamr (multiboot initrd). They keep INSTALL_LEGACY.
+EASYEMU_OK = {"alpine", "debian", "fedora", "opensuse", "ubuntu", "void", "void-musl", "unikraft"}
 
 
 def tag_for(artifact: str, filename: str) -> str:
@@ -620,6 +701,18 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
     # the stage's magic-number guard only globs `*.raw`/`*.qcow2`, so naming it `arch.raw.zst` keeps
     # that guard from firing on a file the walkthrough is about to decompress itself.
     assets = ", ".join('"%s": "%s"' % (f, t) for t, f in all_tags)
+    # WHICH INSTALL JOB: easyemu for the migrated (MEASURED-green) legs, the legacy easyvm stage for
+    # the rest. `pull_tags` is what the easyemu puller fetches (the same ghcr tags as `assets`).
+    if distro in EASYEMU_OK:
+        pull_tags = " ".join(t for t, _f in all_tags)
+        install_job = INSTALL_EASYEMU.format(
+            artifact=artifact, install_timeout=(60 if distro == "nixos" else 45),
+            pull_tags=pull_tags)
+    else:
+        install_job = INSTALL_LEGACY.format(
+            artifact=artifact, daemon_tag=DAEMON_IMAGE_TAG, disk_gb="12",
+            install_timeout=(60 if distro == "nixos" else 45),
+            assets="{" + assets + "}")
     (pathlib.Path(".github/workflows") / (artifact + ".yml")).write_text(WORKFLOW.format(
         artifact=artifact, build_line=("%s %s" % (build_script, build_line.replace("`", ""))).strip(),
         assert_what=walk_shape,
@@ -630,6 +723,7 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
         daemon_services=daemon_services, build_command=build_command,
         prepare_options=prepare_options,
         daemon_tag=DAEMON_IMAGE_TAG,
+        install_job=install_job,
     ))
     print("WROTE prepare/%-28s %d file(s) -> %d tag(s)" % (artifact, len(files), len(outputs)))
 
