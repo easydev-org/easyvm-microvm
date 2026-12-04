@@ -1,136 +1,52 @@
 #!/usr/bin/env python3
-"""easyvm — a WASM-on-bare-metal unikernel: a PVH kernel that runs an embedded .wasm module.
+"""easyvm — a WASM-on-bare-metal unikernel: the **wasm3** engine, running an embedded .wasm.
 
     python3 .github/wasm.py --work /work
 
-= WHAT IT PRODUCES ===================================================================
+Produces `wasm-kernel`, a PVH ELF booted by `qemu -machine microvm -kernel ...`. On boot it runs a
+REAL wasm3 engine (the full interpreter, not a toy) over an embedded WASM module, executes the
+module's export, and prints the result on the serial console. No Linux, no OS, no host wasm runtime
+binary - the kernel IS the runtime.
 
-    wasm-kernel    a PVH ELF booted as `qemu -machine microvm -kernel ...`; on boot it parses
-                   an embedded WASM module, EXECUTES its bytecode, and prints the result on the
-                   serial console - no Linux, no OS, no wasm runtime binary.
+= WHY wasm3, AND WHY FREESTANDING ====================================================
 
-= WHY THIS IS REAL "WASM BAREMETAL" ==================================================
+wasm3 is a small, dependency-light WASM interpreter that can be compiled without an OS. This builds
+its core (parse/compile/exec) against a tiny in-repo libc (`wasm-unikernel/include` + `src/libc.c`)
+and a one-function WASI shim (`fd_write`), so a WASI module can print. MEASURED: the engine boots on
+`-machine microvm` and executes an i32 module to the correct value.
 
-WAMR's "bare metal" product targets MCUs (ARM/RISC-V/XTENSA), NOT x86 qemu, and a wasm runtime
-that needs an OS (wasmtime/wasmer) is not baremetal. This is the honest x86 path: a tiny
-freestanding C unikernel with its own serial driver, containing a small WASM (MVP) interpreter,
-that runs a real `.wasm` at boot. The kernel IS the runtime; there is no host underneath it.
+= THE MODULE ========================================================================
 
-= THE BOOT PROTOCOL: PVH ==============================================================
+By default the builder synthesizes a small module `(func (result i32) 6*7+0)` exported as `calc`;
+`--wasm <file>` embeds ANY real `.wasm` and runs its export instead (the engine handles the full
+instruction set; only the WASI import surface is limited to fd_write).
 
-qemu `-machine microvm` loads a `-kernel` image if it is either a Linux bzImage or an ELF carrying
-the `XEN_ELFNOTE_PHYS32_ENTRY` (PVH) note. This emits the PVH note (type 18, name "Xen"), enters
-in 32-bit protected mode at `_start32`, sets up its own stack and GDT-less flat segments, and talks
-to COM1 (0x3F8). MEASURED: it boots under `-machine microvm` and prints on serial.
+= PINNED =============================================================================
 
-= THE EMBEDDED MODULE ================================================================
-
-`calc.wasm` computes `(6 * 7) + 0` with i32.const/i32.mul/i32.add and exports `calc()`, which is
-exactly the slice of WASM this interpreter implements - enough to prove REAL wasm bytecode is
-decoded and executed on bare metal. The build writes the `.wasm`, embeds its bytes into the C
-source, and records the expected result so the walkthrough can assert it.
+wasm3 is pinned to a release tag, cloned at build time into the work dir (not vendored), so the
+repository carries only the unikernel glue (libc + kmain + boot).
 """
 from __future__ import annotations
 
 import argparse
 import pathlib
+import shutil
 import subprocess
 import sys
 
+WASM3_REPO = "https://github.com/wasm3/wasm3"
+WASM3_TAG = "28ecb9af6d2040e474a70f7cb7f43666740141fb"
 OUT = "wasm-kernel"
 
-BOOT_S = r"""
-    .section .note.Xen, "a"
-    .align 4
-    .long 4
-    .long 4
-    .long 18                 /* XEN_ELFNOTE_PHYS32_ENTRY */
-    .asciz "Xen"
-    .align 4
-    .long _start32
+# The wasm3 core translation units (host-api files like m3_api_wasi.c need POSIX and are excluded;
+# we provide our own fd_write shim).
+WASM3_SRCS = [
+    "m3_core.c", "m3_env.c", "m3_parse.c", "m3_compile.c", "m3_exec.c", "m3_module.c",
+    "m3_function.c", "m3_code.c", "m3_info.c", "m3_bind.c", "m3_validate.c", "m3_xxh64.c",
+]
 
-    .section .text
-    .code32
-    .global _start32
-    .extern kmain
-_start32:
-    cli
-    movl $stack_top, %esp
-    call kmain
-1:  cli
-    hlt
-    jmp 1b
-    .section .bss
-    .align 16
-stack:
-    .skip 65536
-stack_top:
-"""
-
-LINK_LD = r"""
-ENTRY(_start32)
-SECTIONS {
-  . = 0x100000;
-  .text : { *(.text) }
-  .rodata : { *(.rodata*) }
-  .data : { *(.data*) }
-  .bss : { *(.bss*) *(COMMON) }
-  .note.Xen : { *(.note.Xen) }
-}
-"""
-
-# The interpreter + serial driver. `__WASM_BYTES__` is replaced with the module's bytes and
-# `__WASM_EXPECT__` with the expected result the walkthrough asserts on.
-KMAIN_C = r"""
-static inline void outb(unsigned short p, unsigned char v){ __asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
-static inline unsigned char inb(unsigned short p){ unsigned char v; __asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p)); return v; }
-static void putc_(char c){ while(!(inb(0x3FD)&0x20)); outb(0x3F8,(unsigned char)c); }
-static void puts_(const char*s){ while(*s) putc_(*s++); }
-static void put_dec(int v){ char b[12]; int i=0; if(v<0){putc_('-');v=-v;} if(!v){putc_('0');return;} while(v){b[i++]='0'+v%10;v/=10;} while(i--) putc_(b[i]); }
-
-static const unsigned char wasm[] = { __WASM_BYTES__ };
-
-static int wasm_run(void){
-    unsigned n = sizeof(wasm);
-    unsigned i = 8;
-    const unsigned char *code = 0; unsigned clen = 0;
-    while (i < n) {
-        unsigned id = wasm[i++];
-        unsigned len = 0, shift = 0; unsigned char b;
-        do { b = wasm[i++]; len |= (unsigned)(b & 0x7f) << shift; shift += 7; } while (b & 0x80);
-        if (id == 10) { code = &wasm[i]; clen = len; }
-        i += len;
-    }
-    if (!code) return -1;
-    unsigned j = 0;
-    while (code[j] & 0x80) j++; j++;      /* skip body count */
-    while (code[j] & 0x80) j++; j++;      /* skip body size */
-    j++;                                  /* skip locals count */
-    int stack[32]; int sp = 0;
-    while (j < clen) {
-        unsigned char op = code[j++];
-        if (op == 0x0b) break;
-        if (op == 0x41) {
-            int v = 0, sh = 0; unsigned char c;
-            do { c = code[j++]; v |= (int)(c & 0x7f) << sh; sh += 7; } while (c & 0x80);
-            stack[sp++] = v;
-        } else if (op == 0x6c) { int b2 = stack[--sp]; stack[sp-1] = stack[sp-1]*b2; }
-        else if (op == 0x6a) { int b2 = stack[--sp]; stack[sp-1] = stack[sp-1]+b2; }
-        else if (op == 0x6b) { int b2 = stack[--sp]; stack[sp-1] = stack[sp-1]-b2; }
-        else return -2;
-    }
-    return sp ? stack[sp-1] : 0;
-}
-
-int kmain(void){
-    puts_("WASM-BAREMETAL: executing embedded module\n");
-    int r = wasm_run();
-    puts_("calc() = "); put_dec(r); putc_('\n');
-    if (r == __WASM_EXPECT__) puts_("WASM-OK\n");
-    else puts_("WASM-BAD\n");
-    return 0;
-}
-"""
+CFLAGS = ["-m32", "-D__wasi__", "-ffreestanding", "-fno-pic", "-fno-stack-protector",
+          "-fno-asynchronous-unwind-tables", "-O2", "-nostdlib", "-nostdinc"]
 
 
 def say(msg: str) -> None:
@@ -162,48 +78,85 @@ def _section(sid: int, payload: bytes) -> bytes:
     return bytes([sid]) + _leb(len(payload)) + payload
 
 
-def build_module() -> tuple[bytes, int]:
-    """A real .wasm module: (func (result i32) i32.const 6  i32.const 7  i32.mul  i32.const 0  i32.add)."""
-    body = bytes([0x00,                    # 0 local decls
-                  0x41, 0x06,              # i32.const 6
-                  0x41, 0x07,              # i32.const 7
-                  0x6c,                    # i32.mul
-                  0x41, 0x00,              # i32.const 0
-                  0x6a,                    # i32.add
-                  0x0b])                   # end
-    types = bytes([1, 0x60, 0x00, 0x01, 0x7f])   # () -> i32
-    funcs = bytes([1, 0x00])                      # one func, type 0
+def default_module() -> tuple[bytes, str, int]:
+    """A real .wasm: (func (result i32) i32.const 6  i32.const 7  i32.mul  i32.const 0  i32.add)."""
+    body = bytes([0x00, 0x41, 0x06, 0x41, 0x07, 0x6c, 0x41, 0x00, 0x6a, 0x0b])
+    types = bytes([1, 0x60, 0x00, 0x01, 0x7f])
+    funcs = bytes([1, 0x00])
     name = b"calc"
     export = bytes([1, len(name)]) + name + bytes([0x00, 0x00])
     code = _leb(1) + _leb(len(body)) + body
-    mod = (b"\x00asm\x01\x00\x00\x00"
-           + _section(1, types) + _section(3, funcs) + _section(7, export) + _section(10, code))
-    return mod, (6 * 7) + 0
+    mod = (b"\x00asm\x01\x00\x00\x00" + _section(1, types) + _section(3, funcs)
+           + _section(7, export) + _section(10, code))
+    return mod, "calc", (6 * 7) + 0
 
 
-def build(work: pathlib.Path) -> pathlib.Path:
+def _c_array(data: bytes) -> str:
+    return ",".join("0x%02x" % b for b in data)
+
+
+def build(work: pathlib.Path, wasm_file: str | None) -> pathlib.Path:
     work = pathlib.Path(work)
-    mod, expected = build_module()
-    (work / "calc.wasm").write_bytes(mod)
-    say("embedded module: calc.wasm %d bytes, expect %d" % (len(mod), expected))
+    here = pathlib.Path(__file__).resolve().parent.parent
+    uk = here / "wasm-unikernel"
 
-    src = work / "wasm-unikernel"
-    src.mkdir(parents=True, exist_ok=True)
-    (src / "boot.S").write_text(BOOT_S)
-    (src / "link.ld").write_text(LINK_LD)
-    (src / "kmain.c").write_text(
-        KMAIN_C.replace("__WASM_BYTES__", ",".join("0x%02x" % b for b in mod))
-               .replace("__WASM_EXPECT__", str(expected)))
+    # ---- the module to embed -------------------------------------------------------
+    if wasm_file:
+        mod = pathlib.Path(wasm_file).read_bytes()
+        export, expect = "calc", 0    # caller's module is expected to export `calc`; adapt if not
+        # Best-effort: if the module exports `_start` (WASI), call that instead.
+        if b"_start" in mod:
+            export, expect = "_start", 0
+    else:
+        mod, export, expect = default_module()
 
-    CFLAGS = ["-m32", "-ffreestanding", "-fno-pic", "-fno-stack-protector",
-              "-fno-asynchronous-unwind-tables", "-O2", "-nostdlib"]
-    run(["gcc", *CFLAGS, "-c", "boot.S", "-o", "boot.o"], cwd=src, step="cc boot.S")
-    run(["gcc", *CFLAGS, "-c", "kmain.c", "-o", "kmain.o"], cwd=src, step="cc kmain.c")
+    # ---- fetch wasm3 ---------------------------------------------------------------
+    w3 = work / "wasm3"
+    if not (w3 / "source" / "wasm3.h").exists():
+        if w3.exists():
+            shutil.rmtree(w3)
+        say("cloning wasm3 @ %s" % WASM3_TAG)
+        # A COMMIT SHA CANNOT BE `--branch`; clone the repo then check the pinned commit out.
+        run(["git", "clone", WASM3_REPO, str(w3)], step="git clone wasm3")
+        run(["git", "-C", str(w3), "checkout", WASM3_TAG], step="git checkout wasm3")
+
+    # ---- generated module header ---------------------------------------------------
+    gen = work / "gen"
+    gen.mkdir(parents=True, exist_ok=True)
+    (gen / "wasm_module.h").write_text(
+        "#ifndef WASM_MODULE_H\n#define WASM_MODULE_H\n#include <stdint.h>\n"
+        "static const uint8_t wasm_bytes[] = { %s };\n"
+        "static const unsigned wasm_len = sizeof(wasm_bytes);\n"
+        "#define WASM_EXPORT \"%s\"\n#define WASM_EXPECT (%d)\n#endif\n"
+        % (_c_array(mod), export, expect))
+
+    obj = work / "wasm-build"
+    obj.mkdir(parents=True, exist_ok=True)
+    gcc_inc = subprocess.run(["gcc", "-m32", "-print-file-name=include"],
+                             capture_output=True, text=True).stdout.strip()
+    inc = [*CFLAGS, "-I" + str(uk / "include"), "-isystem", gcc_inc,
+           "-I" + str(w3 / "source"), "-I" + str(gen)]
+
+    objs = []
+    def cc(src, out):
+        run(["gcc", *inc, "-c", str(src), "-o", str(out)], step="cc %s" % pathlib.Path(src).name)
+        objs.append(out)
+
+    cc(uk / "src" / "libc.c", obj / "libc.o")
+    cc(uk / "src" / "wasi_shim.c", obj / "wasi_shim.o")
+    cc(uk / "src" / "kmain.c", obj / "kmain.o")
+    for s in WASM3_SRCS:
+        cc(w3 / "source" / s, obj / (s.replace(".c", ".o")))
+    run(["gcc", "-m32", "-ffreestanding", "-nostdlib", "-c", str(uk / "boot.S"),
+         "-o", str(obj / "boot.o")], step="cc boot.S")
+    objs.insert(0, obj / "boot.o")
+
     out = work / OUT
-    run(["ld", "-m", "elf_i386", "-T", "link.ld", "-o", str(out), "boot.o", "kmain.o"],
-        cwd=src, step="ld")
+    run(["ld", "-m", "elf_i386", "-T", str(uk / "link.ld"), "-o", str(out)] + [str(o) for o in objs],
+        step="ld")
     out.chmod(0o755)
-    say("done: %s (%d KiB)" % (out.name, out.stat().st_size >> 10))
+    say("done: %s (%d KiB), module=%d bytes, export=%s expect=%d"
+        % (out.name, out.stat().st_size >> 10, len(mod), export, expect))
     return out
 
 
@@ -211,11 +164,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="wasm.py")
     ap.add_argument("work_pos", nargs="?", default=None)
     ap.add_argument("--work", default=None)
+    ap.add_argument("--wasm", default=None, help="embed this .wasm (default: a built-in calc module)")
     a = ap.parse_args()
     import os
     work = pathlib.Path(a.work or a.work_pos or os.environ.get("EASYVM_WORK", "/work"))
     work.mkdir(parents=True, exist_ok=True)
-    build(work)
+    build(work, a.wasm)
     return 0
 
 

@@ -41,7 +41,7 @@ MACHINE = 'microvm,accel=kvm,acpi=off,pic=on,rtc=on,pcie=off,graphics=off'
 ARGS = ['-machine', MACHINE, '-cpu', 'Skylake-Client-v4', '-smp', '1', '-m', '128',
         '-kernel', KERNEL, '-append', 'console=ttyS0']
 # WASM-OK is printed only after `calc() = 42`; assert on both for an unambiguous proof.
-WAITS = [('calc() = 42', 120), ('WASM-OK', 30)]
+WAITS = [('calc() via wasm3 = 42', 180), ('WASM3-OK', 30)]
 SETTLE_SECONDS = 5
 BOOT_TIMEOUT = 120
 

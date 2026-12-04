@@ -517,7 +517,7 @@ def emit(artifact: str, distro: str, variant: tuple[str, str] | None,
             "        run: |\n"
             "          set -eu\n"
             "          apt-get update\n"
-            "          apt-get install -y --no-install-recommends gcc make binutils libc6-dev flex bison\n"
+            "          apt-get install -y --no-install-recommends gcc make binutils libc6-dev flex bison gcc-multilib\n"
         ) + extra
     # THE PREPARE STEP CONTAINER NEEDS KVM + THE DOCKER SOCKET when the builder runs easyfsmod (a
     # `docker run --device /dev/kvm easyfsmod:<os>` appliance). Non-booting legs keep plain NET_RAW.
