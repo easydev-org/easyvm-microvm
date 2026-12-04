@@ -38,27 +38,52 @@ def write_cfg(path: pathlib.Path, text: str) -> pathlib.Path:
 
 def boot(easyemu: str, cfg: pathlib.Path, console: pathlib.Path, marker: str,
          timeout: int = 90) -> bool:
-    """Run easyemu one-shot; read the serial log; PASS iff `marker` appears."""
+    """Launch easyemu, poll the serial log for `marker` until `timeout`, then stop it.
+
+    A microvm runs UNTIL HALT, so `easyemu run` never returns on a healthy guest - it must be
+    terminated. That also means `subprocess.run(capture_output=True)` loses everything on timeout,
+    so we Popen without capture (easyemu's own INFO lines go to the job log) and read the serial
+    FILE, which is the source of truth. Any console bytes seen are dumped on failure.
+    """
     try:
         console.unlink()
     except FileNotFoundError:
         pass
-    say("boot %s (timeout %ds)" % (cfg.name, timeout))
+    console.parent.mkdir(parents=True, exist_ok=True)
+    say("boot %s (poll serial up to %ds)" % (cfg.name, timeout))
+    proc = subprocess.Popen([easyemu, "run", "--config", str(cfg)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    import time
+    deadline = time.monotonic() + timeout
     try:
-        r = subprocess.run([easyemu, "run", "--config", str(cfg)],
-                           capture_output=True, text=True, timeout=timeout)
-        out = (r.stdout + r.stderr).strip().splitlines()[-6:]
-    except subprocess.TimeoutExpired:
-        out = ["(timed out - expected: a microvm runs until halt)"]
-    for line in out:
-        say("   | %s" % line)
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:      # exited early (e.g. kernel load error)
+                break
+            if console.exists():
+                try:
+                    if marker in console.read_text(errors="replace"):
+                        break
+                except Exception:
+                    pass
+            time.sleep(1.0)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
     text = console.read_text(errors="replace") if console.exists() else ""
     ok = marker in text
-    say("   %s: marker %r %s" % ("PASS" if ok else "FAIL", marker, "found" if ok else "MISSING"))
+    say("   %s: marker %r %s (console %d bytes, exit %s)"
+        % ("PASS" if ok else "FAIL", marker, "found" if ok else "MISSING",
+           len(text), proc.returncode))
     if not ok:
-        tail = [l for l in text.splitlines() if l.strip()][-25:]
-        for line in tail:
+        lines = [l for l in text.splitlines() if l.strip()]
+        for line in lines[-30:]:
             say("   console| %s" % line)
+        if not lines:
+            say("   console| (EMPTY - guest produced no serial output)")
     return ok
 
 
