@@ -48,7 +48,8 @@ def _need(v, msg):
 def parse_qemu_argv(args: list[str]) -> dict:
     """Turn the walks' qemu argv into structured fields for an easyemu MachineConfig."""
     f = {"kernel": None, "initrd": None, "cmdline": None, "mem": 512, "smp": 1,
-         "disk": None, "acpi": True, "tap": None, "mac": None, "vnc": None, "display": False}
+         "disk": None, "acpi": True, "tap": None, "mac": None, "vnc": None, "display": False,
+         "has_nic": False}
     i = 0
     while i < len(args):
         a = args[i]
@@ -88,6 +89,7 @@ def parse_qemu_argv(args: list[str]) -> dict:
         if a == "-device":
             spec = nxt or ""
             if "virtio-net" in spec:
+                f["has_nic"] = True
                 for kv in spec.split(","):
                     if kv.startswith("mac="): f["mac"] = kv[4:]
             if "virtio-gpu" in spec or "virtio-vga" in spec:
@@ -220,12 +222,13 @@ class EasyemuVM:
         # argv names the tap (e.g. ifname=qemutap0); create that exact interface on our bridge (which
         # carries 172.30.0.1) so the baked static 172.30.0.2/24 guest can dial out and be accepted.
         # EASYEMU_NO_TAP=1 skips net entirely (diagnosis: does a guest boot without the TAP?).
-        if os.environ.get("EASYEMU_NO_TAP") == "1":
-            f["tap"] = None
-        else:
+        want_net = f.get("has_nic") and os.environ.get("EASYEMU_NO_TAP") != "1"
+        if want_net:
             net_up(f["tap"] or TAP)
             self._net = True
             f["tap"] = f["tap"] or TAP
+        else:
+            f["tap"] = None
         cfg = self.work / "machine.toml"
         serial = self.work / "console.log"
         cfg.write_text(toml_config(f, work_dir=str(self.work / "run"), serial_log=str(serial)))
@@ -235,11 +238,11 @@ class EasyemuVM:
             pass
         self._stop_sync()
         log = open(self.work / "serve.log", "wb")
-        self._proc = subprocess.Popen(
-            [self.easyemu, "serve", "--config", str(cfg),
-             "--listen", self.base.replace("http://", ""),
-             "--agent-listen", self.agent_listen],
-            stdout=log, stderr=subprocess.STDOUT)
+        argv = [self.easyemu, "serve", "--config", str(cfg),
+                "--listen", self.base.replace("http://", "")]
+        if self._net:
+            argv += ["--agent-listen", self.agent_listen]
+        self._proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
         self._proc._log = log  # keep the handle
         return self._wait_up_sync(time.monotonic() + timeout)
 

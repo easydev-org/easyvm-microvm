@@ -75,6 +75,9 @@ jobs:
             nixos) assets="microvm-bzImage rootfs-nixos-minimal-disk" ;;
             freebsd) assets="freebsd-kern.bin rootfs-freebsd-minimal-disk" ;;
             netbsd) assets="rootfs-netbsd-minimal-MICROVM rootfs-netbsd-minimal-disk" ;;
+            unikraft) assets="rootfs-unikraft-minimal-kernel" ;;
+            wasm) assets="rootfs-wasm-minimal-kernel" ;;
+            wamr) assets="rootfs-wamr-minimal-kernel rootfs-wamr-minimal-initrd.cpio" ;;
             *) echo "::error::unknown guest $GUEST"; exit 1 ;;
           esac
           python3 .github/easyemu_pull.py --work "$RUNNER_TEMP/ee" --tags $assets --keep-zst
