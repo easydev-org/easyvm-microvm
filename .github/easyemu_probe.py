@@ -108,7 +108,7 @@ def configs(work: pathlib.Path):
             acpi = true
             [[disks]]
             path = "{work}/alpine.raw"
-            overlay = true
+            overlay = false
         """),
 
         # 2) FREEBSD: ELF/PVH kernel + UFS root. acpi=off (BSD kernels use MP table), PVH rbx bias.
@@ -125,7 +125,7 @@ def configs(work: pathlib.Path):
             pvh_rbx_bias = 2147483648
             [[disks]]
             path = "{work}/freebsd.raw"
-            overlay = true
+            overlay = false
         """),
 
         # 3) NETBSD: ELF/PVH kernel. pvh_rbx_bias = 0 (NetBSD GENPVH reads the raw physical addr).
@@ -142,7 +142,7 @@ def configs(work: pathlib.Path):
             pvh_rbx_bias = 0
             [[disks]]
             path = "{work}/netbsd.raw"
-            overlay = true
+            overlay = false
         """),
 
         # 4) UNIKRAFT: a MULTIBOOT ELF. easyemu loads only bzImage and ELF/PVH - there is NO multiboot
@@ -172,7 +172,7 @@ def configs(work: pathlib.Path):
             input = true
             [[disks]]
             path = "{work}/alpine.raw"
-            overlay = true
+            overlay = false
             [display]
             vnc = "127.0.0.1:5900"
         """),
