@@ -87,6 +87,10 @@ jobs:
           python3 .github/easyemu_run.py "prepare/${GUEST}-minimal/walkthrough.py" \
             --work "$RUNNER_TEMP/ee" --daemon http://127.0.0.1:18080 \
             --easyemu /usr/local/bin/easyemu 2>&1 | tee "$RUNNER_TEMP/ee/boot.log"
+          echo "===== guest serial (console.log) ====="
+          tail -60 "$RUNNER_TEMP/ee/console.log" 2>/dev/null || echo "(none)"
+          echo "===== serve.log ====="
+          tail -20 "$RUNNER_TEMP/ee/serve.log" 2>/dev/null || echo "(none)"
 
       - name: summary
         if: always()
