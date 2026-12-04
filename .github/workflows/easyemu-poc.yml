@@ -60,8 +60,8 @@ jobs:
           set -eu
           # the PoC drives `ip` itself; allow it to add the bridge/tap without sudo by running the
           # python under sudo so CAP_NET_ADMIN is present, then it drops nothing else privileged.
-          sudo --preserve-env=PATH,RUST_LOG python3 .github/easyemu_poc.py \
-            --work "$RUNNER_TEMP/ee" --easyemu /usr/local/bin/easyemu 2>&1 | tee "$RUNNER_TEMP/ee/poc.log"
+          sudo --preserve-env=PATH,RUST_LOG python3 .github/easyemu_poc2.py \
+            --work "$RUNNER_TEMP/ee" --easyemu /usr/local/bin/easyemu 2>&1 | tee "$RUNNER_TEMP/ee/poc2.log"
 
       - name: summary
         if: always()
@@ -69,6 +69,6 @@ jobs:
           {
             echo "## easyemu PoC (alpine, end to end)"
             echo '```'
-            grep -E "poc: (STRONG CHECK|RESULT|state:|console:)" "$RUNNER_TEMP/ee/poc.log" 2>/dev/null || tail -40 "$RUNNER_TEMP/ee/poc.log" 2>/dev/null || true
+            grep -E "poc: (STRONG CHECK|RESULT|state:|console:)" "$RUNNER_TEMP/ee/poc2.log" 2>/dev/null || tail -40 "$RUNNER_TEMP/ee/poc2.log" 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
