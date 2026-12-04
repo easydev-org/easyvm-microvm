@@ -1,0 +1,74 @@
+name: easyemu-poc
+
+# END-TO-END PoC: prove easyemu replaces qemu+easyvm-daemon for ONE leg (alpine), including the
+# STRONG CHECK over the reverse agent channel. Runs on a KVM runner with /dev/net/tun + NET_ADMIN.
+#
+# It uses easyemu's NEW `serve --agent-listen <bridge-ip>:47590` (commit 8ff221a, fixes #5): the
+# listener accepts the connect-only easyvm-agent's outbound connection (the agent dials 172.30.0.1
+# at boot; the guest bakes a static 172.30.0.2/24). Then it runs `id -un; uname -srm` over that
+# channel - no sshd, no qemu-guest-agent, no listening port in the guest.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  poc:
+    # needs /dev/net/tun + CAP_NET_ADMIN for the bridge/tap, and /dev/kvm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: KVM + tun must be usable
+        run: |
+          set -eu
+          sudo chgrp "$(id -g)" /dev/kvm || true
+          sudo chmod 0660 /dev/kvm || true
+          python3 -c "import os,fcntl; fd=os.open('/dev/kvm',os.O_RDWR); print('KVM api', fcntl.ioctl(fd,0xAE00,0)); os.close(fd)"
+          ls -l /dev/net/tun
+          # CAP_NET_ADMIN: creating a bridge is the honest probe
+          sudo ip link add dev ee-probe type bridge && sudo ip link del ee-probe && echo "NET_ADMIN ok"
+          # let this user drive ip without sudo for the PoC
+          echo "KERNEL==\"tun\", GROUP=\"$(id -gn)\", MODE=\"0666\"" | sudo tee /etc/udev/rules.d/99-tun.rules >/dev/null || true
+          sudo chmod 0666 /dev/net/tun || true
+
+      - name: fetch newest easyemu static binary (build artifact)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          run=$(gh api "repos/easydev-org/easyemu/actions/runs?per_page=20" \
+                 --jq '[.workflow_runs[]|select(.name=="build" and .conclusion=="success")][0].id')
+          echo "easyemu build run: $run"
+          gh run download "$run" -R easydev-org/easyemu -D /tmp/ee
+          bin=$(find /tmp/ee -type f -name easyemu | head -1)
+          sudo install -m755 "$bin" /usr/local/bin/easyemu
+          easyemu 2>&1 | head -3 || true
+          strings /usr/local/bin/easyemu | grep -q -- "--agent-listen" && echo "has --agent-listen" || echo "WARNING: no --agent-listen in this build"
+
+      - name: pull alpine guest (+ shared kernel) from ghcr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/easyemu_pull.py --work "$RUNNER_TEMP/ee" --guest linux
+
+      - name: run the PoC (boot + reverse-agent strong check)
+        run: |
+          set -eu
+          # the PoC drives `ip` itself; allow it to add the bridge/tap without sudo by running the
+          # python under sudo so CAP_NET_ADMIN is present, then it drops nothing else privileged.
+          sudo --preserve-env=PATH,RUST_LOG python3 .github/easyemu_poc.py \
+            --work "$RUNNER_TEMP/ee" --easyemu /usr/local/bin/easyemu 2>&1 | tee "$RUNNER_TEMP/ee/poc.log"
+
+      - name: summary
+        if: always()
+        run: |
+          {
+            echo "## easyemu PoC (alpine, end to end)"
+            echo '```'
+            grep -E "poc: (STRONG CHECK|RESULT|state:|console:)" "$RUNNER_TEMP/ee/poc.log" 2>/dev/null || tail -40 "$RUNNER_TEMP/ee/poc.log" 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
