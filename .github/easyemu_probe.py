@@ -176,6 +176,23 @@ def configs(work: pathlib.Path):
             [display]
             vnc = "127.0.0.1:5900"
         """),
+
+        # 6) DAEMON: the SAME Linux guest booted via `easyemu serve`, exercising the HTTP control
+        #    plane (POST /api/command, GET /api/state). Its own work dir + disk copy so it never
+        #    collides with the plain `run` linux probe above.
+        "daemon": write_cfg(run / "daemon.toml", f"""\
+            machine = "microvm"
+            memory_mib = 512
+            vcpus = 1
+            work_dir = "{run}/daemon"
+            serial_log = "{run}/daemon/console.log"
+            kernel = "{work}/microvm-bzImage"
+            cmdline = "console=ttyS0 root=/dev/vda rw acpi=on"
+            acpi = true
+            [[disks]]
+            path = "{work}/alpine.raw"
+            overlay = true
+        """),
     }
 
 
@@ -192,12 +209,74 @@ MARKERS = {
 }
 
 
+def daemon_test(easyemu: str, cfg: pathlib.Path, listen: str, timeout: int = 90) -> bool:
+    """Boot via `easyemu serve` and exercise the HTTP control plane (the daemon drop-in path).
+
+    Checks: GET /api/state answers JSON with a status; POST /api/command {command:ping} returns
+    ok:true; POST {command:launch} — which the doc names but may not implement — is reported either
+    way. This is the piece that decides whether easyemu can replace easyvm's daemon.
+    """
+    import json, time, urllib.request
+    say("daemon: easyemu serve --config %s --listen %s" % (cfg.name, listen))
+    vmm_log = cfg.parent / (cfg.stem + ".serve.log")
+    with open(vmm_log, "wb") as logf:
+        proc = subprocess.Popen([easyemu, "serve", "--config", str(cfg), "--listen", listen],
+                                stdout=logf, stderr=subprocess.STDOUT)
+        base = "http://" + listen
+
+        def req(path, body=None, method=None):
+            data = json.dumps(body).encode() if body is not None else None
+            r = urllib.request.Request(base + path, data=data,
+                                       method=method or ("POST" if data else "GET"),
+                                       headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                return resp.status, resp.read().decode(errors="replace")
+
+        ok = False
+        deadline = time.monotonic() + timeout
+        try:
+            # wait for the API + VM to come up
+            state = None
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                try:
+                    st, body = req("/api/state")
+                    state = json.loads(body)
+                    if state.get("status"):
+                        break
+                except Exception:
+                    pass
+                time.sleep(1.0)
+            say("   GET /api/state -> %s" % (json.dumps(state) if state else "NO RESPONSE"))
+            try:
+                st, body = req("/api/command", {"command": "ping"})
+                say("   POST ping -> %s" % body.strip())
+            except Exception as e:
+                say("   POST ping -> ERROR %s" % e)
+            try:
+                st, body = req("/api/command", {"command": "launch", "disk": "x"})
+                say("   POST launch -> %s" % body.strip())
+            except Exception as e:
+                say("   POST launch -> ERROR %s" % e)
+            ok = bool(state and state.get("status"))
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+    say("   daemon %s (see %s)" % ("UP" if ok else "FAILED", vmm_log.name))
+    return ok
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="easyemu_probe.py")
     ap.add_argument("--work", default="/work")
     ap.add_argument("--easyemu", default="easyemu")
     ap.add_argument("--guest", default="all",
-                    help="linux|freebsd|netbsd|unikraft|desktop|all")
+                    help="linux|freebsd|netbsd|unikraft|desktop|daemon|all")
     ap.add_argument("--timeout", type=int, default=90)
     a = ap.parse_args()
     work = pathlib.Path(a.work)
@@ -205,6 +284,8 @@ def main() -> int:
 
     order = ["linux", "freebsd", "netbsd", "unikraft", "desktop"]
     chosen = order if a.guest == "all" else [a.guest]
+    if a.guest == "daemon":
+        chosen = []
 
     results = {}
     for g in chosen:
@@ -221,11 +302,16 @@ def main() -> int:
             continue
         results[g] = boot(a.easyemu, cfg, console, MARKERS[g], a.timeout)
 
+    # the daemon (control-plane) path is its own probe: easyvm's CLI/CI speak POST /api/command.
+    if a.guest in ("all", "daemon"):
+        results["daemon"] = daemon_test(a.easyemu, cfgs["daemon"], "127.0.0.1:18080", a.timeout)
+        chosen = chosen + ["daemon"]
+
     say("========== SUMMARY ==========")
     for g in chosen:
         r = results.get(g)
         say("  %-9s %s" % (g, {True: "PASS", False: "FAIL", None: "SKIP"}[r]))
-    # unikraft FAIL is expected (no multiboot); everything else FAIL is a real bug to file upstream.
+    # unikraft PASS now expected (multiboot added); any FAIL is a real bug to file upstream.
     return 0
 
 

@@ -69,6 +69,7 @@ def main() -> int:
     GUEST_FILES = {
         "linux":    ["microvm-bzImage", "rootfs-alpine-minimal-disk"],
         "desktop":  ["microvm-bzImage"],   # reuses alpine.raw pulled by linux
+        "daemon":   ["microvm-bzImage", "rootfs-alpine-minimal-disk"],
         "freebsd":  ["freebsd-kern.bin", "rootfs-freebsd-minimal-disk"],
         "netbsd":   ["rootfs-netbsd-minimal-MICROVM", "rootfs-netbsd-minimal-disk"],
         "unikraft": ["rootfs-unikraft-minimal-kernel"],

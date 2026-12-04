@@ -77,5 +77,6 @@ jobs:
             grep -E "probe: +(PASS|FAIL|SKIP)|probe: +[a-z]+ +(PASS|FAIL|SKIP)" "$RUNNER_TEMP/ee/probe.log" 2>/dev/null \
               || tail -50 "$RUNNER_TEMP/ee/probe.log" 2>/dev/null || true
             echo '```'
-            echo "unikraft FAIL is EXPECTED (easyemu has no multiboot loader). Any other FAIL -> file an issue on easydev-org/easyemu."
+            echo "unikraft now uses easyemu's new multiboot loader (was a gap, fixed upstream); a"
+            echo "linux/desktop/daemon FAIL is a real bug to file on easydev-org/easyemu."
           } >> "$GITHUB_STEP_SUMMARY"
