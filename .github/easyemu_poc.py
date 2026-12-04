@@ -133,6 +133,7 @@ def main() -> int:
             return 2
 
     cfg = write_cfg(work)
+    (work / "run" / "alpine").mkdir(parents=True, exist_ok=True)
     console = work / "run" / "alpine" / "console.log"
     try:
         console.unlink()
