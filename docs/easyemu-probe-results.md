@@ -172,3 +172,19 @@ Remaining on legacy stage: freebsd, netbsd (easyemu#7), wasm (32-bit ELF), wamr 
 ## Final state
 9 legs on easyemu (8 Linux-ish + nixos + unikraft... = alpine/debian/fedora/opensuse/ubuntu/void/
 void-musl/nixos/unikraft). Legacy stage: freebsd, netbsd (#7), wasm (#8), wamr (#9).
+
+## Round with easyemu 9444fb7 (split irqchip default + #6/#8/#9 fixes)
+
+Re-ran all 13 guests on master `9444fb7`:
+
+| leg | result |
+|---|---|
+| alpine, debian, fedora, opensuse, ubuntu, void, void-musl, nixos | PASS (`agent status=0 root\nLinux 7.3.7 x86_64`) |
+| unikraft | PASS |
+| **wasm** | **PASS now** (`WASM3-OK`) — #8 (ELFCLASS32 PVH) fixed |
+| wamr | FAIL — initrd now works (#9 fixed), but WAMR gets **no argv** → iwasm prints usage (cmdline→argv gap); commented on #9 |
+| freebsd, netbsd | FAIL — #7 still; NetBSD now shows `virtio1: interrupting on -1` (virtio-net has NO GSI) then stalls; commented on #7 |
+
+So on the newest easyemu: **10 legs pass on easyemu** (8 Linux-family + nixos + unikraft + wasm = 11
+actually: alpine,debian,fedora,opensuse,ubuntu,void,void-musl,nixos,unikraft,wasm). Only wamr (argv)
+and the two BSDs (virtio-net IRQ -1) remain, both with precise upstream comments.
