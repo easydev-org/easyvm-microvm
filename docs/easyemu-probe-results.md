@@ -118,3 +118,26 @@ void-musl, unikraft`. The rest (arch desktops, freebsd, netbsd, nixos, wasm, wam
 Proof: `alpine-minimal.yml` (only=install) run 47446569668 —
 `console said 'vda'`, `agent (status=0 output='root\nLinux 7.3.7 x86_64')`. Prepare unchanged; install
 is easyemu. No qemu, no easyvm daemon.
+
+## Migration status (final for this pass)
+
+**On easyemu (formal workflows, easyemu install job):** alpine, debian, fedora, opensuse, ubuntu, void,
+void-musl, unikraft — 8 legs. Proven end-to-end: `alpine-minimal.yml` run 47446569668 and others show
+`agent (status=0 output='root\nLinux 7.3.7 x86_64')` with no qemu and no easyvm daemon.
+
+**Still on the legacy easyvm stage (blocked / not shipped):**
+- nixos — boots on easyemu and its agent starts (guest-easyemu run 47451174479 PASSED in 2:34), but a
+  formal run hit the 600 s agent budget (47451937016): intermittent boot/agent timing. Kept on the
+  legacy stage until tightened. NOTE: its earlier "failure" was largely the reverted `agent_path`; that
+  is fixed now.
+- freebsd, netbsd — easyemu#7 (virtio-net freezes BSD net probe).
+- wasm — easyemu rejects the 32-bit PVH ELF.
+- wamr — multiboot init fails (initrd/cpio not delivered to the multiboot kernel).
+
+Key infra fixes this pass:
+- repo `.git/config` had a STALE per-host proxy (`http.https://github.com/.proxy=172.18.249.215`) that
+  hung every git push/fetch; corrected to the mihomo IP — git push works again (no more API workaround).
+- the API-based commits had used a stale base_tree and REVERTED the walk `agent_path`; re-applied to all
+  11 walks via git. easyemu reads `agent_path` (issue #6).
+- easyemu_launch starts dnsmasq DHCP on the bridge when available (helps DHCP guests; static guests
+  unaffected).
