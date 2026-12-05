@@ -130,61 +130,27 @@ jobs:
     if: |
       always() && inputs.only != 'prepare' &&
       (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    container:
-      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-      options: --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/kvm --device /dev/net/tun
-    env:
-      EASYVM_WORK: ${{ github.workspace }}
-      EASYVM_DAEMON_WORK: ${{ github.workspace }}
-      EASYVM_HTTP: http://127.0.0.1:18080
-      EASYEMU_BIN: /usr/local/bin/easyemu
-    steps:
-      - uses: actions/checkout@v4
-      - name: toolchain (ip for the shim, zstd for disks)
-        run: |
-          set -eu
-          need=""
-          command -v ip >/dev/null 2>&1 || need="$need iproute2"
-          command -v zstd >/dev/null 2>&1 || need="$need zstd"
-          command -v dnsmasq >/dev/null 2>&1 || need="$need dnsmasq"
-          [ -z "$need" ] || (apt-get update -qq && apt-get install -y -qq --no-install-recommends $need >/dev/null)
-          python3 -c "import os,fcntl; fd=os.open('/dev/kvm',os.O_RDWR); print('KVM api', fcntl.ioctl(fd,0xAE00,0)); os.close(fd)"
-          ip link add dev ee-probe type bridge && ip link del ee-probe && echo "NET_ADMIN ok"
-      - name: fetch newest easyemu static binary
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -eu
-          run=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/easydev-org/easyemu/actions/runs?per_page=20" | python3 -c "import sys,json;d=json.load(sys.stdin);print(next(r['id'] for r in d['workflow_runs'] if r['name']=='build' and r['conclusion']=='success'))")
-          aid=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/easydev-org/easyemu/actions/runs/$run/artifacts" | python3 -c "import sys,json;print(json.load(sys.stdin)['artifacts'][0]['id'])")
-          mkdir -p /tmp/ee && cd /tmp/ee
-          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/easydev-org/easyemu/actions/artifacts/$aid/zip" -o a.zip
-          python3 -c "import zipfile;zipfile.ZipFile('a.zip').extractall('.')"
-          install -m755 "$(find /tmp/ee -type f -name easyemu | head -1)" /usr/local/bin/easyemu
-      - name: pull this leg's published files from ghcr
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 .github/easyemu_pull.py --work "$EASYVM_WORK" --tags microvm-bzImage rootfs-nixos-minimal-disk --keep-zst
-      - name: boot on easyemu (this leg's unchanged walkthrough)
-        run: |
-          set -eu; set -o pipefail
-          python3 .github/easyemu_run.py "prepare/nixos-minimal/walkthrough.py" \
-            --work "$EASYVM_WORK" --daemon http://127.0.0.1:18080 --easyemu /usr/local/bin/easyemu 2>&1 | tee "$EASYVM_WORK/boot.log"
-      - name: (always) guest serial tail
-        if: always()
-        run: tail -60 "$EASYVM_WORK/console.log" 2>/dev/null || echo "(no console.log)"
-      - name: summary
-        if: always()
-        run: |
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: 45be4b4
+      client_image_tag: v0.0.5
+      group: nixos-minimal
+      disks_repository: easydev-org/easyvm-microvm
+      disk_gb: "12"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
           {
-            echo "## nixos-minimal on easyemu"
-            echo '```'
-            grep -E "agent .*status=|console said|unpacked|boot the microvm|Traceback|Error|PASS|FAIL|assert" "$EASYVM_WORK/boot.log" 2>/dev/null | tail -30 || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+            "name": "nixos-minimal",
+            "script": "prepare/nixos-minimal/walkthrough.py",
+            "assets": {"microvm-bzImage": "microvm-bzImage", "nixos.raw.zst": "rootfs-nixos-minimal-disk"},
+            "pull": "",
+            "out": "",
+            "publish": "",
+            "seed": "",
+            "timeout": 60
+          }
+        ]
 

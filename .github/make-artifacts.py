@@ -473,7 +473,7 @@ INSTALL_EASYEMU = '''  install:
 # easyemu master 8ff221a (run 474411xxxx): the mainstream Linux family + unikraft (console-only).
 # NOT here yet: arch desktops (untested), freebsd/netbsd (easyemu#7 virtio-net hang), nixos (agent
 # does not connect), wasm (32-bit PVH ELF), wamr (multiboot initrd). They keep INSTALL_LEGACY.
-EASYEMU_OK = {"alpine", "debian", "fedora", "opensuse", "ubuntu", "void", "void-musl", "nixos", "unikraft"}
+EASYEMU_OK = {"alpine", "debian", "fedora", "opensuse", "ubuntu", "void", "void-musl", "unikraft"}
 
 
 def tag_for(artifact: str, filename: str) -> str:
