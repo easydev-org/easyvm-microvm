@@ -141,3 +141,19 @@ Key infra fixes this pass:
   11 walks via git. easyemu reads `agent_path` (issue #6).
 - easyemu_launch starts dnsmasq DHCP on the bridge when available (helps DHCP guests; static guests
   unaffected).
+
+## CORRECTION + nixos migrated (root cause: prepare/ is generated)
+
+The repeated "agent does not serve /" and nixos "600s" failures had ONE root cause misdiagnosed twice:
+`prepare/<artifact>/walkthrough.py` is **COPIED from `<distro>-microvm/steps/console.py`** by
+`make-artifacts.py` on every run. Editing `prepare/` was silently wiped by each regen (and the earlier
+"re-apply" loop skipped nixos). The fix is in the 10 SOURCE `console.py` templates (commit 6a758a0):
+`_agent_exec` sends `agent_path` (easyemu reads it; #6).
+
+With that in place, **nixos boots on easyemu in the formal workflow** too:
+`nixos-minimal.yml` (only=install) run 47455713690 — `agent (status=0 output='root\nLinux 7.3.7 x86_64')`.
+alpine re-confirmed after the regeneration (run 47456349686).
+
+### easyemu legs now (formal workflows, 9 total)
+alpine, debian, fedora, opensuse, ubuntu, void, void-musl, **nixos**, unikraft — all PASS on easyemu.
+Remaining on legacy stage: freebsd, netbsd (easyemu#7), wasm (32-bit ELF), wamr (multiboot initrd).
