@@ -171,7 +171,7 @@ async def _agent_exec(daemon_url, line, *, timeout=120.0):
     combined output as `output`.
     """
     import json as _json, urllib.request as _u
-    doc = {"command": "agent", "text": "/exec",
+    doc = {"command": "agent", "text": "/exec", "agent_path": "/exec",
            "agent_body": _json.dumps({"sh": line, "timeout": int(timeout)}),
            "timeout_sec": int(timeout)}
     req = _u.Request(daemon_url.rstrip("/") + "/api/command",
