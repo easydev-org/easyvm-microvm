@@ -157,3 +157,18 @@ alpine re-confirmed after the regeneration (run 47456349686).
 ### easyemu legs now (formal workflows, 9 total)
 alpine, debian, fedora, opensuse, ubuntu, void, void-musl, **nixos**, unikraft — all PASS on easyemu.
 Remaining on legacy stage: freebsd, netbsd (easyemu#7), wasm (32-bit ELF), wamr (multiboot initrd).
+
+## Remaining easyemu issues filed (with evidence)
+
+- **#7** virtio-net on virtio-mmio freezes BSD guests at net probe (FreeBSD at LAPIC, NetBSD at
+  "virtio1: network device"). Linux fine, no-net fine. Blocks freebsd/netbsd migration.
+- **#8** PVH path rejects 32-bit (ELFCLASS32) PVH kernels: `Elf(InvalidProgramHeaderSize)`; qemu boots
+  them. Blocks the wasm leg (our freestanding wasm3 unikernel is `-m32` + Xen PVH note).
+- **#9** Multiboot loader drops the initrd (no `mods[]`): Unikraft with a `.cpio` module fails init
+  (`-1`); qemu `-initrd` works. Blocks the wamr leg.
+- **#6** (open) `agent` command should also read the easyvm client's `text` field (we work around it by
+  sending `agent_path`).
+
+## Final state
+9 legs on easyemu (8 Linux-ish + nixos + unikraft... = alpine/debian/fedora/opensuse/ubuntu/void/
+void-musl/nixos/unikraft). Legacy stage: freebsd, netbsd (#7), wasm (#8), wamr (#9).
