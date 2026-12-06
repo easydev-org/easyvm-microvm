@@ -103,3 +103,23 @@ ENOTSUP for file-backed `MAP_SHARED`** ("Not supported yet"). Chromium's shared-
 
 The build/run recipe + all 8 fixes are reproducible (this doc). The elfloader boot itself, running real
 dynamic ELFs (and even Chrome's CLI), is solid.
+
+## Why does the "official verified" route have this problem? (answered)
+
+The official Unikraft Cloud **`chromium-cdp` example runs on `base-compat`**, which is Unikraft Cloud's
+own **binary-compat guest kernel** — `appelfloader` on the **`Telesto 0.16.x`** release line, built and
+maintained by Unikraft GmbH, not the stock open-source `app-elfloader` on `RELEASE-0.21.0` we cloned.
+Their kernel image already carries the fixes a browser needs; ours does not. The **open-source
+`unikraft/unikraft` still says (even on `staging`) "Writable shared mappings are not supported"** in
+`lib/vfscore/vma_file.c`. So the gap is real in OSS and closed in the Cloud runtime.
+
+We reproduced the gap and closed most of it LOCALLY (no upstream change, no issue), single-process mode:
+1. writable `MAP_SHARED` file region (4/8 bytes of shared state): map it PRIVATE when single-process —
+   patch `vma_file.c` to drop `UK_VMA_FILE_SHARED` for writable mappings.
+2. `prlimit64(RLIMIT_NPROC…)` returned EINVAL → return RLIM_INFINITY for unknown resources.
+After (1), the ENOTSUP mmap is GONE and Chromium runs ~2900 syscalls / 3.5 s into startup. It then
+faults inside the elfloader syscall path (rip in kernel text) — the next shim item to chase.
+
+So: the route IS real and works on the Cloud `base-compat`; on stock OSS elfloader it needs these local
+patches, of which we landed the two biggest. Remaining: one more elfloader fault (needs gdb), plus
+software rendering. Bounded, real work — not a config toggle.
