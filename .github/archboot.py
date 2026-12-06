@@ -561,6 +561,24 @@ def _desktop_install_script(desktop: str, packages: list[str], session: dict[str
     parts += [
         "systemctl disable session.service desktop.service 2>/dev/null || true",
         "groupadd -f tty; id -nG %s | grep -qw tty || usermod -aG tty %s" % (USER, USER),
+        # = WLRoots (qtile/labwc/wayfire/...) OPENS /dev/dri/card0 DIRECTLY ================
+        #
+        # MEASURED on arch-qtile-wayland: the walk's bar assertion read mean 0.0 because qtile's DRM
+        # backend never came up —
+        #
+        #     [libseat/backend/noop.c:57] Failed to open device: Permission denied
+        #     [backend/session/session.c:340] Failed to open device: '/dev/dri/card0': Permission denied
+        #     [backend/backend.c:245] Found 0 GPUs, cannot create backend
+        #
+        # `/dev/dri/card0` is `root:video 660`. Xorg (X11 desktops) gets the fd from systemd-logind,
+        # which grants it to the active seat session via a uaccess ACL; but a wlroots compositor with
+        # LIBSEAT_BACKEND=noop reads the device as the plain user, and `vmuser` was in `tty` only. So
+        # every wlroots session that opens the node itself (qtile here) failed while X11 worked. The
+        # `video` group is the standard grant for /dev/dri; `render` covers renderD128. Adding both is
+        # what a distribution's own `video` group is for and needs no logind timing.
+        "groupadd -f video; groupadd -f render; "
+        "id -nG %s | grep -qw video || usermod -aG video %s; "
+        "id -nG %s | grep -qw render || usermod -aG render %s" % (USER, USER, USER, USER),
         # = A TRANSIENT MIRROR FAILURE MUST NOT PUBLISH A HALF-INSTALLED DESKTOP ============
         #
         # MEASURED on deepin: `pacman -S deepin` answered `failed to retrieve some files` once (a
