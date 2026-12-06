@@ -109,6 +109,13 @@ jobs:
             --easyemu /usr/local/bin/easyvm-daemon 2>&1 | tee "$RUNNER_TEMP/ee/boot.log"
           echo "===== files in ee after the walk ====="
           ls -la "$RUNNER_TEMP/ee" 2>/dev/null | grep -vE '\.raw$|\.zst$' || echo "(no ee dir)"
+          # Collect just the files worth keeping (never the disks) into a clean dir the upload step
+          # can take wholesale — explicit paths + a `*.mp4` glob proved unreliable across steps.
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$RUNNER_TEMP"/ee/console.log "$RUNNER_TEMP"/ee/serve.log "$RUNNER_TEMP"/ee/boot.log \
+             "$RUNNER_TEMP/art/" 2>/dev/null || true
+          cp "$RUNNER_TEMP"/ee/*.mp4 "$RUNNER_TEMP/art/" 2>/dev/null || true
+          echo "===== artifacts staged ====="; ls -la "$RUNNER_TEMP/art" 2>/dev/null || true
           echo "===== guest serial (console.log) ====="
           tail -80 "$RUNNER_TEMP/ee/console.log" 2>/dev/null || echo "(none)"
           echo "===== serve.log ====="
@@ -139,9 +146,5 @@ jobs:
         if: always()
         with:
           name: easy-hypervisor-${{ inputs.guest }}-logs
-          path: |
-            ${{ runner.temp }}/ee/console.log
-            ${{ runner.temp }}/ee/serve.log
-            ${{ runner.temp }}/ee/boot.log
-            ${{ runner.temp }}/ee/*.mp4
+          path: ${{ runner.temp }}/art
           if-no-files-found: warn
