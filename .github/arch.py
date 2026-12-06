@@ -123,7 +123,7 @@ SESSION_COMMANDS = {
     # a compositor that is not there. `X11` is updated to include it so it takes the Xorg path.
     "cinnamon-wayland": "exec cinnamon-session",
     "enlightenment":  "exec enlightenment_start",
-    "deepin":         "exec startdde",
+    "deepin":         "exec dde-session",
     "flashback":      "exec gnome-flashback-metacity",
     "plasma":         "exec startplasma-x11",
     "plasma-mobile":  "exec startplasma-x11",
