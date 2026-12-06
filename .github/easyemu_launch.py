@@ -325,21 +325,40 @@ class EasyemuVM:
         ans = await self.agent("/exec", body={"sh": sh}, timeout=timeout)
         return int(ans.get("status") or 0), ans.get("output") or ""
 
-    async def screenshot(self, **_ignored) -> bytes:
+    async def screenshot(self, path: str | None = None, **_ignored):
+        """The screen as an `easyvm.Frame`, because a walk does `frame.mean_brightness(...)` and
+        `frame.brightness_spread(...)` on it. Returning raw PNG bytes made the desktop walks die with
+        `AttributeError: 'bytes' object has no attribute 'mean_brightness'` right after the session
+        came up. We fetch `/api/screen.png` (our VNC frame) and wrap it in the same Frame the easyvm
+        client builds, so the walk's own assertions run unchanged."""
         def _get():
             with urllib.request.urlopen(self.base + "/api/screen.png", timeout=30) as r:
                 return r.read()
-        return await asyncio.to_thread(_get)
+        png = await asyncio.to_thread(_get)
+        if path:
+            pathlib.Path(path).write_bytes(png)
+        from easyvm import Frame  # the client is installed in the walkthrough image
+        # PNG IHDR: width is bytes 16..20, height 20..24 (big-endian).
+        w = int.from_bytes(png[16:20], "big") if len(png) >= 24 else 0
+        h = int.from_bytes(png[20:24], "big") if len(png) >= 24 else 0
+        return Frame(png=png, width=w, height=h)
 
     # ---- desktop-recording surface (easy-hypervisor probe) --------------------------------
     # The arch desktop walks record the session to mp4 and also take still screenshots. easy-hypervisor
     # (via easyvm-daemon) exposes stills through /api/screen.png but not video yet, so recording is a
     # no-op here: the walk still reaches its screenshot frame, which is the visual evidence we need.
     async def start_recording(self, path: str, **_ignored) -> None:
+        import time as _t
         self._recording = path
+        self._recording_t0 = _t.monotonic()
 
     async def stop_recording(self):
-        return getattr(self, "_recording", "")
+        # The walk does `rec.path`, `rec.frames`, `rec.seconds`; return the client's Recording shape.
+        import time as _t
+        from easyvm import Recording
+        path = getattr(self, "_recording", "") or ""
+        secs = _t.monotonic() - getattr(self, "_recording_t0", _t.monotonic())
+        return Recording(path=path, frames=0, seconds=secs)
 
     async def wait_for(self, wanted, seconds, step=None) -> bool:
         # Poll the console log for a substring, mirroring the walkthrough helper.
