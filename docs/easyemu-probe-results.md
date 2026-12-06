@@ -210,3 +210,20 @@ So **12/13 legs boot on easyemu cc8c036**. The BSD workarounds are host-side (ou
 - **hand-written `virtio_mmio.device=` hint with GSI 24/25** for NetBSD (its `intr_establish` rejects
   ISA IRQs 5..10; the hint puts virtio on the 2nd IOAPIC's GSIs). `interrupting on -1` still prints but
   the guest reaches login and the agent answers.
+
+## Round easyemu abfcdae (#9 argv + #10 AMD-SMP fixes) — 11/13 native, 13/13 with 2 workarounds
+
+Re-ran all 13 on master `abfcdae`:
+
+| leg | native | note |
+|---|---|---|
+| alpine/debian/fedora/opensuse/ubuntu/void/void-musl/nixos | PASS | |
+| unikraft | PASS | |
+| wasm | PASS | |
+| **wamr** | **PASS** | `WAMR-COMPLEX-OK 127` — #9 (cmdline→argv[0]) fixed |
+| freebsd (`-smp 2`) | FAIL | `AP #1 (PHY# 1) failed!` — #10 fix was AMD-gated; our Intel host still panics; `-smp 1` PASSes |
+| netbsd (no hint) | FAIL | `virtio0/virtio1: interrupting on -1` — #7; `-smp 1` + `virtio_mmio...:24/25` hint PASSes |
+
+So **11/13 boot on easyemu abfcdae with the plain argv**; the two BSDs need `-smp 1` (+ NetBSD the
+GSI24/25 hint) — both reported upstream (#10 Intel SMP AP, #7 NetBSD IRQ -1). wamr — the last holdout —
+now works.
