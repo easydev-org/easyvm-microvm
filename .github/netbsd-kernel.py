@@ -146,6 +146,34 @@ def main() -> int:
         if not (srcdir / rel).exists():
             raise SystemExit("%s is missing - %s did not unpack" % (rel, why))
 
+    # = CLOUD HYPERVISOR HAS NO virtio-MMIO, SO THE KERNEL NEEDS virtio-PCI ================
+    #
+    # NetBSD's MICROVM config is "STRIPPED-DOWN CONFIGURATION WITH NO PCI, USE VIRTIO OVER MMIO".
+    # easy-hypervisor (Cloud Hypervisor) is PCI-ONLY — it exposes virtio-blk/net as PCI devices — so
+    # the MMIO-only MICROVM kernel boots with `mainbus0` carrying NO pci bus, never sees the disk, and
+    # drops to a `root device:` prompt (MEASURED on easy-hypervisor). Uncomment the config's OWN
+    # `pci*` + `virtio* at pci?` lines (they are present but disabled), so the SAME kernel also finds
+    # virtio over PCI. The MMIO virtio (`virtio* at pv?`) stays for qemu, so both VMMs boot it.
+    common = srcdir / "sys/arch/x86/conf/MICROVM.common"
+    if common.exists():
+        txt = common.read_text()
+        orig = txt
+        for a, b in (
+            ("#pci*\tat mainbus? bus ?", "pci*\tat mainbus? bus ?"),
+            ("#pci* at mainbus? bus ?", "pci* at mainbus? bus ?"),
+            ("#virtio* at pci? dev ? function ?", "virtio* at pci? dev ? function ?"),
+        ):
+            txt = txt.replace(a, b)
+        # pcib (PCI-ISA bridge) is not in the stripped config; add it once if absent, after pci*.
+        if "pcib*" not in txt:
+            txt = txt.replace("pci*\tat mainbus? bus ?",
+                              "pci*\tat mainbus? bus ?\npcib*\tat pci? dev ? function ?", 1)
+            txt = txt.replace("pci* at mainbus? bus ?",
+                              "pci* at mainbus? bus ?\npcib* at pci? dev ? function ?", 1)
+        if txt != orig:
+            common.write_text(txt)
+            say("patched MICROVM.common: virtio over PCI for Cloud Hypervisor")
+
     obj = work / "netbsd-obj"
     tooldir = None
     # --- 2. the tools, cross-built ON THIS HOST -----------------------------------------
