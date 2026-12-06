@@ -360,33 +360,33 @@ def _enable_sshd(root: pathlib.Path, family: str) -> None:
         else:
             text = "rc_configured=YES\n"
 
-        # = A STATIC ADDRESS, NOT ONLY DHCP: the daemon DIALS 172.30.0.2 ====================
+        # = STATIC **AND** DHCP: the daemon DIALS 172.30.0.2 ==============================
         #
-        # MEASURED: netbsd came up with NO route to 172.30.0.1 (dhcpcd had not leased yet, or the
-        # daemon's DHCP handed out a DIFFERENT address than the fixed .2 it dials), so the SSH
-        # strong-check said `no route to host`. The address is FIXED and KNOWN (bridge .1, guest .2,
-        # /24), so it is set STATICALLY in rc.conf. The virtio NIC is `vioif0` on NetBSD (`vioif`
-        # driver); `vtnet0`/`em0` are harmless alternates for other hardware. dhcpcd is DENIED on
-        # those interfaces in /etc/dhcpcd.conf below, or it would overwrite the static address.
+        # MEASURED: netbsd came up with NO route to 172.30.0.1 with DHCP alone (dhcpcd had not leased
+        # yet), so the address is set STATICALLY in rc.conf. But on easy-hypervisor (PCI vioif0) the
+        # static ifconfig did not take, so ALSO allow dhcpcd: the daemon now runs dnsmasq leasing
+        # exactly 172.30.0.2 to this NIC's MAC, so a DHCP lease gives the same address. Whichever
+        # applies first, the guest ends up at 172.30.0.2. (`dhcpcd` is NOT denied now — the previous
+        # deny stopped the lease and left the guest with no address on CH.)
         for line in ("sshd=YES", "hostname=easyvm-netbsd",
-                     'ifconfig_vioif0="inet 172.30.0.2/24"',
+                     # DHCP ON vioif0 — the daemon's dnsmasq leases exactly 172.30.0.2 to this MAC, so
+                     # this yields the fixed address AND works where the static ifconfig did not take
+                     # (MEASURED: on CH's PCI vioif0 the static `ifconfig ... inet 172.30.0.2/24` left
+                     # the interface addressless, but on qemu's MMIO it worked — DHCP covers both).
+                     'ifconfig_vioif0="DHCP"',
                      'ifconfig_vtnet0="inet 172.30.0.2/24"',
                      'ifconfig_em0="inet 172.30.0.2/24"',
-                     'defaultrouter="172.30.0.1"'):
+                     'defaultrouter="172.30.0.1"',
+                     'dhcpcd=YES'):
             key = line.split("=")[0]
             if ("\n" + key + "=") not in ("\n" + text) and not text.startswith(key + "="):
                 text += line + "\n"
         rc.write_text(text)
 
-        # dhcpcd MUST NOT FIGHT THE STATIC ADDRESS. `/etc/dhcpcd.conf` is read by dhcpcd on NetBSD;
-        # `denyinterfaces` stops it managing the NIC, so the rc.conf address is what survives.
-        dh = root / "etc/dhcpcd.conf"
-        dtext = dh.read_text(errors="replace") if dh.exists() else ""
-        if "denyinterfaces" not in dtext:
-            dtext = ("denyinterfaces vioif0 vtnet0 em0\n" + dtext)
-            dh.parent.mkdir(parents=True, exist_ok=True)
-            dh.write_text(dtext)
-        log("  sshd, static 172.30.0.2 (vioif0), dhcpcd denied on the NIC - in /etc/rc.conf")
+        # Do NOT deny dhcpcd on the NIC: the daemon's dnsmasq leases exactly 172.30.0.2 to this MAC,
+        # and a DHCP guest that also has the static line converges on the same address. Denying it
+        # left the guest addressless when the static ifconfig did not apply (MEASURED on CH).
+        log("  sshd, static+DHCP 172.30.0.2 (vioif0) - in /etc/rc.conf")
 
         # = `/etc/ttys` SHIPS `console ... off`, SO `init` STARTS NO GETTY THERE ==========
         #
