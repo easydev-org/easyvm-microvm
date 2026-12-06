@@ -220,6 +220,12 @@ class EasyemuVM:
     async def _post(self, payload: dict, timeout: float = 60.0) -> dict:
         return await asyncio.to_thread(self._post_sync, payload, timeout)
 
+    def remote_path(self, path: str) -> str:
+        """The daemon and the client share one work directory (CI puts both in the same container on
+        $RUNNER_TEMP/ee), so the walk's path is already valid where the daemon writes. Kept as a named
+        hook because the easyvm client has one, and a future split would translate here."""
+        return str(path)
+
     def _wait_up_sync(self, deadline: float) -> dict:
         last = {}
         while time.monotonic() < deadline:
@@ -343,22 +349,23 @@ class EasyemuVM:
         h = int.from_bytes(png[20:24], "big") if len(png) >= 24 else 0
         return Frame(png=png, width=w, height=h)
 
-    # ---- desktop-recording surface (easy-hypervisor probe) --------------------------------
-    # The arch desktop walks record the session to mp4 and also take still screenshots. easy-hypervisor
-    # (via easyvm-daemon) exposes stills through /api/screen.png but not video yet, so recording is a
-    # no-op here: the walk still reaches its screenshot frame, which is the visual evidence we need.
-    async def start_recording(self, path: str, **_ignored) -> None:
-        import time as _t
+    # ---- desktop-recording surface (easy-hypervisor) --------------------------------------
+    # Recording is real: easyvm-daemon samples the VNC framebuffer at `fps`, encodes H.264 with the
+    # openh264 Rust crate, and muxes an MP4 with the mp4 crate — no external ffmpeg. This mirrors the
+    # easyvm client: start says where, the daemon does the work, stop finalises the MP4 and reports it.
+    async def start_recording(self, path: str, fps: int = 1, **_ignored) -> None:
+        await self._post({"command": "startrecording", "path": self.remote_path(path),
+                          "fps": int(fps) if fps else 1}, timeout=60.0)
         self._recording = path
-        self._recording_t0 = _t.monotonic()
 
     async def stop_recording(self):
-        # The walk does `rec.path`, `rec.frames`, `rec.seconds`; return the client's Recording shape.
-        import time as _t
+        # The daemon writes the moov atom on stop; a longer recording takes a moment to finalise.
         from easyvm import Recording
-        path = getattr(self, "_recording", "") or ""
-        secs = _t.monotonic() - getattr(self, "_recording_t0", _t.monotonic())
-        return Recording(path=path, frames=0, seconds=secs)
+        doc = await self._post({"command": "stoprecording"}, timeout=300.0)
+        rec = doc.get("recording") or {}
+        return Recording(path=rec.get("path", getattr(self, "_recording", "") or ""),
+                         frames=int(rec.get("frames") or 0),
+                         seconds=float(rec.get("seconds") or 0.0))
 
     async def wait_for(self, wanted, seconds, step=None) -> bool:
         # Poll the console log for a substring, mirroring the walkthrough helper.

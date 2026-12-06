@@ -138,4 +138,5 @@ jobs:
             ${{ runner.temp }}/ee/console.log
             ${{ runner.temp }}/ee/serve.log
             ${{ runner.temp }}/ee/boot.log
+            ${{ runner.temp }}/ee/*.mp4
           if-no-files-found: warn
