@@ -107,6 +107,8 @@ jobs:
           python3 .github/easyemu_run.py "prepare/${RECIPE}/walkthrough.py" \
             --work "$RUNNER_TEMP/ee" --daemon http://127.0.0.1:18080 \
             --easyemu /usr/local/bin/easyvm-daemon 2>&1 | tee "$RUNNER_TEMP/ee/boot.log"
+          echo "===== files in ee after the walk ====="
+          ls -la "$RUNNER_TEMP/ee" 2>/dev/null | grep -vE '\.raw$|\.zst$' || echo "(no ee dir)"
           echo "===== guest serial (console.log) ====="
           tail -80 "$RUNNER_TEMP/ee/console.log" 2>/dev/null || echo "(none)"
           echo "===== serve.log ====="
