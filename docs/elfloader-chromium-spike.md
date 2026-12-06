@@ -46,3 +46,24 @@ The app path is the cmdline (`/helloworld`); its shared libs are resolved from t
 The shim has clone/clone3, futex, epoll_*, memfd_create, userfaultfd, seccomp, prctl, rseq, getrandom,
 eventfd, signalfd, gettid — the classes Chromium needs. Next spike: drop `chrome-headless-shell` + its
 `.so`s into the initrd and try `--version` then `--headless --dump-dom`.
+
+## Chrome-headless-shell attempt (2026-12-06)
+
+`chrome-headless-shell` (Playwright, v131) + its 45 host `.so`s + ld.so in the initrd (187 MB):
+
+- `--version`: **the Chromium binary itself executes** — RIP lands inside Chromium's text
+  (0x1011e…), ~1.1 s in, then a Unikraft crash on a syscall (`rdi=0xffffffffffffff9c`, a -100 / AT_FDCWD
+  style fd). So the loader loads a 178 MB dynamic Chrome and starts it; it faults on a syscall the shim
+  does not satisfy for Chrome's exact path.
+- Note: the cpio must keep the exec bit (`chmod +x chrome`), else elfloader returns EPERM
+  (`VFSEXEC_EXECBIT`).
+
+### Status
+- **Proven**: elfloader boots on `-machine microvm` and runs real dynamic glibc ELFs (Hello World).
+- **Proven**: it loads and begins executing the full Chrome binary.
+- **Not yet**: Chrome completes startup — it crashes on a syscall shortly after entry. Getting
+  `--version` then `--headless --dump-dom` working is further syscall-shim work (gdb/strace on the crash
+  RIP, then enable/patch the missing syscall), plus software-rendering (no GPU on microvm) for real
+  page rendering.
+
+This is a real, bounded engineering effort on the elfloader/syscall-shim — not a config toggle.
