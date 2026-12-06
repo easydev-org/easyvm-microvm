@@ -129,9 +129,6 @@ jobs:
             echo '```'
             grep -E "agent .*status=|console said|screenshot|Traceback|Error|PASS|FAIL|recording \(" "$RUNNER_TEMP/ee/boot.log" 2>/dev/null | tail -30 || true
             echo '```'
-            echo "### files under ee (for the artifact)"
-            echo '```'
-            ls -la "$RUNNER_TEMP/ee" 2>/dev/null | grep -vE '\.raw$|\.zst$' || echo "(no ee dir)"
             echo "### guest serial tail"
             echo '```'
             tail -40 "$RUNNER_TEMP/ee/console.log" 2>/dev/null || echo "(no console.log)"
