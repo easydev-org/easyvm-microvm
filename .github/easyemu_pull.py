@@ -69,6 +69,12 @@ def walk_filename(tag: str) -> str:
         return tag
     if tag.startswith("rootfs-"):
         rest = tag[len("rootfs-"):]
+        # THE ARCH DESKTOP ARTIFACTS all publish their disk as `rootfs-arch-<variant>-disk`, and EVERY
+        # arch walk (i3/gnome/sway/... and the bare `arch-minimal`) boots it as `arch.raw.zst`. Without
+        # this branch the puller wrote the file under its tag name, so the walk found no `arch.raw.zst`
+        # and, worse, the run that pulled the *minimal* tag booted a console guest for a desktop leg.
+        if rest.startswith("arch-") and rest.endswith("-disk"):
+            return "arch.raw.zst"
         # rest = "<guest>-minimal-<suffix>"
         if "-minimal-" in rest:
             guest, suffix = rest.split("-minimal-", 1)

@@ -81,10 +81,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
-          # arch desktop recipes need the arch rootfs disk + kernel.
-          case "$GUEST" in
-            arch*) assets="microvm-bzImage rootfs-arch-minimal-disk" ;;
-            *) echo "::error::unknown guest $GUEST"; exit 1 ;;
+          # Each recipe names its own published disk: `rootfs-<recipe>-disk` (arch-i3 ->
+          # rootfs-arch-i3-disk, arch-minimal -> rootfs-arch-minimal-disk). The puller maps any
+          # `rootfs-arch-<variant>-disk` to the `arch.raw.zst` the walk boots.
+          case "$RECIPE" in
+            arch-*) assets="microvm-bzImage rootfs-${RECIPE}-disk" ;;
+            *) echo "::error::unknown recipe $RECIPE"; exit 1 ;;
           esac
           python3 .github/easyemu_pull.py --work "$RUNNER_TEMP/ee" --tags $assets --keep-zst
 
