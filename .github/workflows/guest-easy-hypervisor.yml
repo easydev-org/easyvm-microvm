@@ -81,12 +81,18 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
-          # Each recipe names its own published disk: `rootfs-<recipe>-disk` (arch-i3 ->
-          # rootfs-arch-i3-disk, arch-minimal -> rootfs-arch-minimal-disk). The puller maps any
-          # `rootfs-arch-<variant>-disk` to the `arch.raw.zst` the walk boots.
-          case "$RECIPE" in
-            arch-*) assets="microvm-bzImage rootfs-${RECIPE}-disk" ;;
-            *) echo "::error::unknown recipe $RECIPE"; exit 1 ;;
+          # Map the guest to its published assets (same mapping as guest-easyemu.yml). `RECIPE` is the
+          # walkthrough directory (e.g. debian-minimal, arch-i3); `GUEST` is the asset family key.
+          case "$GUEST" in
+            alpine|debian|fedora|opensuse|ubuntu|void|void-musl) assets="microvm-bzImage rootfs-$GUEST-minimal-disk" ;;
+            arch|arch-*) assets="microvm-bzImage rootfs-${RECIPE}-disk" ;;
+            nixos) assets="microvm-bzImage rootfs-nixos-minimal-disk" ;;
+            freebsd) assets="freebsd-kern.bin rootfs-freebsd-minimal-disk" ;;
+            netbsd) assets="rootfs-netbsd-minimal-MICROVM rootfs-netbsd-minimal-disk" ;;
+            unikraft) assets="rootfs-unikraft-minimal-kernel" ;;
+            wasm) assets="rootfs-wasm-minimal-kernel" ;;
+            wamr) assets="rootfs-wamr-minimal-kernel rootfs-wamr-minimal-initrd.cpio" ;;
+            *) echo "::error::unknown guest $GUEST"; exit 1 ;;
           esac
           python3 .github/easyemu_pull.py --work "$RUNNER_TEMP/ee" --tags $assets --keep-zst
 
