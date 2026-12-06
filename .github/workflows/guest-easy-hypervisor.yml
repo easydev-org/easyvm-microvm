@@ -34,8 +34,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
-      image: ghcr.io/easydev-org/easyvm-walkthrough:latest
-      options: --privileged --device /dev/kvm
+      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/kvm --device /dev/net/tun
     env:
       GUEST: ${{ inputs.guest }}
       RECIPE: ${{ inputs.recipe }}
