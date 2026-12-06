@@ -67,3 +67,39 @@ eventfd, signalfd, gettid — the classes Chromium needs. Next spike: drop `chro
   page rendering.
 
 This is a real, bounded engineering effort on the elfloader/syscall-shim — not a config toggle.
+
+## Chrome headless on elfloader: how far it got (2026-12-06)
+
+With the fixes below, `chrome-headless-shell` runs a long way into headless startup. Each gap was a
+real Unikraft syscall-shim/config item; all but the last are now solved:
+
+| # | syscall / need | fix |
+|---|---|---|
+| 1 | `getrandom` ENOSYS, `/dev/urandom` ENOENT | `CONFIG_LIBUKRANDOM_GETRANDOM=y` + `LIBUKRANDOM_DEVFS` |
+| 2 | `/proc/self/exe` ENOENT (Chromium reads its own path) | add symlink `/proc/self/exe -> /chrome` in the initrd |
+| 3 | `/icudtl.dat`, `/etc/localtime`, `locales/*.pak` | ship them at `/` + `/etc` in the initrd (from the Playwright pkg) |
+| 4 | `socketpair(AF_UNIX,SOCK_SEQPACKET)` EAFNOSUPPORT | `CONFIG_LIBPOSIX_UNIXSOCKET=y` |
+| 5 | IPC credential check killed the zygote | run `--single-process --no-zygote` (skips the SO_PASSCRED path) |
+| 6 | `/dev/shm` missing | do NOT automount devfs; put `/dev/shm` (1777) + `/dev/null` in the initrd |
+| 7 | `eventfd2` ENOSYS (message pump FATAL) | `CONFIG_LIBPOSIX_EVENTFD=y` |
+| 8 | EGL/ANGLE init | `--headless=new --disable-gpu --disable-software-rasterizer --ozone-platform=headless` |
+
+With all of the above it reaches **GPU/Ozone init, page setup, fontconfig, /dev/shm shm files created**,
+and then hits the LAST blocker:
+
+```
+mmap(NULL, 8, PROT_READ|PROT_WRITE, MAP_SHARED, fd:28, 0) = Operation not supported (-95)
+```
+
+That fd is a **shared-memory file** (/dev/shm). Unikraft's `libposix-mmap`/`mmap.c` **explicitly returns
+ENOTSUP for file-backed `MAP_SHARED`** ("Not supported yet"). Chromium's shared-memory regions require it.
+
+### Honest status
+- **`chrome --version` runs to completion** on the Unikraft elfloader on `-machine microvm` (proven).
+- **`--headless --dump-dom` gets through startup to shared-memory mmap**, then stops because Unikraft
+  cannot `mmap(MAP_SHARED)` a shm file. That is an upstream `libposix-mmap`/`ukvmem` feature, not a flag.
+- So "run headless Chromium" needs **shared file-backed mmap** implemented in Unikraft (or Chromium built
+  to avoid it — not practical). Bounded, but real upstream work.
+
+The build/run recipe + all 8 fixes are reproducible (this doc). The elfloader boot itself, running real
+dynamic ELFs (and even Chrome's CLI), is solid.
