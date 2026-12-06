@@ -330,3 +330,33 @@ class EasyemuVM:
             with urllib.request.urlopen(self.base + "/api/screen.png", timeout=30) as r:
                 return r.read()
         return await asyncio.to_thread(_get)
+
+    # ---- desktop-recording surface (easy-hypervisor probe) --------------------------------
+    # The arch desktop walks record the session to mp4 and also take still screenshots. easy-hypervisor
+    # (via easyvm-daemon) exposes stills through /api/screen.png but not video yet, so recording is a
+    # no-op here: the walk still reaches its screenshot frame, which is the visual evidence we need.
+    async def start_recording(self, path: str, **_ignored) -> None:
+        self._recording = path
+
+    async def stop_recording(self):
+        return getattr(self, "_recording", "")
+
+    async def wait_for(self, wanted, seconds, step=None) -> bool:
+        # Poll the console log for a substring, mirroring the walkthrough helper.
+        import time as _t
+        deadline = _t.monotonic() + seconds
+        log = self.work / "console.log"
+        while _t.monotonic() < deadline:
+            try:
+                if wanted in log.read_text(errors="replace"):
+                    return True
+            except FileNotFoundError:
+                pass
+            await asyncio.sleep(1.0)
+        return False
+
+    async def power(self, action: str) -> None:
+        await self._post({"command": action})
+
+    async def snapshot(self):
+        return await self._post({"command": "snapshot"})
