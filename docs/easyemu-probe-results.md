@@ -188,3 +188,25 @@ Re-ran all 13 guests on master `9444fb7`:
 So on the newest easyemu: **10 legs pass on easyemu** (8 Linux-family + nixos + unikraft + wasm = 11
 actually: alpine,debian,fedora,opensuse,ubuntu,void,void-musl,nixos,unikraft,wasm). Only wamr (argv)
 and the two BSDs (virtio-net IRQ -1) remain, both with precise upstream comments.
+
+## Round easyemu cc8c036 (PIT + 2nd IOAPIC fixes) — BSDs now boot with two workarounds
+
+All 13 re-run on master `cc8c036`:
+
+| leg | result | note |
+|---|---|---|
+| alpine, debian, fedora, opensuse, ubuntu, void, void-musl, nixos | PASS | |
+| unikraft | PASS | |
+| wasm | PASS | (#8 fixed) |
+| **freebsd** | **PASS** | with `-smp 1` (vcpus=2 panics "AP #1 failed!" → easyemu#10) |
+| **netbsd** | **PASS** | with `-smp 1` + cmdline `virtio_mmio.device=512@0xfeb00000:24 …@0xfeb00200:25` |
+| wamr | FAIL | WAMR gets no argv (cmdline→argv), issue #9 comment |
+
+FreeBSD strong check: `agent (status=0 output='root\nFreeBSD 15.1-RELEASE amd64')`.
+NetBSD: `agent (status=0 output='root\nNetBSD 11.1 amd64')`.
+
+So **12/13 legs boot on easyemu cc8c036**. The BSD workarounds are host-side (our shim/walk):
+- **vcpus=1** for BSD legs on easyemu (2-vCPU AP bring-up panics — easyemu#10).
+- **hand-written `virtio_mmio.device=` hint with GSI 24/25** for NetBSD (its `intr_establish` rejects
+  ISA IRQs 5..10; the hint puts virtio on the 2nd IOAPIC's GSIs). `interrupting on -1` still prints but
+  the guest reaches login and the agent answers.
