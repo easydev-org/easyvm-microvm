@@ -369,11 +369,12 @@ def _enable_sshd(root: pathlib.Path, family: str) -> None:
         # applies first, the guest ends up at 172.30.0.2. (`dhcpcd` is NOT denied now — the previous
         # deny stopped the lease and left the guest with no address on CH.)
         for line in ("sshd=YES", "hostname=easyvm-netbsd",
-                     # DHCP ON vioif0 — the daemon's dnsmasq leases exactly 172.30.0.2 to this MAC, so
-                     # this yields the fixed address AND works where the static ifconfig did not take
-                     # (MEASURED: on CH's PCI vioif0 the static `ifconfig ... inet 172.30.0.2/24` left
-                     # the interface addressless, but on qemu's MMIO it worked — DHCP covers both).
-                     'ifconfig_vioif0="DHCP"',
+                     # DHCP ON vioif0 — the daemon's dnsmasq leases exactly 172.30.0.2 to this MAC.
+                     # NetBSD syntax: NO ifconfig_vioif0 line at all (a value there makes rc run
+                     # `ifconfig vioif0 <value>`; `DHCP` is not an ifconfig arg and errored), just
+                     # dhcpcd=YES so dhcpcd manages vioif0 and takes the lease. This yields the fixed
+                     # 172.30.0.2 AND works where the static `ifconfig ... inet` did not take on CH's
+                     # PCI vioif0 (it did on qemu MMIO).
                      'ifconfig_vtnet0="inet 172.30.0.2/24"',
                      'ifconfig_em0="inet 172.30.0.2/24"',
                      'defaultrouter="172.30.0.1"',
