@@ -99,6 +99,14 @@ def parse_qemu_argv(args: list[str]) -> dict:
         if a == "-vnc":
             f["vnc"] = nxt; i += 2; continue
         i += 1
+    # Diagnostic/override hooks (probe only): force vCPU count; append a virtio_mmio.device hint.
+    _smp = os.environ.get("EASYEMU_SMP")
+    if _smp:
+        try: f["smp"] = int(_smp)
+        except ValueError: pass
+    _hint = os.environ.get("EASYEMU_VIRTIO_HINT")
+    if _hint:
+        f["cmdline"] = ((f["cmdline"] or "") + " " + _hint).strip()
     return f
 
 

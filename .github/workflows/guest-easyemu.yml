@@ -15,6 +15,12 @@ on:
       no_tap:
         description: "diagnostic: boot with NO network (EASYEMU_NO_TAP=1)"
         default: "0"
+      smp:
+        description: "diagnostic: force vCPU count (EASYEMU_SMP)"
+        default: ""
+      virtio_hint:
+        description: "diagnostic: append this to the guest cmdline (EASYEMU_VIRTIO_HINT)"
+        default: ""
 
 permissions:
   contents: read
@@ -90,6 +96,8 @@ jobs:
           EASYVM_HTTP: http://127.0.0.1:18080
           EASYEMU_BIN: /usr/local/bin/easyemu
           EASYEMU_NO_TAP: ${{ inputs.no_tap }}
+          EASYEMU_SMP: ${{ inputs.smp }}
+          EASYEMU_VIRTIO_HINT: ${{ inputs.virtio_hint }}
         run: |
           set -eu; set -o pipefail
           python3 .github/easyemu_run.py "prepare/${GUEST}-minimal/walkthrough.py" \
