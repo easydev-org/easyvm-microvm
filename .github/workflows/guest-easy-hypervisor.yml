@@ -122,7 +122,7 @@ jobs:
             echo '```'
             echo "### files under ee (for the artifact)"
             echo '```'
-            ls -la "$RUNNER_TEMP/ee" 2>/dev/null || echo "(no ee dir)"
+            ls -la "$RUNNER_TEMP/ee" 2>/dev/null | grep -vE '\.raw$|\.zst$' || echo "(no ee dir)"
             echo "### guest serial tail"
             echo '```'
             tail -40 "$RUNNER_TEMP/ee/console.log" 2>/dev/null || echo "(no console.log)"
@@ -138,8 +138,8 @@ jobs:
         with:
           name: easy-hypervisor-${{ inputs.guest }}-logs
           path: |
-            ${{ runner.temp }}/ee/
-            !${{ runner.temp }}/ee/*.raw
-            !${{ runner.temp }}/ee/*.raw.zst
-            !${{ runner.temp }}/ee/*.zst
+            ${{ runner.temp }}/ee/console.log
+            ${{ runner.temp }}/ee/serve.log
+            ${{ runner.temp }}/ee/boot.log
+            ${{ runner.temp }}/ee/*.mp4
           if-no-files-found: warn
