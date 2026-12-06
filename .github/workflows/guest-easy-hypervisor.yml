@@ -1,7 +1,8 @@
 name: guest-easy-hypervisor
 
-# Boot a published guest with easy-hypervisor (the Cloud Hypervisor fork) via its own `serve` mode: the existing .github/easyemu_launch.py drives it unchanged by
-# pointing EASYEMU_BIN and EASY_HYPERVISOR_BIN at the one easy-hypervisor binary.
+# Boot a published guest with easy-hypervisor (the Cloud Hypervisor fork) via its own `serve` mode:
+# the existing .github/easyemu_launch.py drives it unchanged by pointing EASYEMU_BIN and
+# EASY_HYPERVISOR_BIN at the one easy-hypervisor binary (VMM + control plane).
 #
 # This is the migration probe: same guests/recipes as guest-easyemu, different VMM underneath.
 on:
@@ -33,18 +34,27 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
-      image: ghcr.io/easydev-org/easyvm-walkthrough:latest
-      options: --privileged --device /dev/kvm
+      image: ghcr.io/easydev-org/easyvm-client:${{ vars.EASYVM_CLIENT_TAG || 'v0.0.5' }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/kvm --device /dev/net/tun
     env:
       GUEST: ${{ inputs.guest }}
       RECIPE: ${{ inputs.recipe }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: host tooling (KVM check)
+      - name: toolchain (ip for the shim; zstd for disks)
         run: |
           set -eu
+          need=""
+          command -v ip >/dev/null 2>&1 || need="$need iproute2"
+          command -v zstd >/dev/null 2>&1 || need="$need zstd"
+          command -v dnsmasq >/dev/null 2>&1 || need="$need dnsmasq"
+          [ -z "$need" ] || (apt-get update -qq && apt-get install -y -qq --no-install-recommends $need >/dev/null)
           python3 -c "import os,fcntl; fd=os.open('/dev/kvm',os.O_RDWR); print('KVM api', fcntl.ioctl(fd,0xAE00,0)); os.close(fd)"
+          ip link add dev ee-probe type bridge && ip link del ee-probe && echo "NET_ADMIN ok"
 
       - name: fetch newest easy-hypervisor
         env:
@@ -71,9 +81,17 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
-          # arch desktop recipes need the arch rootfs disk + kernel.
+          # Map the guest to its published assets (same mapping as guest-easyemu.yml). `RECIPE` is the
+          # walkthrough directory (e.g. debian-minimal, arch-i3); `GUEST` is the asset family key.
           case "$GUEST" in
-            arch*) assets="microvm-bzImage rootfs-arch-minimal-disk" ;;
+            alpine|debian|fedora|opensuse|ubuntu|void|void-musl) assets="microvm-bzImage rootfs-$GUEST-minimal-disk" ;;
+            arch|arch-*) assets="microvm-bzImage rootfs-${RECIPE}-disk" ;;
+            nixos) assets="microvm-bzImage rootfs-nixos-minimal-disk" ;;
+            freebsd) assets="freebsd-kern.bin rootfs-freebsd-minimal-disk" ;;
+            netbsd) assets="rootfs-netbsd-minimal-MICROVM rootfs-netbsd-minimal-disk" ;;
+            unikraft) assets="rootfs-unikraft-minimal-kernel" ;;
+            wasm) assets="rootfs-wasm-minimal-kernel" ;;
+            wamr) assets="rootfs-wamr-minimal-kernel rootfs-wamr-minimal-initrd.cpio" ;;
             *) echo "::error::unknown guest $GUEST"; exit 1 ;;
           esac
           python3 .github/easyemu_pull.py --work "$RUNNER_TEMP/ee" --tags $assets --keep-zst
@@ -84,7 +102,7 @@ jobs:
           EASYVM_DAEMON_WORK: ${{ runner.temp }}/ee
           EASYVM_HTTP: http://127.0.0.1:18080
           # The driver runs `<EASYEMU_BIN> serve --config ... --listen ...`; easy-hypervisor's own
-          # `serve` mode is the control plane, and it spawns ITSELF (the same binary) with VM flags.
+          # `serve` mode is the control plane, and it spawns ITSELF (same binary) with VM flags.
           EASYEMU_BIN: /usr/local/bin/easy-hypervisor
           EASY_HYPERVISOR_BIN: /usr/local/bin/easy-hypervisor
           EASYEMU_NO_TAP: ${{ inputs.no_tap }}
@@ -95,6 +113,15 @@ jobs:
           python3 .github/easyemu_run.py "prepare/${RECIPE}/walkthrough.py" \
             --work "$RUNNER_TEMP/ee" --daemon http://127.0.0.1:18080 \
             --easyemu /usr/local/bin/easy-hypervisor 2>&1 | tee "$RUNNER_TEMP/ee/boot.log"
+          echo "===== files in ee after the walk ====="
+          ls -la "$RUNNER_TEMP/ee" 2>/dev/null | grep -vE '\.raw$|\.zst$' || echo "(no ee dir)"
+          # Collect just the files worth keeping (never the disks) into a clean dir the upload step
+          # can take wholesale — explicit paths + a `*.mp4` glob proved unreliable across steps.
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$RUNNER_TEMP"/ee/console.log "$RUNNER_TEMP"/ee/serve.log "$RUNNER_TEMP"/ee/boot.log \
+             "$RUNNER_TEMP/art/" 2>/dev/null || true
+          cp "$RUNNER_TEMP"/ee/*.mp4 "$RUNNER_TEMP/art/" 2>/dev/null || true
+          echo "===== artifacts staged ====="; ls -la "$RUNNER_TEMP/art" 2>/dev/null || true
           echo "===== guest serial (console.log) ====="
           tail -80 "$RUNNER_TEMP/ee/console.log" 2>/dev/null || echo "(none)"
           echo "===== serve.log ====="
@@ -106,7 +133,7 @@ jobs:
           {
             echo "## ${RECIPE} on easy-hypervisor"
             echo '```'
-            grep -E "agent .*status=|console said|screenshot|Traceback|Error|PASS|FAIL" "$RUNNER_TEMP/ee/boot.log" 2>/dev/null | tail -30 || true
+            grep -E "agent .*status=|console said|screenshot|Traceback|Error|PASS|FAIL|recording \(" "$RUNNER_TEMP/ee/boot.log" 2>/dev/null | tail -30 || true
             echo '```'
             echo "### guest serial tail"
             echo '```'
@@ -122,8 +149,5 @@ jobs:
         if: always()
         with:
           name: easy-hypervisor-${{ inputs.guest }}-logs
-          path: |
-            ${{ runner.temp }}/ee/console.log
-            ${{ runner.temp }}/ee/serve.log
-            ${{ runner.temp }}/ee/boot.log
+          path: ${{ runner.temp }}/art
           if-no-files-found: warn
